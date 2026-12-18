@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-passwords-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Passwords core: وحدات نقية مترجمة حرفيًا ومختبرة من password_manager وautofill وpassword_strength_meter — بقية المكونات لم تُترجم بعد"

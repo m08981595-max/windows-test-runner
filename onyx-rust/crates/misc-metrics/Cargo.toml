@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-misc-metrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Brave misc_metrics: وحدات نقية مترجمة حرفيًا ومختبرة — حدود Chromium/P3A واجهات بأسماء الأصل، وبقية الربط لم تُترجم بعد"
