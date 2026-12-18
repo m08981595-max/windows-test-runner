@@ -99,8 +99,8 @@ jobs:
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           if (Test-Path "win-host\Cargo.toml") {
             Invoke-Timed "cargo test win-host (standalone)" {
-              $lock = if (Test-Path "win-host\Cargo.lock") { @('--locked') } else { @() }
-              cargo test --manifest-path win-host\Cargo.toml @lock
+              if (Test-Path "win-host\Cargo.lock") { cargo test --manifest-path win-host\Cargo.toml --locked }
+              else { cargo test --manifest-path win-host\Cargo.toml }
             }
           } else { Add-SummaryNote "standalone win-host test: skipped (not present outside crates/)" }
 
@@ -123,8 +123,8 @@ jobs:
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           if (Test-Path "win-host\Cargo.toml") {
             Invoke-Timed "cargo build win-host --release (standalone)" {
-              $lock = if (Test-Path "win-host\Cargo.lock") { @('--locked') } else { @() }
-              cargo build --manifest-path win-host\Cargo.toml --release @lock
+              if (Test-Path "win-host\Cargo.lock") { cargo build --manifest-path win-host\Cargo.toml --release --locked }
+              else { cargo build --manifest-path win-host\Cargo.toml --release }
             }
           } else { Add-SummaryNote "standalone win-host build: skipped (not present outside crates/)" }
 
@@ -133,13 +133,12 @@ jobs:
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           if (Test-Path "installer\Cargo.toml") {
             Invoke-Timed "installer cargo test" {
-              $lock = if (Test-Path "installer\Cargo.lock") { @('--locked') } else { @() }
-              if (-not $lock) { Add-SummaryNote "installer: no Cargo.lock yet, testing without --locked" }
-              cargo test --manifest-path installer\Cargo.toml @lock
+              if (Test-Path "installer\Cargo.lock") { cargo test --manifest-path installer\Cargo.toml --locked }
+              else { Add-SummaryNote "installer: no Cargo.lock yet, testing without --locked"; cargo test --manifest-path installer\Cargo.toml }
             }
             Invoke-Timed "installer cargo build --release" {
-              $lock = if (Test-Path "installer\Cargo.lock") { @('--locked') } else { @() }
-              cargo build --manifest-path installer\Cargo.toml --release @lock
+              if (Test-Path "installer\Cargo.lock") { cargo build --manifest-path installer\Cargo.toml --release --locked }
+              else { cargo build --manifest-path installer\Cargo.toml --release }
             }
           } else { Add-SummaryNote "installer cargo test/build: skipped (installer/Cargo.toml absent)" }
 
