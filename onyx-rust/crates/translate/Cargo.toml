@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-translate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "ترجمة الصفحات: منطق إعدادات وقرارات مترجم (عميل فقط؛ خدمة الترجمة ليست في السورس)"

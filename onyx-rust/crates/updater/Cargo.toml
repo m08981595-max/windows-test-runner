@@ -1,0 +1,12 @@
+[package]
+name = "onyx-rust-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Updates — Brave component updater / update client / updater features (pure units)"
+
+[features]
+# مقابل هدف test_support (testonly) في الأصل: يكشف
+# mock_on_demand_updater لاختبارات الحزم المستهلكة فقط.
+test-support = []

@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-vpn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "VPN: منطق إعدادات وقرارات common مترجم (عميل فقط؛ خدمة VPN وسيرفراتها ليست في السورس)"

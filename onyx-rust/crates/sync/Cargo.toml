@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "مزامنة ONYX RUST (عميل فقط؛ السيرفر ليس في السورس) — تُرجم qr_code_data وqr_code_validator"

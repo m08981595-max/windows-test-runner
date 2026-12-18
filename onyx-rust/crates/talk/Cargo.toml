@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-talk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Talk: pref_names وbuildflags وقرارات تفعيل نقية مترجمة حرفيًا — خدمة المكالمات نفسها بسيرفر Brave ليست في السورس وتحتاج مقابلًا عندنا"

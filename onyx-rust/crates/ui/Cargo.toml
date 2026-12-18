@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "واجهة المستخدم وNTP: ntp_background_images (common كاملة + قرارات browser/data/model/wallpapers) مترجمة جزئيًا، بقية الواجهة لم تُترجم بعد"
