@@ -1,0 +1,246 @@
+PASS favicon svg set and cached as png cached=1
+PASS favicon jpeg set and cached as png cached=1
+PASS favicon bmp-ico set and cached as png cached=1
+PASS shields block scripts inline+network []
+PASS scripts run when not blocked (control) ['inline=ran', 'ext=ran']
+PASS range resume 206 appends exact bytes len=100000 ranges=[('/file.bin', 'bytes=40000-')]
+PASS range resume logged complete
+PASS range ignored 200 rewrites exact bytes len=100000
+PASS ntp tile add persisted
+PASS ntp tile move persisted ['shortcut=Example\thttps://example.com']
+PASS ntp tile remove persisted
+PASS settings vertical+suspend minutes persisted
+PASS version page opens
+PASS shortcuts page opens
+PASS S23-01 web cannot run internal action
+PASS audio actually playing unmuted (beacon) ['audio=true,true,false,1,4'] log=[   1466.0 ms] LOAD_END tab=0 status=200 http://127.0.0.1:36891/plain | [   1595.6 ms] LOAD_END tab=2 status=200 http://127.0.0.1:36891/plain | [   2563.3 ms] LOAD_END tab=1 status=200 http://127.0.0.1:36891/audio | [   5301.4 ms] AUDIBLE_TEST_CLICK | [   9875.5 ms] TAB_SUSPENDED index=2 http://127.0.0.1:36891/plain
+PASS audible tab kept, silent tab suspended suspended=1
+closure: 17 PASS / 0 FAIL
+CLOSURE_EXIT=0
+1-tab round 0 pss 319.7 rss 946.3 procs 9 suspended 0 settle 6.1 load 7.33
+10-tabs-no-suspend round 0 pss 1105.7 rss 2686.5 procs 18 suspended 0 settle 8.5 load 5.01
+10-tabs-suspended round 0 pss None rss None procs 0 suspended 3 settle 40.1 load 4.76
+10-tabs-no-suspend round 1 pss 1184.0 rss 2687.3 procs 18 suspended 0 settle 6.6 load 4.59
+10-tabs-suspended round 1 pss None rss None procs 0 suspended 2 settle 40.0 load 3.4
+1-tab round 1 pss 423.0 rss 945.3 procs 9 suspended 0 settle 6.5 load 4.92
+{
+ "verdict": "فرق التعليق لا يتكرر باتجاه واحد: لا ادعاء تحرير ذاكرة",
+ "summary": {
+  "1-tab": {
+   "pss_mb": {
+    "n": 2,
+    "raw": [
+     319.7,
+     423.0
+    ],
+    "median": 371.4,
+    "q1": 319.7,
+    "q3": 319.7,
+    "iqr": 0.0,
+    "min": 319.7,
+    "max": 423.0,
+    "range": 103.3
+   },
+   "rss_mb": {
+    "n": 2,
+    "raw": [
+     945.3,
+     946.3
+    ],
+    "median": 945.8,
+    "q1": 945.3,
+    "q3": 945.3,
+    "iqr": 0.0,
+    "min": 945.3,
+    "max": 946.3,
+    "range": 1.0
+   },
+   "window_shown_s": {
+    "n": 2,
+    "raw": [
+     1.0,
+     2.59
+    ],
+    "median": 1.8,
+    "q1": 1.0,
+    "q3": 1.0,
+    "iqr": 0.0,
+    "min": 1.0,
+    "max": 2.59,
+    "range": 1.6
+   },
+   "first_load_end_s": {
+    "n": 2,
+    "raw": [
+     1.41,
+     3.76
+    ],
+    "median": 2.6,
+    "q1": 1.4,
+    "q3": 1.4,
+    "iqr": 0.0,
+    "min": 1.41,
+    "max": 3.76,
+    "range": 2.3
+   },
+   "all_loaded_s": {
+    "n": 2,
+    "raw": [
+     1.5,
+     4.02
+    ],
+    "median": 2.8,
+    "q1": 1.5,
+    "q3": 1.5,
+    "iqr": 0.0,
+    "min": 1.5,
+    "max": 4.02,
+    "range": 2.5
+   },
+   "processes": [
+    9,
+    9
+   ],
+   "suspended_counts": [
+    0,
+    0
+   ]
+  },
+  "10-tabs-no-suspend": {
+   "pss_mb": {
+    "n": 2,
+    "raw": [
+     1105.7,
+     1184.0
+    ],
+    "median": 1144.8,
+    "q1": 1105.7,
+    "q3": 1105.7,
+    "iqr": 0.0,
+    "min": 1105.7,
+    "max": 1184.0,
+    "range": 78.3
+   },
+   "rss_mb": {
+    "n": 2,
+    "raw": [
+     2686.5,
+     2687.3
+    ],
+    "median": 2686.9,
+    "q1": 2686.5,
+    "q3": 2686.5,
+    "iqr": 0.0,
+    "min": 2686.5,
+    "max": 2687.3,
+    "range": 0.8
+   },
+   "window_shown_s": {
+    "n": 2,
+    "raw": [
+     0.84,
+     1.81
+    ],
+    "median": 1.3,
+    "q1": 0.8,
+    "q3": 0.8,
+    "iqr": 0.0,
+    "min": 0.84,
+    "max": 1.81,
+    "range": 1.0
+   },
+   "first_load_end_s": {
+    "n": 2,
+    "raw": [
+     8.22,
+     10.19
+    ],
+    "median": 9.2,
+    "q1": 8.2,
+    "q3": 8.2,
+    "iqr": 0.0,
+    "min": 8.22,
+    "max": 10.19,
+    "range": 2.0
+   },
+   "all_loaded_s": {
+    "n": 2,
+    "raw": [
+     11.02,
+     16.17
+    ],
+    "median": 13.6,
+    "q1": 11.0,
+    "q3": 11.0,
+    "iqr": 0.0,
+    "min": 11.02,
+    "max": 16.17,
+    "range": 5.2
+   },
+   "processes": [
+    18,
+    18
+   ],
+   "suspended_counts": [
+    0,
+    0
+   ]
+  },
+  "10-tabs-suspended": {
+   "pss_mb": null,
+   "rss_mb": null,
+   "window_shown_s": {
+    "n": 2,
+    "raw": [
+     0.93,
+     1.49
+    ],
+    "median": 1.2,
+    "q1": 0.9,
+    "q3": 0.9,
+    "iqr": 0.0,
+    "min": 0.93,
+    "max": 1.49,
+    "range": 0.6
+   },
+   "first_load_end_s": {
+    "n": 2,
+    "raw": [
+     4.82,
+     5.0
+    ],
+    "median": 4.9,
+    "q1": 4.8,
+    "q3": 4.8,
+    "iqr": 0.0,
+    "min": 4.82,
+    "max": 5.0,
+    "range": 0.2
+   },
+   "all_loaded_s": {
+    "n": 2,
+    "raw": [
+     15.69,
+     16.68
+    ],
+    "median": 16.2,
+    "q1": 15.7,
+    "q3": 15.7,
+    "iqr": 0.0,
+    "min": 15.69,
+    "max": 16.68,
+    "range": 1.0
+   },
+   "processes": [
+    0,
+    0
+   ],
+   "suspended_counts": [
+    3,
+    2
+   ]
+  },
+  "paired_suspend_minus_no_suspend_pss_mb": null
+ }
+}
+MEASURE_EXIT=0

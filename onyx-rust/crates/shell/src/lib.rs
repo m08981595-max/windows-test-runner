@@ -1,0 +1,57 @@
+//! هيكل ONYX RUST الشغال — شريحة النواة الأولى (قرار عبد الله
+//! 2026-12-17 22:25 Cairo، SPEC-AR.md بند 22): نبني تطبيقنا
+//! بالنواة Rust المنسوخة ونكمل من عندنا، نفس Brave شكلًا
+//! واستعمالًا بأقل وأفضل، والأولوية متصفح شغال يُقاس جنب Brave
+//! بدري.
+//!
+//! ما هنا: منطق هيكل كامل ومختبر — حالة تبويبات وتنقّل
+//! ([`browser`])، تفسير شريط العنوان ([`omnibox`])، صفحة بداية
+//! بهوية سوداء وبيضاء ([`start_page`]/[`theme`]) — يعيد استعمال
+//! مكوّنات النواة المنسوخة (`onyx-rust-shields` لحالة الحماية
+//! الافتراضية، و`onyx-rust-settings` لمنطق شريط الإشارات) دون
+//! تعديلها. النافذة نفسها في `main.rs` عارض مؤقت فوق هذا المنطق.
+//!
+//! ما ليس هنا صراحة: ربط محرك Chromium (عرض صفحات الويب،
+//! الشبكة، الإضافات) لم يتم بعد؛ التنقّل لرابط ويب يُحسم ويُحفظ
+//! في التاريخ لكن الصفحة لا تُعرض حتى يُربط المحرك. التفاصيل
+//! وحدود الإثبات في `docs/CORE-SLICE1-AR.md`.
+
+#![deny(unsafe_code)]
+
+pub mod brave_layout;
+pub mod browser;
+pub mod data_stage4;
+pub mod engine;
+pub mod extensions_stage5;
+pub mod favicon_raster;
+pub mod ffi;
+/// TEAM7-INTEGRATION: وحدة التكامل الواحدة
+/// (LinkRuntime + OwnServices) بمستدعين حيين من
+/// المضيف C++ عبر FFI ومن صفحة الخدمات.
+pub mod integration;
+/// TEAM7-LINK: مستدعون تشغيليون للكريتات الثمانية عشر
+/// التي كانت خارج shell (LINK-01) ولجسور LINK-04،
+/// بحدود الخدمات/المضيف الصريحة في
+/// `docs/TEAM7-LINK-AR.md`.
+pub mod link_bridges;
+pub mod link_crates;
+pub mod omnibox;
+pub mod pages_stage45;
+pub mod pages_stage6;
+pub mod pages_stage7;
+pub mod profile;
+pub mod shields_engine;
+pub mod stage6;
+pub mod stage6_core;
+pub mod stage7_core;
+pub mod start_page;
+pub mod theme;
+pub mod vault;
+pub mod visual_parity;
+pub mod wallet_stage5;
+
+pub use browser::{BrowserState, HistoryEntry, Tab, TabId};
+pub use integration::Integration;
+pub use link_bridges::LinkRuntime;
+pub use link_crates::LinkedCrates;
+pub use omnibox::{resolve_input, InternalPage, NavigationTarget};

@@ -1,0 +1,106 @@
+[package]
+name = "onyx-rust-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "هيكل ONYX RUST الشغال (شريحة النواة الأولى): نافذة وتبويبات وشريط عنوان وصفحة بداية فوق منطق Rust نقي؛ ربط Chromium لم يتم بعد"
+
+[lib]
+name = "onyx_rust_shell"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "onyx-rust"
+path = "src/main.rs"
+
+[dependencies]
+# مكوّنات النواة المنسوخة تُعاد استعمالها كما هي (قراءة/اعتماد فقط):
+onyx-rust-settings = { path = "../settings" }
+onyx-rust-shields = { path = "../shields" }
+onyx-rust-ui = { path = "../ui" }
+# عارض نافذة مؤقت للهيكل فقط (ليس محرك صفحات ولا بديل Chromium):
+# نسخة مثبتة مخزّنة محليًا في بيئتنا، بلا شبكة وقت البناء (--offline).
+# منطق الهيكل في المكتبة لا يعتمد عليه، فيُستبدل عند ربط Chromium.
+# تعريف eframe حسب الهدف في آخر الملف (x11/wayland لـLinux
+# فقط؛ Windows بـglow/default_fonts) حتى لا يبتلع جدول
+# target بقية [dependencies] التي تليه هنا.
+# مرحلتا 4 و5: خزنة مشفرة ومحفظة (نسخ مثبتة مخزنة محليًا، --offline)
+chacha20poly1305 = "=0.11.0"
+sha2 = "=0.11.3"
+hmac = "=0.13.0"
+serde_json = "=1.0.157"
+
+# مرحلة 6: قراءة نسخة History SQLite للاستيراد (bundled، offline)
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+
+# مكوّنات مرحلة 7 وما بعدها المدمجة في الأسطح الداخلية:
+onyx-rust-speedreader = { path = "../speedreader" }
+onyx-rust-playlist = { path = "../playlist" }
+onyx-rust-news = { path = "../news" }
+onyx-rust-translate = { path = "../translate" }
+onyx-rust-ai-chat = { path = "../ai-chat" }
+onyx-rust-sync = { path = "../sync" }
+onyx-rust-browser-data = { path = "../browser-data" }
+onyx-rust-extensions = { path = "../extensions" }
+onyx-rust-media = { path = "../media" }
+onyx-rust-updater = { path = "../updater" }
+# تجميع C6-INT-WALLET: جسور المحفظة/كلمات السر/الأذونات/
+# الأمان/الخصوصية (docs/TEAM6-INT-WALLET-AR.md). الخمس
+# صفر تبعيات خارجية، فلا اعتماد شبكي/خارجي جديد.
+onyx-rust-wallet = { path = "../wallet" }
+onyx-rust-passwords-core = { path = "../passwords-core" }
+onyx-rust-permissions = { path = "../permissions" }
+onyx-rust-security = { path = "../security" }
+onyx-rust-privacy = { path = "../privacy" }
+# TEAM7-LINK (LINK-01): الكريتات الجوهرية الثمانية عشر التي
+# كانت خارج shell (TEAM6-REV-LINK) صارت اعتماديات حقيقية
+# يستدعيها `src/link_crates.rs`/`src/link_bridges.rs` في
+# مسارات تشغيل، لا إعادة تصدير. كلها صفر تبعيات خارجية،
+# فلا اعتماد شبكي/خارجي جديد. الخدمات الخادمية منها
+# (حساب/إعلانات/مكافآت/VPN/Talk/أسماء مستعارة) قراراتها
+# المحلية فقط؛ أي فعل خدمي يحتاج مقابلنا الخاص (SPEC بند
+# 25) ولا تُستعمل نقاط Brave أو مفاتيحها أو وجهاتها.
+onyx-rust-account = { path = "../account" }
+onyx-rust-ads = { path = "../ads" }
+onyx-rust-containers = { path = "../containers" }
+onyx-rust-content-settings-core = { path = "../content-settings-core" }
+onyx-rust-cosmetic-filters = { path = "../cosmetic-filters" }
+onyx-rust-email-aliases = { path = "../email-aliases" }
+onyx-rust-history-embeddings = { path = "../history-embeddings" }
+onyx-rust-local-ai = { path = "../local-ai" }
+onyx-rust-misc-metrics = { path = "../misc-metrics" }
+onyx-rust-p3a = { path = "../p3a" }
+onyx-rust-psst = { path = "../psst" }
+onyx-rust-rewards = { path = "../rewards" }
+onyx-rust-search = { path = "../search" }
+onyx-rust-serp-metrics = { path = "../serp-metrics" }
+onyx-rust-talk = { path = "../talk" }
+onyx-rust-tor = { path = "../tor" }
+onyx-rust-vpn = { path = "../vpn" }
+onyx-rust-web-discovery = { path = "../web-discovery" }
+# TEAM7-INTEGRATION (SVC-HOST-01): مقابلات خدماتنا الست
+# عشرة (crates/services) اعتماد حقيقي يستدعيه
+# src/integration.rs وصفحة onyx://services، ببوابات
+# صريحة ولا وجهات/مفاتيح Brave (SPEC بندا 25/26).
+onyx-rust-services = { path = "../services" }
+
+# عارض النافذة حسب الهدف: x11/wayland خاصتان بـLinux فقط
+# (نفس features السابقة حرفيًا فلا يتغير بناء Linux)؛ على
+# Windows وغير Linux يكفي glow (OpenGL عبر WGL على Windows)
+# + default_fonts، وإدخال x11/wayland هناك يسحب تبعيات عرض
+# لا وجود لها على الهدف. الجدولان في آخر الملف حتى لا
+# يبتلعا بقية [dependencies].
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.32.3", default-features = false, features = [
+    "glow",
+    "x11",
+    "wayland",
+    "default_fonts",
+] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+eframe = { version = "=0.32.3", default-features = false, features = [
+    "glow",
+    "default_fonts",
+] }

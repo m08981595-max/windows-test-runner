@@ -1,0 +1,329 @@
+PASS S23-01 blocks web->stage7 actions
+PASS attack did not clear playlist/leo
+PASS speedreader extracted readable article | -1, SSL error code 1, net_error -202
+[90512:90544:1218/121021.454763:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  10420.8 ms] LOAD_END tab=1 status=200 data:(internal 7209 bytes)
+[  16150.7 ms] BROWSER_CLOSED id=1
+[  16237.5 ms] BROWSER_CLOSED id=2
+[  16242.7 ms] WINDOW_DESTROYED open=0
+[  16608.5 ms] EXIT clean blocked_total=0
+
+PASS reader text has article, no nav/script/footer noise
+PASS playlist detected page media pending confirmation | مقال اختبار مرحلة سبعة	http://127.0.0.1:18770/clip.webm	video	http://127.0.0.1:18770/article	1797595834
+مقال اختبار مرحلة سبعة	http://127.0.0.1:18770/tone.mp3	audio	http://127.0.0.1:18770/article	1797
+PASS playlist confirmed media added | service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   4993.3 ms] LOAD_END tab=0 status=200 data:(internal 5900 bytes)
+[   5593.8 ms] STATE ntp
+[  12912.6 ms] BROWSER_CLOSED id=1
+[  12977.7 ms] WINDOW_DESTROYED open=0
+[  13182.6 ms] EXIT clean blocked_total=0
+
+PASS news feed discovered pending confirmation | ket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   9214.0 ms] LOAD_END tab=1 status=200 data:(internal 5118 bytes)
+[  14996.6 ms] BROWSER_CLOSED id=1
+[  15005.8 ms] BROWSER_CLOSED id=2
+[  15007.6 ms] WINDOW_DESTROYED open=0
+[  15295.9 ms] EXIT clean blocked_total=0
+
+PASS news feed confirmed added | ialize failed.
+[93158:93158:1218/121117.450463:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   4705.7 ms] STATE ntp
+[  11874.6 ms] BROWSER_CLOSED id=1
+[  11881.6 ms] WINDOW_DESTROYED open=0
+[  12247.8 ms] EXIT clean blocked_total=0
+
+FAIL news RSS fetched via Chromium network | or code: -8126
+[93447:93467:1218/121129.357804:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   4289.6 ms] STATE ntp
+[  14707.7 ms] BROWSER_CLOSED id=1
+[  14713.8 ms] WINDOW_DESTROYED open=0
+[  14991.2 ms] EXIT clean blocked_total=0
+
+PASS translate page text extracted | et_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   7116.2 ms] LOAD_END tab=1 status=200 data:(internal 10516 bytes)
+[  14187.2 ms] BROWSER_CLOSED id=1
+[  14220.6 ms] BROWSER_CLOSED id=2
+[  14239.7 ms] WINDOW_DESTROYED open=0
+[  14337.7 ms] EXIT clean blocked_total=0
+
+PASS translate via user service | ialize failed.
+[94572:94572:1218/121159.852542:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   4398.5 ms] STATE ntp
+[  14769.1 ms] BROWSER_CLOSED id=1
+[  14785.2 ms] WINDOW_DESTROYED open=0
+[  14981.9 ms] EXIT clean blocked_total=0
+
+PASS leo page context captured | ket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   6905.4 ms] LOAD_END tab=1 status=200 data:(internal 6275 bytes)
+[  13301.5 ms] BROWSER_CLOSED id=1
+[  13311.5 ms] BROWSER_CLOSED id=2
+[  13313.8 ms] WINDOW_DESTROYED open=0
+[  13679.0 ms] EXIT clean blocked_total=0
+
+PASS leo answered via user service with context | service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   4921.8 ms] LOAD_END tab=0 status=200 data:(internal 6605 bytes)
+[   5522.4 ms] STATE ntp
+[  15415.1 ms] BROWSER_CLOSED id=1
+[  15420.2 ms] WINDOW_DESTROYED open=0
+[  15609.8 ms] EXIT clean blocked_total=0
+
+PASS leo key never in host log
+PASS sync bundle exported encrypted | ialize failed.
+[96582:96582:1218/121245.336381:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   4586.1 ms] STATE ntp
+[  13326.9 ms] BROWSER_CLOSED id=1
+[  13331.3 ms] WINDOW_DESTROYED open=0
+[  13510.7 ms] EXIT clean blocked_total=0
+
+PASS S7-03 sync passphrase not in log/session/history
+PASS sync bundle imported into second profile | ed -1, SSL error code 1, net_error -202
+[97131:97154:1218/121259.727771:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  11812.2 ms] BROWSER_CLOSED id=1
+[  11813.7 ms] WINDOW_DESTROYED open=0
+[  11997.2 ms] EXIT clean blocked_total=0
+
+PASS sync wrong passphrase rejected | or code: -8126
+[97575:97588:1218/121309.228462:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   2484.4 ms] STATE ntp
+[  11363.9 ms] BROWSER_CLOSED id=1
+[  11367.8 ms] WINDOW_DESTROYED open=0
+[  11477.6 ms] EXIT clean blocked_total=0
+
+PASS tor status page opens (no fake Tor)
+PASS S7-01 playlist video fetched and currentTime advances | gets=['/clip.webm'] state=('video', '5.53', '0', '0', '4')
+PASS S7-01 player file path not in session/log
+PASS S7-01 playlist audio fetched and currentTime advances | gets=['/tone.mp3'] state=('audio', '7.01', '0', '0', '4')
+PASS private news add does not touch normal profile
+PASS private sync blocked | 00729:100743:1218/121421.839661:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  11994.1 ms] BROWSER_CLOSED id=1
+[  12070.7 ms] PRIVATE_DIR_REMOVED ok=1
+[  12070.8 ms] WINDOW_DESTROYED open=0
+[  12380.9 ms] EXIT clean blocked_total=0
+
+PASS S7-03 manual internal action executed | 220:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   7878.8 ms] LOAD_END tab=0 status=200 data:(internal 6943 bytes)
+[  14728.9 ms] BROWSER_CLOSED id=1
+[  14744.2 ms] WINDOW_DESTROYED open=0
+[  14907.7 ms] EXIT clean blocked_total=0
+
+PASS S7-03 manual secret not in log/session/history
+PASS S7-03 initial-url key write-only, not in log/session | service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   3870.4 ms] LOAD_END tab=0 status=200 data:(internal 6500 bytes)
+[   4471.5 ms] STATE ntp
+[  12464.3 ms] BROWSER_CLOSED id=1
+[  12478.8 ms] WINDOW_DESTROYED open=0
+[  12775.6 ms] EXIT clean blocked_total=0
+
+shots: ['01-attack-blocked.png', '02-reader.png', '03-playlist.png', '04-news.png', '05-translate.png', '06-leo.png', '07-sync.png', '08-tor.png', '09-playlist-play.png', '10-playlist-audio.png', '11-manual-secret.png']
+RESULT 26 PASS / 1 FAIL
+STAGE7_EXIT=1
+PASS visual tabops pin/group/move/sidebar | 3:1218/121515.625427:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[103788:103803:1218/121516.042311:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  15298.4 ms] BROWSER_CLOSED id=1
+[  15311.7 ms] BROWSER_CLOSED id=2
+[  15406.8 ms] BROWSER_CLOSED id=3
+[  15475.4 ms] BROWSER_CLOSED id=4
+[  15487.8 ms] WINDOW_DESTROYED open=0
+[  15623.7 ms] EXIT clean blocked_total=0
+
+PASS playlist add media | client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   3584.5 ms] LOAD_END tab=0 status=200 data:(internal 4301 bytes)
+[   4187.7 ms] STATE ntp
+[  11609.6 ms] BROWSER_CLOSED id=1
+[  11613.4 ms] WINDOW_DESTROYED open=0
+[  11789.5 ms] EXIT clean blocked_total=0
+
+PASS S7-01 playlist play fetches media | media_gets=1
+FAIL S7-02 long translate chunked complete | reqs=1 sent=5 want=25889
+FAIL S7-02 result merged all chunks
+PASS S7-03 secret absent from host log
+PASS S7-03 secret absent from session.txt
+PASS S7-04 no data html body in log
+PASS S6-02 clear without confirm rejected in host | ome/hatch/.pki/nssdb): NSS error code: -8126
+[109422:109447:1218/121620.077782:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   5397.3 ms] LOAD_END tab=0 status=200 data:(internal 4692 bytes)
+[   5999.7 ms] STATE ntp
+[  12881.7 ms] BROWSER_CLOSED id=1
+[  12887.6 ms] WINDOW_DESTROYED open=0
+[  13108.1 ms] EXIT clean blocked_total=0
+
+PASS S6-05 invalid range rejected in host | _egl.cc:26] GLDisplayEGL::Initialize failed.
+[110740:110740:1218/121633.425621:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   4788.7 ms] LOAD_END tab=0 status=200 data:(internal 4728 bytes)
+[   5389.6 ms] STATE ntp
+[  12230.2 ms] BROWSER_CLOSED id=1
+[  12233.4 ms] WINDOW_DESTROYED open=0
+[  12340.4 ms] EXIT clean blocked_total=0
+
+PASS S6-02 dangerous confirm without confirm=1 rejected | gerous
+[   7205.8 ms] STAGE45 UNKNOWN_ACTION
+[111129:111159:1218/121649.030117:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   8441.1 ms] LOAD_END tab=0 status=200 data:(internal 2885 bytes)
+[   9043.8 ms] STATE ntp
+[  14309.4 ms] BROWSER_CLOSED id=1
+[  14321.7 ms] WINDOW_DESTROYED open=0
+[  14624.8 ms] EXIT clean blocked_total=0
+
+PASS dangerous with confirm=1 saved |  14216.3 ms] DOWNLOAD_PROGRESS 2 17/17 in_progress
+[  14221.3 ms] DOWNLOAD_PROGRESS 2 17/17 complete
+[  14221.4 ms] DOWNLOAD_DONE complete /tmp/onyx-s6s7-profile/downloads/setup.exe bytes=17
+[  14482.6 ms] LOAD_END tab=0 status=200 data:(internal 3746 bytes)
+[  15086.4 ms] STATE ntp
+[  20509.3 ms] BROWSER_CLOSED id=1
+[  20533.1 ms] WINDOW_DESTROYED open=0
+[  20792.6 ms] EXIT clean blocked_total=0
+
+PASS S7-07 private dir mode 0700 | mode=0o700
+SUMMARY 11 PASS / 2 FAIL
+S6S7_EXIT=1
+PASS S23-01 stage6 surfaces blocked from web
+PASS S23-01 gpc unchanged
+18768/heavy
+[115237:115262:1218/121911.227157:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121911.743987:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121914.239605:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121914.642071:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121927.431545:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121927.733550:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  84692.8 ms] ACTIVATE_TAB_TEST 2
+[  84801.9 ms] BROWSER_CREATED id=7
+[  84907.4 ms] TAB_RESUMED index=2 http://127.0.0.1:18768/heavy
+[115237:115262:1218/121933.553700:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  90418.8 ms] LOAD_END tab=2 status=200 http://127.0.0.1:18768/heavy
+[  90418.9 ms] HISTORY_RECORDED http://127.0.0.1:18768/heavy
+[  90988.6 ms] FAVICON_FETCH 127.0.0.1
+[  90989.9 ms] TAB_SUSPENDED index=0 http://127.0.0.1:18768/heavy
+[  91710.6 ms] FAVICON_REJECTED format
+[115237:115262:1218/121937.832216:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121938.237412:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121938.727471:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[115237:115262:1218/121939.125543:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[ 104853.2 ms] BROWSER_CLOSED id=7
+[ 104991.2 ms] WINDOW_DESTROYED open=0
+[ 105007.9 ms] BROWSER_CLOSED id=1
+[ 105030.7 ms] BROWSER_CLOSED id=2
+[ 105096.1 ms] BROWSER_CLOSED id=3
+[ 105106.0 ms] BROWSER_CLOSED id=4
+[ 105118.3 ms] BROWSER_CLOSED id=5
+[115237:115262:1218/121950.625707:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[ 105188.3 ms] BROWSER_CLOSED id=6
+[ 105905.1 ms] EXIT clean blocked_total=0
+
+PASS tabs suspended actually count=6
+PASS suspended tab resumed on activate
+PASS session marks suspended
+PASS pdf printed to file size=29176
+codecs beacon: ['/codecs?h264=&aac=&vp9=probably&av1=probably&opus=probably&widevine=unavailable']
+PASS local media playing
+PASS codec/drm probe reported
+PASS import bookmarks
+PASS import history
+PASS import passwords csv to vault
+PASS vault no plaintext
+PASS imported bookmark stored
+PASS imported history stored
+PASS update installed beside
+PASS tampered update rejected, pointer kept
+PASS update rollback
+PASS session saved before crash, unclean
+ulkan/vk_renderer.cpp, initialize:2546.
+ERR: Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[126535:126535:1218/122215.641388:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[126535:126535:1218/122215.642798:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[126535:126535:1218/122215.643293:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[126535:126535:1218/122215.643471:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[126535:126535:1218/122215.651325:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   4709.4 ms] FAVICON_REJECTED format
+[   4784.8 ms] FAVICON_REJECTED format
+[   5014.6 ms] STATE ntp
+[126290:126309:1218/122216.231374:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[126290:126309:1218/122216.729374:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[126290:126309:1218/122217.425474:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[126290:126309:1218/122217.727563:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  17283.3 ms] BROWSER_CLOSED id=1
+[  17292.4 ms] BROWSER_CLOSED id=2
+[  17305.0 ms] BROWSER_CLOSED id=3
+[  17306.1 ms] WINDOW_DESTROYED open=0
+[  17495.3 ms] EXIT clean blocked_total=0
+
+PASS crash recovery restores tabs
+PASS crash report local only sanitized
+PASS clean restore no new crash report
+PASS S45-01 private clear does not touch normal history
+PASS S45-01 private download not in normal profile et/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[127668:127682:1218/122255.028511:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  11879.9 ms] BROWSER_CLOSED id=1
+[  11953.8 ms] PRIVATE_DIR_REMOVED ok=1
+[  11960.2 ms] WINDOW_DESTROYED open=0
+[  12357.6 ms] EXIT clean blocked_total=0
+
+PASS S45-04 history has timestamp and title 1797596559	https://keepme.example/	KeepMe
+1797596586	http://127.0.0.1:18768/titled	صفحة معنونة
+
+PASS S45-04 history delete last hour works
+libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[129309:129309:1218/122332.557264:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[129309:129309:1218/122332.557428:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[129309:129309:1218/122332.557484:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[129309:129309:1218/122332.557529:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[129309:129309:1218/122332.565628:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[   8415.1 ms] NAVIGATE_AFTER_TEST onyx://downloads
+[   8421.8 ms] NAVIGATE onyx://downloads
+[   8422.1 ms] DOWNLOAD_DANGEROUS_CONFIRMED setup.exe
+[   8422.3 ms] STAGE45 UNKNOWN_ACTION
+[   8494.0 ms] DOWNLOAD_PROGRESS 1 17/17 in_progress
+[   9004.7 ms] LOAD_END tab=0 status=200 data:(internal 2625 bytes)
+[129194:129211:1218/122338.439668:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   9297.8 ms] DOWNLOAD_PROGRESS 1 17/17 in_progress
+[   9303.3 ms] DOWNLOAD_PROGRESS 1 17/17 complete
+[   9303.3 ms] DOWNLOAD_DONE complete /tmp/onyx-s45-profile/downloads/setup.exe bytes=17
+[129194:129211:1218/122338.762487:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   9605.2 ms] STATE ntp
+[  18436.8 ms] BROWSER_CLOSED id=1
+[  18495.5 ms] WINDOW_DESTROYED open=0
+[  18698.7 ms] EXIT clean blocked_total=0
+
+PASS S45-03 dangerous held before save
+PASS S45-03 dangerous confirmed then saved
+PASS S45-03 reserved name made safe
+h= /org/freedesktop/DBus: unknown error type: 
+[   3846.1 ms] DOWNLOAD_PROGRESS 3 0/409600 in_progress
+[130018:130061:1218/122405.848926:ERROR:crypto/nss_util.cc:256] Error initializing NSS with a persistent database (sql:/home/hatch/.pki/nssdb): NSS error code: -8126
+[130094:130110:1218/122405.856547:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[   4297.2 ms] DOWNLOAD_PROGRESS 3 16384/409600 in_progress
+[   4799.1 ms] DOWNLOAD_PROGRESS 3 32768/409600 in_progress
+[   5299.6 ms] DOWNLOAD_PROGRESS 3 49152/409600 in_progress
+[   5803.5 ms] DOWNLOAD_PROGRESS 3 65536/409600 in_progress
+[   6303.3 ms] DOWNLOAD_PROGRESS 3 73728/409600 in_progress
+[   6804.0 ms] DOWNLOAD_PROGRESS 3 90112/409600 in_progress
+[   7306.7 ms] DOWNLOAD_PROGRESS 3 106496/409600 in_progress
+[   7805.2 ms] DOWNLOAD_PROGRESS 3 114688/409600 in_progress
+[   8311.4 ms] DOWNLOAD_PROGRESS 3 131072/409600 in_progress
+[   8812.0 ms] DOWNLOAD_PROGRESS 3 147456/409600 in_progress
+[   9314.7 ms] DOWNLOAD_PROGRESS 3 155648/409600 in_progress
+[   9815.2 ms] DOWNLOAD_PROGRESS 3 172032/409600 in_progress
+[  10316.6 ms] DOWNLOAD_PROGRESS 3 188416/409600 in_progress
+[  10398.0 ms] NAVIGATE_AFTER_TEST onyx://downloads
+[  10399.7 ms] NAVIGATE onyx://downloads
+[  10403.3 ms] DOWNLOAD_CONTROL pause id=3
+[  10403.6 ms] STAGE45 DOWNLOAD_PAUSE ok=true
+[  10420.6 ms] DOWNLOAD_PROGRESS 3 188416/409600 interrupted
+[130094:130110:1218/122412.833585:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[  11120.5 ms] LOAD_END tab=0 status=200 data:(internal 4119 bytes)
+[  11722.0 ms] STATE ntp
+[  25410.0 ms] BROWSER_CLOSED id=1
+[  25414.2 ms] WINDOW_DESTROYED open=0
+[  25616.2 ms] EXIT clean blocked_total=0
+
+PASS S45-03 live download recorded and paused by id 1	1797596612	http://127.0.0.1:18768/setup.exe	setup.exe	17	17	complete
+2	1797596630	http://127.0.0.1:18768/CON	_CON	14	14	complete
+3	1797596645	http://127.0.0.1:18768/slow.bin	slow.bin	188416	409600	interrupted
+
+PASS S45-02 cookies do not cross profiles ['/echo-cookie:']
+PASS S45-02 cookie kept in own profile ['/echo-cookie:onyx_test=profileA']
+PASS S45-02/05 clear hour in B keeps A cookies ['/echo-cookie:onyx_test=profileA']
+FAIL S45-06 vault overwrite rejected
+FAIL S45-05 clear hour keeps vault
+PASS S45-04 history search query reaches page
+FAILURES: ['S45-06 vault overwrite rejected', 'S45-05 clear hour keeps vault']
+STAGE6_EXIT=1

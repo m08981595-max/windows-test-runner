@@ -1,0 +1,37 @@
+PASS favicon svg set and cached as png cached=1
+PASS favicon jpeg set and cached as png cached=1
+PASS favicon bmp-ico set and cached as png cached=1
+PASS shields block scripts inline+network []
+PASS scripts run when not blocked (control) ['inline=ran', 'ext=ran']
+PASS range resume 206 appends exact bytes len=100000 ranges=[('/file.bin', 'bytes=40000-')]
+PASS range resume logged complete
+PASS range ignored 200 rewrites exact bytes len=100000
+PASS ntp tile add persisted
+PASS ntp tile move persisted ['shortcut=Example\thttps://example.com']
+PASS ntp tile remove persisted
+PASS settings vertical+suspend minutes persisted
+PASS version page opens
+PASS shortcuts page opens
+PASS S23-01 web cannot run internal action
+PASS audio actually playing unmuted (beacon) ['audio=true,true,false,1,4', 'audio=late,true,false,1,4']
+PASS audible tab kept, silent tab suspended suspended=1
+closure: 17 PASS / 0 FAIL
+CLOSURE_EXIT=0
+PASS favicon png fetched and set
+PASS favicon png requested ['/red', '/red.png', '/red.png']
+PASS favicon stored in profile ['/tmp/onyx-hardening-profile/favicons/4fd41bcd8ee26f6f.img']
+PASS favicon file 0600 0o600
+PASS favicon stored bytes are png
+PASS active tab white edge bar pixels in strip white=453
+PASS favicon red pixels in strip red=128
+PASS favicon cache hit on restart
+PASS favicon not refetched ['/red']
+PASS favicon ico extracted and set
+PASS favicon blue pixels in strip blue=128
+PASS private favicon set in private dir
+PASS private favicon not in normal profile
+PASS plain inactive tab suspended, form tab kept suspended=1
+PASS normal suggestions include history/bookmarks ['4']
+PASS private suggestions exclude history/bookmarks ['2']
+hardening: 16 PASS / 0 FAIL
+HARDENING_EXIT=0

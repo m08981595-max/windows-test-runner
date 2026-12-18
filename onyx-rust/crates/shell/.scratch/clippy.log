@@ -1,0 +1,114 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Checking onyx-rust-passwords-core v0.1.0 (/home/hatch/workspace/brave-rust/crates/passwords-core)
+    Checking onyx-rust-settings v0.1.0 (/home/hatch/workspace/brave-rust/crates/settings)
+    Checking onyx-rust-permissions v0.1.0 (/home/hatch/workspace/brave-rust/crates/permissions)
+    Checking onyx-rust-shields v0.1.0 (/home/hatch/workspace/brave-rust/crates/shields)
+    Checking onyx-rust-playlist v0.1.0 (/home/hatch/workspace/brave-rust/crates/playlist)
+    Checking onyx-rust-speedreader v0.1.0 (/home/hatch/workspace/brave-rust/crates/speedreader)
+    Checking onyx-rust-privacy v0.1.0 (/home/hatch/workspace/brave-rust/crates/privacy)
+    Checking onyx-rust-sync v0.1.0 (/home/hatch/workspace/brave-rust/crates/sync)
+    Checking onyx-rust-security v0.1.0 (/home/hatch/workspace/brave-rust/crates/security)
+    Checking onyx-rust-translate v0.1.0 (/home/hatch/workspace/brave-rust/crates/translate)
+    Checking onyx-rust-ai-chat v0.1.0 (/home/hatch/workspace/brave-rust/crates/ai-chat)
+    Checking onyx-rust-ui v0.1.0 (/home/hatch/workspace/brave-rust/crates/ui)
+    Checking onyx-rust-browser-data v0.1.0 (/home/hatch/workspace/brave-rust/crates/browser-data)
+    Checking onyx-rust-updater v0.1.0 (/home/hatch/workspace/brave-rust/crates/updater)
+    Checking onyx-rust-extensions v0.1.0 (/home/hatch/workspace/brave-rust/crates/extensions)
+    Checking onyx-rust-wallet v0.1.0 (/home/hatch/workspace/brave-rust/crates/wallet)
+    Checking onyx-rust-media v0.1.0 (/home/hatch/workspace/brave-rust/crates/media)
+    Checking onyx-rust-news v0.1.0 (/home/hatch/workspace/brave-rust/crates/news)
+    Checking onyx-rust-shell v0.1.0 (/home/hatch/workspace/brave-rust/crates/shell)
+error: manually reimplementing `div_ceil`
+   --> crates/shell/src/favicon_raster.rs:124:19
+    |
+124 |     let xor_row = ((w * usize::from(bpp) + 31) / 32) * 4;
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `(w * usize::from(bpp)).div_ceil(32)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_div_ceil
+    = note: `-D clippy::manual-div-ceil` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_div_ceil)]`
+
+error: manually reimplementing `div_ceil`
+   --> crates/shell/src/favicon_raster.rs:126:19
+    |
+126 |     let and_row = ((w + 31) / 32) * 4;
+    |                   ^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `w.div_ceil(32)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_div_ceil
+
+error: this `if` has identical blocks
+   --> crates/shell/src/favicon_raster.rs:482:54
+    |
+482 |                   if v.contains('%') && nums[3] <= 1.0 {
+    |  ______________________________________________________^
+483 | |                     (nums[3] * 255.0) as u8
+484 | |                 } else if nums[3] <= 1.0 {
+    | |_________________^
+    |
+note: same as this
+   --> crates/shell/src/favicon_raster.rs:484:42
+    |
+484 |                   } else if nums[3] <= 1.0 {
+    |  __________________________________________^
+485 | |                     (nums[3] * 255.0) as u8
+486 | |                 } else {
+    | |_________________^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#if_same_then_else
+    = note: `-D clippy::if-same-then-else` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::if_same_then_else)]`
+
+error: this function has too many arguments (8/7)
+   --> crates/shell/src/favicon_raster.rs:696:5
+    |
+696 | /     fn arc(
+697 | |         p0: Pt,
+698 | |         rx: f64,
+699 | |         ry: f64,
+...   |
+704 | |         out: &mut Vec<Pt>,
+705 | |     ) {
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+    = note: `-D clippy::too-many-arguments` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::too_many_arguments)]`
+
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/shell/src/favicon_raster.rs:988:27
+    |
+988 |     let mut grad_builder: Option<(String, bool, Vec<(String, String)>, Vec<(f64, [u8; 4])>)> = None;
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+    = note: `-D clippy::type-complexity` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::type_complexity)]`
+
+error: using `chunks_exact` with a constant chunk size
+    --> crates/shell/src/favicon_raster.rs:1320:45
+     |
+1320 |                     let pts: Vec<Pt> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+     |                                             ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<2>().0.iter()`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+     = note: `-D clippy::chunks-exact-to-as-chunks` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::chunks_exact_to_as_chunks)]`
+
+error: could not compile `onyx-rust-shell` (lib) due to 6 previous errors
+CLIPPY_EXIT=101
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.91s
+     Running unittests src/lib.rs (target/debug/build/onyx-rust-shell/09bc07fa712fe14b/out/onyx_rust_shell-09bc07fa712fe14b)
+
+running 6 tests
+test favicon_raster::tests::ico_bmp_32_and_8bpp_decode ... ok
+test favicon_raster::tests::png_encoder_roundtrip_shape ... ok
+test pages_stage7::tests::s7_fixes_chunk_pending_notice_key_sync ... ok
+test favicon_raster::tests::svg_transform_stroke_evenodd_and_rejects ... ok
+test favicon_raster::tests::svg_rect_circle_path_and_gradient_render ... ok
+test pages_stage7::tests::conf3_translate_merge_sync_and_playlist_leaks ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 23.29s
+
+FILTERED_EXIT=0

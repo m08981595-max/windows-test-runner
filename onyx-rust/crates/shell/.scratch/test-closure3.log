@@ -1,0 +1,18 @@
+PASS favicon svg set and cached as png cached=1
+PASS favicon jpeg set and cached as png cached=1
+PASS favicon bmp-ico set and cached as png cached=1
+PASS shields block scripts inline+network []
+PASS scripts run when not blocked (control) ['inline=ran', 'ext=ran']
+PASS range resume 206 appends exact bytes len=100000 ranges=[('/file.bin', 'bytes=40000-')]
+PASS range resume logged complete
+PASS range ignored 200 rewrites exact bytes len=100000
+PASS ntp tile add persisted
+PASS ntp tile move persisted ['shortcut=Example\thttps://example.com']
+PASS ntp tile remove persisted
+PASS settings vertical+suspend minutes persisted
+PASS version page opens
+PASS shortcuts page opens
+PASS S23-01 web cannot run internal action
+FAIL audio actually playing unmuted (beacon) ['audio=err-NotAllowedError,false,true,1,0', 'audio=late,false,true,1,4']
+FAIL audible tab kept, silent tab suspended suspended=3
+closure: 15 PASS / 2 FAIL
