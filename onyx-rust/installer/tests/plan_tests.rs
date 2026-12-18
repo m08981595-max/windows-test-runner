@@ -190,7 +190,12 @@ fn scope_matrix_remaining_combinations() {
 
 #[test]
 fn all_channels_have_own_distinct_identity() {
-    let channels = [Channel::Stable, Channel::Beta, Channel::Dev, Channel::Nightly];
+    let channels = [
+        Channel::Stable,
+        Channel::Beta,
+        Channel::Dev,
+        Channel::Nightly,
+    ];
     let mut dirs = Vec::new();
     let mut html_ids = Vec::new();
     let mut file_ids = Vec::new();
@@ -213,20 +218,33 @@ fn all_channels_have_own_distinct_identity() {
         let mut sorted = list.clone();
         sorted.sort();
         sorted.dedup();
-        assert_eq!(sorted.len(), list.len(), "channel identities must be distinct");
+        assert_eq!(
+            sorted.len(),
+            list.len(),
+            "channel identities must be distinct"
+        );
     }
     assert_eq!(associations(Channel::Stable).len(), 8);
 }
 
 #[test]
 fn variants_match_original_experience_names_and_admin() {
-    assert_eq!(InstallerVariant::StubOnline.file_name(), "OnyxRustSetup.exe");
+    assert_eq!(
+        InstallerVariant::StubOnline.file_name(),
+        "OnyxRustSetup.exe"
+    );
     assert_eq!(
         InstallerVariant::StandaloneOffline.file_name(),
         "OnyxRustStandaloneSetup.exe"
     );
-    assert_eq!(InstallerVariant::Silent.file_name(), "OnyxRustSilentSetup.exe");
-    assert_eq!(InstallerVariant::StubOnline.needs_admin(), NeedsAdmin::Prefers);
+    assert_eq!(
+        InstallerVariant::Silent.file_name(),
+        "OnyxRustSilentSetup.exe"
+    );
+    assert_eq!(
+        InstallerVariant::StubOnline.needs_admin(),
+        NeedsAdmin::Prefers
+    );
     assert_eq!(
         InstallerVariant::StandaloneOffline.needs_admin(),
         NeedsAdmin::Prefers
@@ -260,7 +278,11 @@ fn payload_validation_rejects_bad_hash_and_escaping_paths() {
         version: "1.2.3.4".into(),
         channel: Channel::Stable,
         archive_sha256: "b".repeat(64),
-        files: vec!["onyx-rust.exe".into(), "setup.exe".into(), r"locales\ar.pak".into()],
+        files: vec![
+            "onyx-rust.exe".into(),
+            "setup.exe".into(),
+            r"locales\ar.pak".into(),
+        ],
     };
     assert!(validate_payload(&base).is_ok());
     for bad_version in ["1.2.3", "1.2.3.4.5", "1.2.3.x", "1..3.4", ""] {
@@ -268,7 +290,12 @@ fn payload_validation_rejects_bad_hash_and_escaping_paths() {
         m.version = bad_version.into();
         assert!(validate_payload(&m).is_err(), "version {bad_version:?}");
     }
-    for bad_hash in ["b".repeat(63), "b".repeat(65), "z".repeat(64), String::new()] {
+    for bad_hash in [
+        "b".repeat(63),
+        "b".repeat(65),
+        "z".repeat(64),
+        String::new(),
+    ] {
         let mut m = base.clone();
         m.archive_sha256 = bad_hash;
         assert!(validate_payload(&m).is_err());
@@ -276,7 +303,13 @@ fn payload_validation_rejects_bad_hash_and_escaping_paths() {
     let mut m = base.clone();
     m.files.retain(|f| f != "onyx-rust.exe");
     assert!(validate_payload(&m).is_err());
-    for escaping in [r"..\evil.exe", r"C:\evil.exe", r"\evil.exe", "a/../../evil.exe", ""] {
+    for escaping in [
+        r"..\evil.exe",
+        r"C:\evil.exe",
+        r"\evil.exe",
+        "a/../../evil.exe",
+        "",
+    ] {
         let mut m = base.clone();
         m.files.push(escaping.into());
         assert!(validate_payload(&m).is_err(), "path {escaping:?}");
