@@ -1,0 +1,105 @@
+[506506:506521:1218/154651.295297:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[506506:506521:1218/154651.295894:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506521:1218/154652.339217:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[506506:506521:1218/154652.339337:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[506506:506521:1218/154652.339376:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[506506:506521:1218/154652.339397:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506506:1218/154652.398767:WARNING:net/proxy_resolution/proxy_config_service_linux.cc:97] Proxy authentication parameters ignored, see bug 16709
+[506506:506521:1218/154652.399918:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506678:1218/154652.401110:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506678:1218/154652.401165:WARNING:dbus/object_proxy.cc:439] Failed to connect to NameOwnerChanged signal for object: /org/freedesktop/portal/desktop
+[506506:506678:1218/154652.401184:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506678:1218/154652.401219:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506521:1218/154652.416443:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506689:506689:1218/154652.619793:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506689:506689:1218/154652.620077:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506689:506689:1218/154652.620142:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[506689:506689:1218/154652.622534:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[506689:506689:1218/154652.623988:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[506689:506689:1218/154652.627511:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506689:506689:1218/154652.634792:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506689:506689:1218/154652.634865:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[506689:506689:1218/154652.634914:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[506689:506689:1218/154652.634964:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[506689:506689:1218/154652.704602:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[506506:506506:1218/154653.398688:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:75] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[506506:506521:1218/154653.431446:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506506:1218/154653.435355:WARNING:net/proxy_resolution/proxy_config_service_linux.cc:97] Proxy authentication parameters ignored, see bug 16709
+[506506:506506:1218/154653.514862:WARNING:net/proxy_resolution/proxy_config_service_linux.cc:97] Proxy authentication parameters ignored, see bug 16709
+[506506:506506:1218/154655.217467:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506506:1218/154655.217586:WARNING:device/bluetooth/dbus/bluez_dbus_manager.cc:209] Floss manager service not available, cannot set Floss enable/disable.
+[506506:506506:1218/154655.217748:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506506:1218/154655.218061:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506521:1218/154655.224424:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506521:1218/154655.224486:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506506:1218/154655.296444:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506521:1218/154655.408144:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[506506:506521:1218/154655.408266:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[506506:506506:1218/154655.410459:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506506:1218/154655.410907:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506521:1218/154655.411509:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506952:506952:1218/154655.415295:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506952:506952:1218/154655.416914:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506952:506952:1218/154655.417036:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[506952:506952:1218/154655.417086:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[506952:506952:1218/154655.417136:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[506952:506952:1218/154655.423837:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506952:506952:1218/154655.424055:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[506952:506952:1218/154655.424183:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[506952:506952:1218/154655.425469:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[506952:506952:1218/154655.429533:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[506952:506952:1218/154655.495992:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[506506:506506:1218/154655.514637:WARNING:ui/aura/window.cc:1514] StackChildLayerRelativeTo called with unmanaged layer(s). child=WebContentsViewAura child_managed=0 target=WebContentsViewAura target_managed=0
+[506506:506506:1218/154655.519577:WARNING:ui/aura/window.cc:1514] StackChildLayerRelativeTo called with unmanaged layer(s). child=WebContentsViewAura child_managed=0 target=WebContentsViewAura target_managed=0
+[506506:506506:1218/154656.614802:WARNING:ui/aura/window.cc:1514] StackChildLayerRelativeTo called with unmanaged layer(s). child=WebContentsViewAura child_managed=0 target=WebContentsViewAura target_managed=0
+[506506:506506:1218/154656.614942:WARNING:ui/aura/window.cc:1514] StackChildLayerRelativeTo called with unmanaged layer(s). child=WebContentsViewAura child_managed=0 target=WebContentsViewAura target_managed=0
+[506506:506506:1218/154656.614973:WARNING:ui/aura/window.cc:1514] StackChildLayerRelativeTo called with unmanaged layer(s). child=WebContentsViewAura child_managed=0 target=WebContentsViewAura target_managed=0
+[506506:506506:1218/154657.705675:WARNING:dbus/property.cc:94] Failed to connect to PropertiesChangedsignal.
+[506506:506506:1218/154657.705727:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: unknown error type: 
+[506506:506506:1218/154657.705756:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[506506:506506:1218/154657.706312:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506521:1218/154657.706518:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[507147:507147:1218/154657.741788:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507147:507147:1218/154657.742045:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507147:507147:1218/154657.742107:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[507147:507147:1218/154657.742170:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[507147:507147:1218/154657.742220:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[506506:506506:1218/154657.797135:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506521:1218/154657.798689:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[507147:507147:1218/154657.801619:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507147:507147:1218/154657.801812:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507147:507147:1218/154657.801899:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[507147:507147:1218/154657.801942:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[507147:507147:1218/154657.802540:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[507147:507147:1218/154657.811674:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[506506:506506:1218/154657.827657:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506506:1218/154657.827771:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[507170:507170:1218/154658.049875:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507170:507170:1218/154658.050048:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507170:507170:1218/154658.050102:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[507170:507170:1218/154658.050153:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[507170:507170:1218/154658.050185:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[507170:507170:1218/154658.052856:ERROR:ui/gl/angle_platform_impl.cc:34] Display.cpp:1596 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507170:507170:1218/154658.095199:ERROR:ui/gl/egl_util.cc:92] EGL Driver message (Critical) eglInitialize: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in ../../third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2546.
+[507170:507170:1218/154658.095338:ERROR:ui/gl/gl_display.cc:593] eglInitialize SwANGLE failed with error EGL_NOT_INITIALIZED
+[507170:507170:1218/154658.095384:ERROR:ui/gl/gl_display.cc:628] Initialization of all (1) EGL display types failed.
+[507170:507170:1218/154658.095456:ERROR:ui/ozone/common/gl_ozone_egl.cc:26] GLDisplayEGL::Initialize failed.
+[507170:507170:1218/154658.120359:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[507191:507191:1218/154658.295146:WARNING:media/gpu/vaapi/vaapi_wrapper.cc:1652] drmGetDevices2() has not found any devices
+[507191:507191:1218/154658.309435:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[506506:506518:1218/154658.417228:ERROR:crypto/nss_util.cc:256] Error initializing NSS with a persistent database (sql:/home/hatch/.pki/nssdb): NSS error code: -8126
+[506690:506707:1218/154704.130079:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[506690:506707:1218/154704.845782:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[506690:506707:1218/154705.004878:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[506690:506707:1218/154705.557670:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[507861:507861:1218/154706.408093:WARNING:media/audio/linux/audio_manager_linux.cc:53] Falling back to ALSA for audio output. PulseAudio is not available or could not be initialized.
+[507861:507861:1218/154706.450214:ERROR:media/audio/alsa/alsa_util.cc:204] PcmOpen: default,No such file or directory
+[507861:507861:1218/154706.450630:ERROR:media/audio/alsa/alsa_util.cc:204] PcmOpen: plug:default,No such file or directory
+[506690:506707:1218/154706.740200:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[506690:506707:1218/154707.295334:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[506506:506521:1218/154707.629762:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506506:1218/154707.631037:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506506:506521:1218/154707.631336:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[506506:506506:1218/154707.631437:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[506690:506707:1218/154712.432923:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202
+[506690:506707:1218/154719.620732:ERROR:net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -202

@@ -1,0 +1,4 @@
+onyx-session-v1	clean=1	active=0
+http://127.0.0.1:44031/plain	Plain	0	0	0		0	-1
+http://127.0.0.1:44031/audio	AudioSite	0	0	0		0	-1
+http://127.0.0.1:44031/plain?i=2	Plain	0	1	0		0	-1
