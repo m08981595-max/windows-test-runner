@@ -1,5 +1,17 @@
 name: ONYX RUST Windows tests
 
+# Layout in the public windows-test-runner repo:
+#   onyx-rust/            workspace root (Cargo.toml, crates/* incl. shell
+#                         and win-host when it lands under crates/)
+#   onyx-rust/installer/  standalone installer crate (not a workspace
+#                         member yet) + windows/*.ps1 scripts
+#   onyx-rust/win-host/   only if the Windows host lands outside crates/;
+#                         detected and tested/built separately then.
+# Proof order: tests -> release build -> installer -> PowerShell WhatIf
+# -> win-host --self-test -> artifacts -> clippy/fmt (strict, last, so a
+# lint failure never hides test/build evidence or the binaries).
+# Every run step records its seconds + exit code in the step summary.
+
 on:
   push:
     paths:
@@ -10,35 +22,255 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: onyx-rust-windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  cargo-test:
+  windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: onyx-rust
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain and machine
+
+      - name: Toolchain, machine, timing helper
         run: |
-          rustc --version
-          cargo --version
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, TotalVisibleMemorySize
-          (Get-CimInstance Win32_Processor).Name
-      - name: Cargo test (pure crates, full coverage)
+          @'
+          function Add-SummaryNote([string]$Text) {
+            "- $Text" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host $Text
+          }
+          function Invoke-Timed([string]$Name, [scriptblock]$Body) {
+            $global:LASTEXITCODE = 0
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $rc = 0; $err = $null
+            try {
+              & $Body
+              if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $rc = $LASTEXITCODE }
+            } catch { $rc = 1; $err = $_ }
+            $sw.Stop()
+            $secs = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+            "| $Name | $secs | $rc |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host "[$Name] ${secs}s rc=$rc"
+            if ($err) { Write-Host "ERROR in ${Name}: $err" }
+            if ($rc -ne 0) { exit $rc }
+          }
+          '@ | Out-File -FilePath "$env:RUNNER_TEMP\onyx-ci.ps1" -Encoding utf8
+          "## ONYX RUST Windows CI" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "| step | seconds | exit code |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "|---|---:|---:|" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "toolchain and machine" {
+            rustc --version; cargo --version
+            rustup component add clippy rustfmt
+            if ($LASTEXITCODE -ne 0) { throw "rustup component add failed" }
+            cargo clippy --version; cargo fmt --version
+            Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, TotalVisibleMemorySize
+            (Get-CimInstance Win32_Processor).Name
+            if (Test-Path "crates\shell\Cargo.toml") { Add-SummaryNote "shell crate: present (crates/shell, workspace member)" }
+            else { Add-SummaryNote "shell crate: ABSENT" }
+            if (Test-Path "crates\win-host\Cargo.toml") { Add-SummaryNote "win-host: present under crates/ (workspace member)" }
+            elseif (Test-Path "win-host\Cargo.toml") { Add-SummaryNote "win-host: present standalone (win-host/)" }
+            else { Add-SummaryNote "win-host: ABSENT (self-test will be skipped, not faked)" }
+            if (Test-Path "installer\Cargo.toml") { Add-SummaryNote "installer crate: present (standalone)" }
+            else { Add-SummaryNote "installer crate: ABSENT" }
+          }
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('onyx-rust/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Cargo test (full workspace incl. shell / win-host if member)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "cargo test --workspace" { cargo test --workspace --locked }
+
+      - name: Cargo test (standalone win-host, only if outside crates/)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          if (Test-Path "win-host\Cargo.toml") {
+            Invoke-Timed "cargo test win-host (standalone)" {
+              $lock = if (Test-Path "win-host\Cargo.lock") { @('--locked') } else { @() }
+              cargo test --manifest-path win-host\Cargo.toml @lock
+            }
+          } else { Add-SummaryNote "standalone win-host test: skipped (not present outside crates/)" }
+
+      - name: Cargo build release (full workspace)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "cargo build --workspace --release" {
+            cargo build --workspace --release --locked
+            if ($LASTEXITCODE -ne 0) { throw "workspace release build failed" }
+            if ((Test-Path "crates\shell\Cargo.toml") -and -not (Test-Path "target\release\onyx-rust.exe")) {
+              throw "shell crate present but target\release\onyx-rust.exe missing"
+            }
+            if (Test-Path "target\release\onyx-rust.exe") {
+              Add-SummaryNote "shell binary: target/release/onyx-rust.exe ($((Get-Item target\release\onyx-rust.exe).Length) bytes; GUI not launched headless)"
+            }
+          }
+
+      - name: Cargo build release (standalone win-host, only if outside crates/)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          if (Test-Path "win-host\Cargo.toml") {
+            Invoke-Timed "cargo build win-host --release (standalone)" {
+              $lock = if (Test-Path "win-host\Cargo.lock") { @('--locked') } else { @() }
+              cargo build --manifest-path win-host\Cargo.toml --release @lock
+            }
+          } else { Add-SummaryNote "standalone win-host build: skipped (not present outside crates/)" }
+
+      - name: Installer crate test + release build
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          if (Test-Path "installer\Cargo.toml") {
+            Invoke-Timed "installer cargo test" {
+              $lock = if (Test-Path "installer\Cargo.lock") { @('--locked') } else { @() }
+              if (-not $lock) { Add-SummaryNote "installer: no Cargo.lock yet, testing without --locked" }
+              cargo test --manifest-path installer\Cargo.toml @lock
+            }
+            Invoke-Timed "installer cargo build --release" {
+              $lock = if (Test-Path "installer\Cargo.lock") { @('--locked') } else { @() }
+              cargo build --manifest-path installer\Cargo.toml --release @lock
+            }
+          } else { Add-SummaryNote "installer cargo test/build: skipped (installer/Cargo.toml absent)" }
+
+      - name: Installer PowerShell parse check + WhatIf (install/uninstall)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          if (Test-Path "installer\windows\install-onyx-rust.ps1") {
+            Invoke-Timed "installer PowerShell WhatIf" {
+              foreach ($ps1 in Get-ChildItem installer\windows\*.ps1) {
+                $tokens = $null; $errors = $null
+                [void][System.Management.Automation.Language.Parser]::ParseFile($ps1.FullName, [ref]$tokens, [ref]$errors)
+                if ($errors.Count -gt 0) { throw "parse errors in $($ps1.Name): $($errors[0].Message)" }
+                Write-Host "parse ok: $($ps1.Name)"
+              }
+              $exe = "target\release\onyx-rust.exe"
+              if (-not (Test-Path $exe)) { throw "onyx-rust.exe missing, cannot WhatIf the installer honestly" }
+              $icon = "installer\windows\onyx-rust-icon.ico"
+              if (-not (Test-Path $icon)) { $icon = "assets\onyx-rust-icon.ico" }
+              if (-not (Test-Path $icon)) { throw "approved icon missing (installer/windows and assets)" }
+              $version = "0.1.0"
+              $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+              if ($m) { $version = $m.Matches[0].Groups[1].Value }
+              & pwsh -NoProfile -File installer\windows\install-onyx-rust.ps1 -ExePath $exe -Version $version -IconPath $icon -WhatIf
+              if ($LASTEXITCODE -ne 0) { throw "install-onyx-rust.ps1 -WhatIf failed" }
+              if (Test-Path "installer\windows\uninstall-onyx-rust.ps1") {
+                & pwsh -NoProfile -File installer\windows\uninstall-onyx-rust.ps1 -WhatIf
+                if ($LASTEXITCODE -ne 0) { throw "uninstall-onyx-rust.ps1 -WhatIf failed" }
+              }
+              Add-SummaryNote "installer PowerShell: parse + install/uninstall -WhatIf passed (nothing installed)"
+            }
+          } else { Add-SummaryNote "installer PowerShell WhatIf: skipped (install script absent)" }
+
+      - name: Installer Windows CI checks (test-windows.ps1 -PackageSmoke)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          if (Test-Path "installer\windows\test-windows.ps1") {
+            Invoke-Timed "installer test-windows.ps1 -PackageSmoke" {
+              & pwsh -NoProfile -File installer\windows\test-windows.ps1 -PackageSmoke -BrowserBuildDir target\release
+              if ($LASTEXITCODE -ne 0) { throw "test-windows.ps1 -PackageSmoke failed" }
+            }
+          } else { Add-SummaryNote "installer test-windows.ps1: ABSENT" }
+
+      - name: win-host --self-test (only if present; absence is reported)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          $crate = (Test-Path "crates\win-host\Cargo.toml") -or (Test-Path "win-host\Cargo.toml")
+          $exe = Get-ChildItem "target\release", "win-host\target\release" -Filter "*win-host*.exe" -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+          if ($exe) {
+            Invoke-Timed "win-host --self-test" {
+              Write-Host "running $($exe.FullName) --self-test"
+              & $exe.FullName --self-test
+            }
+          } elseif ($crate) {
+            Invoke-Timed "win-host --self-test" { throw "win-host crate present but no *win-host*.exe in release output" }
+          } else {
+            Add-SummaryNote "win-host --self-test: SKIPPED, win-host not present yet"
+          }
+
+      - name: Collect binaries + hashes
+        if: always()
         run: |
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          cargo test --workspace --locked
-          $rc = $LASTEXITCODE
+          $stage = Join-Path $env:GITHUB_WORKSPACE "artifact-staging"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $found = @()
+          foreach ($dir in @("target\release", "installer\target\release", "win-host\target\release")) {
+            if (Test-Path $dir) {
+              foreach ($exe in Get-ChildItem $dir -Filter *.exe) {
+                Copy-Item $exe.FullName -Destination $stage -Force
+                $found += $exe.Name
+              }
+            }
+          }
+          if ($found.Count -gt 0) {
+            Get-ChildItem $stage -Filter *.exe | ForEach-Object {
+              "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)  $($_.Length) bytes"
+            } | Out-File -FilePath (Join-Path $stage "SHA256SUMS.txt") -Encoding utf8
+            Get-Content (Join-Path $stage "SHA256SUMS.txt")
+          } else { Write-Host "no release binaries found to collect" }
           $sw.Stop()
-          "CARGO_TEST_SECONDS=$([math]::Round($sw.Elapsed.TotalSeconds,1))" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          exit $rc
-      - name: Cargo build release (pure crates)
+          "| collect binaries ($($found.Count) exe) | $([math]::Round($sw.Elapsed.TotalSeconds,1)) | 0 |" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload binaries artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-rust-windows-${{ github.sha }}
+          path: artifact-staging
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Clippy (strict, -D warnings)
         run: |
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          cargo build --workspace --release --locked
-          $rc = $LASTEXITCODE
-          $sw.Stop()
-          "CARGO_BUILD_RELEASE_SECONDS=$([math]::Round($sw.Elapsed.TotalSeconds,1))" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          exit $rc
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "cargo clippy --workspace --all-targets" {
+            cargo clippy --workspace --all-targets --locked -- -D warnings
+            if ($LASTEXITCODE -ne 0) { throw "clippy workspace failed" }
+            if (Test-Path "installer\Cargo.toml") {
+              $lock = if (Test-Path "installer\Cargo.lock") { @('--locked') } else { @() }
+              cargo clippy --manifest-path installer\Cargo.toml --all-targets @lock -- -D warnings
+              if ($LASTEXITCODE -ne 0) { throw "clippy installer failed" }
+            }
+          }
+
+      - name: rustfmt check (strict)
+        if: always()
+        run: |
+          if (-not (Test-Path "$env:RUNNER_TEMP\onyx-ci.ps1")) { Write-Host "timing helper missing (setup failed)"; exit 1 }
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "cargo fmt --check" {
+            cargo fmt --all -- --check
+            if ($LASTEXITCODE -ne 0) { throw "rustfmt check failed (workspace)" }
+            if (Test-Path "installer\Cargo.toml") {
+              cargo fmt --manifest-path installer\Cargo.toml -- --check
+              if ($LASTEXITCODE -ne 0) { throw "rustfmt check failed (installer)" }
+            }
+          }
+
+      - name: Final summary
+        if: always()
+        run: |
+          "### Result" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- commit: ${{ github.sha }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $stage = Join-Path $env:GITHUB_WORKSPACE "artifact-staging"
+          if (Test-Path (Join-Path $stage "SHA256SUMS.txt")) {
+            "- binaries artifact: onyx-rust-windows-${{ github.sha }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Get-Content (Join-Path $stage "SHA256SUMS.txt") | ForEach-Object {
+              "- $_" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          } else {
+            "- binaries artifact: NONE (build did not produce release exe files)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
