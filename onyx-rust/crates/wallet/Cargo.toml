@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-wallet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "محفظة العملات الرقمية — ترجمة جزئية: hex_utils من common، بقية المكوّن لم تُترجم بعد"
