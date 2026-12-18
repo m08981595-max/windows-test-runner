@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-privacy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "مكونات خصوصية منفصلة في الأصل: تُرجم مكوّن global_privacy_control كاملًا ووحدة debounce_rule بمنطقها (حدود Chromium واجهات صريحة بلا تنفيذ إنتاجي بعد)؛ بقية debounce وquery_filter والتخزين المؤقت لم تُترجم بعد"
