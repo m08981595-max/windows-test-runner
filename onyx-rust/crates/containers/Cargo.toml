@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-containers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Containers: buildflags وfeatures وswitches وpref_names/prefs وتسجيلها وقيم mojom وdefault_containers_list وcommand_line_container وtemporary/unknown وقرارات service/settings_handler/session/storage_partition/tab_restore مترجمة حرفيًا — ربط Chromium وmojo والواجهة لم تُترجم بعد"

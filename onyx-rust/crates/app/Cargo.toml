@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "نقطة دخول التطبيق وطبقة المتصفح العليا — هيكل مقابل، لم يُترجم بعد"

@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-account"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "حساب Brave/SKU/referrals: وحدات نقية مترجمة حرفيًا ومختبرة من brave_account وskus وbrave_referrals — بقية المكونات لم تُترجم بعد"

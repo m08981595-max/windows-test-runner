@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-ai-chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "مساعد الذكاء الاصطناعي Leo — تُرجم منطق core/common النقي (أعلام بناء/ثوابت/features/prefs/روابط) وبقية المكوّن وخدمة النماذج لم تُترجم بعد (عميل فقط؛ السيرفر ليس في السورس)"
