@@ -239,8 +239,8 @@ jobs:
             cargo clippy --workspace --all-targets --locked -- -D warnings
             if ($LASTEXITCODE -ne 0) { throw "clippy workspace failed" }
             if (Test-Path "installer\Cargo.toml") {
-              $lock = if (Test-Path "installer\Cargo.lock") { @('--locked') } else { @() }
-              cargo clippy --manifest-path installer\Cargo.toml --all-targets @lock -- -D warnings
+              if (Test-Path "installer\Cargo.lock") { cargo clippy --manifest-path installer\Cargo.toml --all-targets --locked -- -D warnings }
+              else { cargo clippy --manifest-path installer\Cargo.toml --all-targets -- -D warnings }
               if ($LASTEXITCODE -ne 0) { throw "clippy installer failed" }
             }
           }
