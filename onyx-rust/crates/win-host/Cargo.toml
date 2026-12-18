@@ -1,0 +1,46 @@
+# ONYX RUST — مضيف Windows WebView2 الحقيقي (نواة المحرك على ويندوز).
+# المرجع: docs/ENGINE-SPIKE-WEBVIEW2-AR.md وحدود crates/shell/src/engine.rs
+# (EngineBoundary). هذا الكريت هو تنفيذ جانب المحرك فقط: نافذة Win32
+# وبيئة/تحكم WebView2 وتنقل وأحداث واعتراض طلبات؛ واجهة التوأم
+# (تبويبات/شريط عنوان/قوائم) مسؤولية shell لاحقًا، وشكل هذه النافذة
+# المؤقت ليس الشكل النهائي (SPEC-AR.md تنبيه 2026-12-17 23:32 Cairo).
+#
+# يدخل مساحة العمل تلقائيًا لأن root members = ["crates/*"].
+# ملحوظة تكامل: أول بناء لمساحة العمل بعد إضافة هذا الكريت يجب أن
+# يحدّث Cargo.lock (تبعيات ويندوز أدناه) قبل أي CI بـ--locked.
+
+[package]
+name = "onyx-rust-win-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "مضيف ONYX RUST على ويندوز: نافذة Win32 + WebView2 (بيئة/تحكم/تنقل/أحداث عنوان واكتمال/اعتراض WebResourceRequested بقرار حجب نقي مختبر) ووضع --self-test لـCI؛ على غير ويندوز stub والمنطق النقي فقط"
+
+# المكتبة منطق نقي بلا أي تبعية: قرار الحجب وتحليل الوسائط،
+# يُختبر على أي نظام تشغيل.
+[lib]
+name = "onyx_rust_win_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "onyx-rust-win-host"
+path = "src/main.rs"
+# لا اختبارات وحدة داخل الثنائي؛ اختبارات المنطق النقي في المكتبة.
+# هذا يمنع أيضًا بناء مشغّل اختبار للثنائي على ويندوز يحتاج
+# WebView2Loader.dll بجانبه لمجرد أن يبدأ.
+test = false
+bench = false
+
+# تبعيات ويندوز فقط، نسخ مثبتة حرفيًا كما في spike المحرك
+# (docs/ENGINE-SPIKE-WEBVIEW2-AR.md §3): لا wry، ربط COM مباشر.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }

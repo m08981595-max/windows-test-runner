@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ONYX RUST update scheduled-task template (Windows gate).
+  Mirrors the original's pair of tasks (Machine for system installs,
+  User for per-user installs). Placeholders filled at install time:
+  __TASK_NAME__  OnyxRustUpdateTaskMachine | OnyxRustUpdateTaskUser
+  __SETUP_EXE__  full path to Application\<version>\setup.exe
+  __PRINCIPAL__  SYSTEM for machine task, the user for user task
+  The update check itself talks only to our own update service;
+  no Brave endpoint, key, or GUID is used anywhere.
+  Note: schtasks /xml expects UTF-16; setup converts at install time.
+-->
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>ONYX RUST update check</Description>
+    <URI>\__TASK_NAME__</URI>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <Repetition>
+        <Interval>PT5H</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+    <LogonTrigger>
+      <Delay>PT10M</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>__PRINCIPAL__</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>__SETUP_EXE__</Command>
+      <Arguments>--check-for-update --silent</Arguments>
+    </Exec>
+  </Actions>
+</Task>

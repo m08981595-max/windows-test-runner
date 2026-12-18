@@ -1,0 +1,23 @@
+# ONYX RUST installer — standalone crate, intentionally NOT a member of
+# the brave-rust workspace yet (installer team scope; root Cargo.toml is
+# untouched). It becomes a workspace member only at the Windows gate,
+# when the browser build is complete and proven (SPEC-AR.md clauses
+# 24-26). No dependencies: the plan logic must stay light and auditable.
+[package]
+name = "onyx-rust-installer"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "ONYX RUST Windows installer plan logic (Brave-twin experience, own identity)"
+
+[features]
+# Real Windows execution (registry, shortcuts, elevation, extraction).
+# Never enabled before the Windows gate; the code behind it does not
+# exist yet on purpose — see docs/TEAM7-INSTALLER-AR.md.
+windows-real = []
+
+[profile.release]
+panic = "abort"
+
+# Standalone until the Windows gate: not part of the root workspace.
+[workspace]
