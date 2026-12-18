@@ -1,0 +1,44 @@
+name: ONYX RUST Windows tests
+
+on:
+  push:
+    paths:
+      - "onyx-rust/**"
+      - ".github/workflows/onyx-rust-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: onyx-rust
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain and machine
+        run: |
+          rustc --version
+          cargo --version
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, TotalVisibleMemorySize
+          (Get-CimInstance Win32_Processor).Name
+      - name: Cargo test (pure crates, full coverage)
+        run: |
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          cargo test --workspace --locked
+          $rc = $LASTEXITCODE
+          $sw.Stop()
+          "CARGO_TEST_SECONDS=$([math]::Round($sw.Elapsed.TotalSeconds,1))" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          exit $rc
+      - name: Cargo build release (pure crates)
+        run: |
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          cargo build --workspace --release --locked
+          $rc = $LASTEXITCODE
+          $sw.Stop()
+          "CARGO_BUILD_RELEASE_SECONDS=$([math]::Round($sw.Elapsed.TotalSeconds,1))" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          exit $rc
