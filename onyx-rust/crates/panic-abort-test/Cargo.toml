@@ -1,0 +1,13 @@
+[package]
+name = "onyx-rust-panic-abort-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "اختبارات معزولة لإنهاء العملية كما NOTREACHED/CHECK في Brave الأصلي (SPEC بند 20)"
+
+[dependencies]
+onyx-rust-passwords-core = { path = "../passwords-core" }
+onyx-rust-permissions = { path = "../permissions" }
+onyx-rust-security = { path = "../security" }
+onyx-rust-shields = { path = "../shields" }
+onyx-rust-vpn = { path = "../vpn" }
