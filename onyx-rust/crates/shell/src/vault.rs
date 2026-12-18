@@ -90,15 +90,76 @@ pub enum VaultError {
     Io,
 }
 
-/// عشوائية نظام التشغيل. على ويندوز لاحقًا DPAPI/BCrypt
-/// (مرحلة 6)؛ هنا /dev/urandom على Linux/macOS.
+/// عشوائية نظام التشغيل (CSPRNG): ‏`/dev/urandom` على
+/// Unix، و`BCryptGenRandom` بعلم
+/// `BCRYPT_USE_SYSTEM_PREFERRED_RNG` على Windows — مصدر
+/// النظام نفسه الذي يستعمله Chromium/Brave هناك (DPAPI
+/// حماية مفاتيح لا مصدر عشوائية، فلا محل له هنا). أي
+/// فشل = `RandomUnavailable` مغلقًا، بلا بديل ضعيف
+/// (وقت/عداد/‏pid) أبدًا: ملح الختم والـnonce واسم
+/// المؤقت في `write_sealed_atomic` كلها تعتمد عليها،
+/// وغيابها على Windows كان يُسقط كل كتابة وختم معًا
+/// (CI run 50342852328: ‏44 فشلًا من هذا السبب وحده).
 pub fn random_bytes(n: usize) -> Result<Vec<u8>, VaultError> {
-    use std::io::Read;
     let mut buf = vec![0u8; n];
-    let mut f = std::fs::File::open("/dev/urandom").map_err(|_| VaultError::RandomUnavailable)?;
-    f.read_exact(&mut buf)
-        .map_err(|_| VaultError::RandomUnavailable)?;
+    fill_random(&mut buf)?;
     Ok(buf)
+}
+
+#[cfg(unix)]
+fn fill_random(buf: &mut [u8]) -> Result<(), VaultError> {
+    use std::io::Read;
+    let mut f = std::fs::File::open("/dev/urandom").map_err(|_| VaultError::RandomUnavailable)?;
+    f.read_exact(buf).map_err(|_| VaultError::RandomUnavailable)
+}
+
+/// الاستثناء الوحيد من `deny(unsafe_code)` في هذه
+/// الوحدة، وضيق عمدًا: نداء واحد موثق من `bcrypt.dll`
+/// (مكتبة نظام Windows، بلا تبعية Cargo جديدة). بمقبض
+/// خوارزمية `NULL` يفرض توثيق Microsoft علم
+/// `BCRYPT_USE_SYSTEM_PREFERRED_RNG` ويولّد من CSPRNG
+/// النظام. الحالة غير الصفرية (NTSTATUS فشل) تُرفض
+/// مغلقة ولا تُستعمل بايتات نصف مملوءة.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn fill_random(buf: &mut [u8]) -> Result<(), VaultError> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut core::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    // cbBuffer من نوع ULONG؛ التقطيع يبقي التحويل آمنًا
+    // لأي n مهما كبر، لا لأحجامنا الحالية فقط.
+    for chunk in buf.chunks_mut(1 << 20) {
+        // SAFETY: المؤشر من شريحة حية قابلة للكتابة
+        // بطولها نفسه الممرَّر، والمقبض NULL مع علم
+        // CSPRNG النظام كما يشترط التوثيق، ولا احتفاظ
+        // بالمؤشر بعد النداء.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(VaultError::RandomUnavailable);
+        }
+    }
+    Ok(())
+}
+
+/// منصة بلا مصدر موثق عندنا: فشل مغلق صريح بدل
+/// عشوائية مخترعة.
+#[cfg(not(any(unix, windows)))]
+fn fill_random(_buf: &mut [u8]) -> Result<(), VaultError> {
+    Err(VaultError::RandomUnavailable)
 }
 
 fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
@@ -379,6 +440,40 @@ pub fn sealed_needs_upgrade(sealed: &str) -> bool {
 
 // ---------- كتابة/قراءة ملف مختوم بأمان (REVSEC-03) ----------
 
+/// استبدال وجهة بمؤقت عبر rename. على Unix ذري ولا
+/// يحتاج إعادة. على Windows ‏`MoveFileEx` بالاستبدال
+/// يفشل عابرًا بـ`ERROR_ACCESS_DENIED` (5) أو
+/// `ERROR_SHARING_VIOLATION` (32) إن تنافس كاتبون على
+/// الوجهة نفسها أو كانت مفتوحة لحظيًا (ظهر في تشغيل
+/// Wine لاختبار الكاتبين المتزامنين: كاتب من ثمانية
+/// سقط بـPermissionDenied)؛ إعادة محدودة بتراجع قصير
+/// هي ممارسة Windows القياسية هنا. لا تُضعف أمانًا:
+/// كل محاولة تستبدل الوجهة نفسها (رابط مزروع يزول
+/// ولا يُتبع)، وبعد الحد يفشل مغلقًا ويُحذف المؤقت
+/// في المستدعي. أخطاء أخرى لا تُعاد.
+pub(crate) fn rename_replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut attempt = 0u32;
+        loop {
+            match std::fs::rename(tmp, dest) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt < 50 && matches!(e.raw_os_error(), Some(5) | Some(32)) => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(u64::from(
+                        attempt.min(10),
+                    )));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(tmp, dest)
+    }
+}
+
 /// كتابة ذرية آمنة لملف مختوم (خزنة/محفظة):
 ///
 /// - مؤقت باسم عشوائي غير متوقع في نفس المجلد يُنشأ
@@ -482,7 +577,7 @@ pub fn write_sealed_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> 
         // rename يستبدل الوجهة نفسها: رابط وجهة مزروع
         // يزول ولا يُمس هدفه، وملف قائم بصلاحيات واسعة
         // يُستبدل بملفنا 0600.
-        std::fs::rename(&tmp_path, path)?;
+        rename_replace(&tmp_path, path)?;
         #[cfg(unix)]
         {
             // ثبات الاستبدال نفسه عبر انقطاع كهرباء.
@@ -782,6 +877,22 @@ mod tests {
             to_hex(&k2),
             "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
         );
+    }
+
+    #[test]
+    fn random_bytes_os_csprng_lengths_and_distinct() {
+        // حارس انحدار Windows (CI 50342852328): المصدر
+        // كان /dev/urandom وحده ففشل كل ختم وكتابة هناك.
+        // يعمل على المنصتين: أطوال دقيقة، صفر فارغ،
+        // وسحبتان 32 بايت مختلفتان (تصادمهما احتمال
+        // مهمل إن كان المصدر CSPRNG حقيقيًا).
+        assert_eq!(random_bytes(0).unwrap().len(), 0);
+        assert_eq!(random_bytes(8).unwrap().len(), 8);
+        let a = random_bytes(32).unwrap();
+        let b = random_bytes(32).unwrap();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+        assert!(a.iter().any(|&x| x != 0));
     }
 
     #[test]

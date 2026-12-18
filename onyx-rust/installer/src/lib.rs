@@ -31,8 +31,7 @@ pub const ICON_PATH: &str = "assets/onyx-rust-icon.ico";
 /// بصمة الأيقونة المعتمدة وقت كتابة هذا الكود؛ سكربت بناء ويندوز
 /// يتحقق منها قبل البناء حتى لا يدخل المثبّت بأيقونة مختلفة صامتًا.
 /// أي تغيير مقصود للأيقونة يحدّث هذه البصمة بقرار صريح.
-pub const ICON_SHA256: &str =
-    "83d438a861c0f85a8c638c5a458a82a6a285f0ecd94d81e0a277e165166a2751";
+pub const ICON_SHA256: &str = "83d438a861c0f85a8c638c5a458a82a6a285f0ecd94d81e0a277e165166a2751";
 
 /// قنوات الإصدار كما عند الأصل: مستقرة وبيتا وتطوير وليلي، كل
 /// قناة تثبّت جنب الأخرى في مجلدها الخاص دون أن تلمس بيانات غيرها.
@@ -511,9 +510,7 @@ pub fn validate_payload(m: &PayloadManifest) -> Result<(), &'static str> {
     {
         return Err("version must be four numeric components");
     }
-    if m.archive_sha256.len() != 64
-        || !m.archive_sha256.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if m.archive_sha256.len() != 64 || !m.archive_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("archive_sha256 must be 64 hex characters");
     }
     if !m.files.iter().any(|f| f == BROWSER_EXE) {

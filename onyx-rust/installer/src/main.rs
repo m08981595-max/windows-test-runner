@@ -54,11 +54,17 @@ fn main() {
     println!("scope   : {:?}", plan.scope);
     println!("exe     : {}", plan.paths.browser_exe);
     println!("setup   : {}", plan.paths.setup_exe);
-    println!("data    : {} (preserved on update/uninstall)", plan.paths.user_data_dir);
+    println!(
+        "data    : {} (preserved on update/uninstall)",
+        plan.paths.user_data_dir
+    );
     println!("desktop : {}", plan.paths.desktop_shortcut);
     println!("start   : {}", plan.paths.start_menu_shortcut);
     println!("taskbar : {} (best effort)", plan.paths.taskbar_shortcut);
-    println!("registry: {}\\{}", plan.registry.hive, plan.registry.uninstall_key);
+    println!(
+        "registry: {}\\{}",
+        plan.registry.hive, plan.registry.uninstall_key
+    );
     println!("update  : task {}", update_task_name(plan.scope));
     println!("steps   : {:?}", plan.steps);
     if parsed.uninstall {

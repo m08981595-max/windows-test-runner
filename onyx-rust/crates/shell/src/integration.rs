@@ -513,7 +513,9 @@ fn write_atomic_preserving_mode(
     }
     #[cfg(not(unix))]
     let _ = meta;
-    match std::fs::rename(&tmp, path) {
+    // نفس استبدال Windows المتسامح مع التنافس العابر
+    // ككتابة الخزنة (vault::rename_replace).
+    match crate::vault::rename_replace(&tmp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -726,6 +728,60 @@ mod tests {
         );
         assert!(!nav.injection_js.contains(".user-promo"));
         assert_eq!(nav.gpc_header, None);
+    }
+
+    #[test]
+    fn integration_navigation_large_custom_filters_beyond_64k() {
+        // TF-05 جانب التكامل: حقن فلاتر كبيرة يتجاوز
+        // بفر المضيف القديم 64KiB أصلًا في هذا المستوى،
+        // فالخرج الديناميكي عند FFI هو ما يحمله كاملًا.
+        let mut custom = String::new();
+        for i in 0..4000 {
+            custom.push_str(&format!("example.com##.promo-{i:04}\n"));
+        }
+        let mut integration = Integration::new();
+        let nav = integration.navigation(
+            "example.com",
+            "https://example.com/",
+            "true;1;0;1;2;3;false;0;true",
+            true,
+            true,
+            None,
+            &custom,
+        );
+        assert!(
+            nav.injection_js.len() > 65_536,
+            "{}",
+            nav.injection_js.len()
+        );
+        assert!(nav.injection_js.contains(".promo-3999"));
+    }
+
+    #[test]
+    fn integration_history_bare_urls_expand_beyond_old_margin() {
+        // TF-06 جانب التكامل: تطبيع أسطر الرابط-وحده
+        // يمدد الخرج بأكثر من هامش بفر المضيف القديم
+        // (الداخل+1024)، والقصّ نفسه لا يفقد سطرًا مع
+        // pref للأبد ولا يبقي قديمًا مع pref 90.
+        let mut text = String::new();
+        for i in 0..500 {
+            text.push_str(&format!("https://bare-{i}.test/\n"));
+        }
+        let now = 1_800_000_000i64;
+        let mut integration = Integration::new();
+        let (out, pruned) = integration.prune_history_text(&text, now, -1);
+        assert_eq!(pruned, 0);
+        assert!(
+            out.len() > text.len() + 1024,
+            "{} vs {}",
+            out.len(),
+            text.len()
+        );
+        assert_eq!(out.lines().count(), 500);
+        // رابط-وحده بلا وقت = قديم عند الاحتفاظ المحدود.
+        let (out, pruned) = integration.prune_history_text(&text, now, 90);
+        assert_eq!(pruned, 500);
+        assert!(out.is_empty());
     }
 
     #[test]

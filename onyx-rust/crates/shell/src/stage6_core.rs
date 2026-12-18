@@ -340,6 +340,17 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// هل `dir` ابن مباشر فعلي لـ`root` بعد حل الروابط
 /// الرمزية؟ فحص معجمي وحده لا يرى symlink مزروعًا.
 fn dir_inside(dir: &Path, root: &Path) -> bool {
+    // رفض صريح إن كان المجلد نفسه رابطًا (symlink/
+    // reparse) قبل الحل: canonicalize وحده يعتمد على
+    // حلّ المنصة للروابط، والفحص المباشر دفاع ثانٍ
+    // لا يضعف شيئًا — مجلد إصدار شرعي ليس رابطًا أبدًا.
+    if std::fs::symlink_metadata(dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+        || std::fs::read_link(dir).is_ok()
+    {
+        return false;
+    }
     match (std::fs::canonicalize(dir), std::fs::canonicalize(root)) {
         (Ok(d), Ok(r)) => d.parent() == Some(r.as_path()),
         _ => false,
