@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-history-embeddings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "History Embeddings: features وproto وpassages_util وvector/search/sql قرارات وopen_tab_passages وخدمة البحث مترجمة حرفيًا — ربط Chromium/SQL/النماذج لم يُترجم بعد"

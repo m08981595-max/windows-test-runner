@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-email-aliases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Email Aliases: buildflags وfeatures وconstants وpref_names وendpoints وقيم mojom/idl وقرارات auth/metrics/notes/service مترجمة حرفيًا — واجهة WebUI وربط Chromium وسيرفر الأسماء المستعارة لم تُترجم بعد"
