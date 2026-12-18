@@ -1,0 +1,16 @@
+[package]
+name = "onyx-rust-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "الإعدادات وتفضيلات المتصفح — تُرجمت قائمة سماح prefs الوضع الخاص وترحيلا شريط العلامات وMRU؛ واجهة الإعدادات لم تُترجم بعد"
+
+# أعلام بناء ONYX RUST المقابلة لـBUILDFLAG في الأصل (عيب-15):
+# ENABLE_BRAVE_WALLET وENABLE_AI_CHAT، وافتراضيهما في brave-core
+# ‏!is_brave_origin_branded فهما مفعّلان افتراضيًا هنا، وإطفاؤهما
+# بـ--no-default-features. أما IS_ANDROID فيقابله target_os.
+[features]
+default = ["enable-brave-wallet", "enable-ai-chat"]
+enable-brave-wallet = []
+enable-ai-chat = []

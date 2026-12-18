@@ -1,0 +1,11 @@
+[package]
+name = "onyx-rust-serp-metrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "SERP metrics: pref_names وfeature وmetric_type وclassifier/utils وmigration وtime_period_storage وقرارات metrics/service مترجمة حرفيًا — ربط Chromium (TemplateURL وPrefService وFeatureList والمناطق الزمنية IANA) لم يُترجم بعد"
+
+[features]
+# يقابل هدف test_support (testonly) في BUILD.gn الأصل.
+test-support = []

@@ -1,0 +1,28 @@
+[package]
+name = "onyx-rust-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "مقابلات خدمات ONYX RUST الخاصة (SPEC بندا 25/26): منطق محلي مختبر وبوابات تهيئة صريحة لكل خدمة خادمية، بلا أي نقطة أو مفتاح Brave وبلا شبكة"
+
+# صفر تبعيات خارجية: std فقط. الاعتماديات مسارات لكريتات
+# الخدمات الحالية التي يعتمد عليها shell أصلًا، لإعادة استعمال
+# قراراتها المترجمة عبر واجهاتها الحالية دون تعديلها.
+[dependencies]
+onyx-rust-sync = { path = "../sync" }
+onyx-rust-translate = { path = "../translate" }
+onyx-rust-ai-chat = { path = "../ai-chat" }
+onyx-rust-news = { path = "../news" }
+onyx-rust-search = { path = "../search" }
+onyx-rust-account = { path = "../account" }
+onyx-rust-talk = { path = "../talk" }
+onyx-rust-updater = { path = "../updater" }
+onyx-rust-p3a = { path = "../p3a" }
+onyx-rust-web-discovery = { path = "../web-discovery" }
+onyx-rust-psst = { path = "../psst" }
+onyx-rust-email-aliases = { path = "../email-aliases" }
+onyx-rust-vpn = { path = "../vpn" }
+onyx-rust-tor = { path = "../tor" }
+onyx-rust-rewards = { path = "../rewards" }
+onyx-rust-ads = { path = "../ads" }
