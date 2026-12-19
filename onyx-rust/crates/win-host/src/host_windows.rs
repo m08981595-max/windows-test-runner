@@ -781,9 +781,9 @@ impl<'a> Host<'a> {
         // TEMP-PROBE (قياس مؤقت يُرتد عنه بعد قراءة النتيجة):
         // موصل CI لا يعرض سجلات الخطوات، فبوابة مؤقتة تجعل
         // نتيجة الخطوة نفسها هي قناة القراءة: PASS هنا يعني
-        // Widevine وPlayReady مدعومين معًا وإنشاء MediaKeys
-        // ناجحًا لكليهما في runtime الـrunner. ليست بوابة شحن.
-        for required in ["com.widevine.alpha", "com.microsoft.playready"] {
+        // PlayReady وحده مدعومًا وإنشاء MediaKeys ناجحًا له
+        // في runtime الـrunner. ليست بوابة شحن.
+        for required in ["com.microsoft.playready"] {
             let result = report
                 .systems
                 .iter()
