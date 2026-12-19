@@ -46,10 +46,15 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoTaskMemPWSTR, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    NavigationCompletedEventHandler, WebResourceRequestedEventHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
+    WebResourceRequestedEventHandler,
 };
 
-use onyx_rust_win_host::{Args, BlockPolicy, Decision, Mode, RequestInfo, ResourceKind};
+use onyx_rust_win_host::{
+    decode_execute_script_string, eme_probe_page_html, parse_eme_probe_result, Args, BlockPolicy,
+    Decision, Mode, RequestInfo, ResourceKind, EME_PROBE_DONE_TITLE, EME_PROBE_FILE,
+    EME_PROBE_HOST, EME_PROBE_URL,
+};
 use onyx_rust_win_host::{SELF_TEST_BLOCKED_HOST, SELF_TEST_TITLE};
 
 use crate::{EXIT_FAIL, EXIT_RUNTIME_UNAVAILABLE};
@@ -151,6 +156,8 @@ struct Host<'a> {
     user_data_dir: Option<PathBuf>,
     /// حذف مجلد البيانات بعد الاختبار الذاتي (مجلد مؤقت أنشأناه).
     remove_user_data_dir: bool,
+    /// مجلد صفحة فحص EME المؤقت (virtual host)؛ يُحذف في التنظيف.
+    eme_probe_dir: Option<PathBuf>,
 }
 
 impl<'a> Host<'a> {
@@ -168,6 +175,7 @@ impl<'a> Host<'a> {
             resource_token: None,
             user_data_dir: None,
             remove_user_data_dir: false,
+            eme_probe_dir: None,
         }
     }
 
@@ -554,11 +562,14 @@ impl<'a> Host<'a> {
     }
 
     fn navigate(&self) -> HostResult<()> {
+        self.navigate_to(self.args.effective_url())
+    }
+
+    fn navigate_to(&self, url: &str) -> HostResult<()> {
         let webview = self.webview.clone().ok_or_else(|| Failure {
             code: EXIT_FAIL,
             reason: "navigate before webview".to_string(),
         })?;
-        let url = self.args.effective_url();
         let wide = CoTaskMemPWSTR::from(url);
         unsafe { webview.Navigate(*wide.as_ref().as_pcwstr()) }.map_err(|error| Failure {
             code: EXIT_FAIL,
@@ -568,13 +579,15 @@ impl<'a> Host<'a> {
         Ok(())
     }
 
-    /// اختبار CI: انتظار NavigationCompleted ضمن المهلة الكلية.
-    /// معيار PASS هو اكتمال ناجح لصفحة data: المحلية كما طُلب.
-    /// عنوان المستند وحجب المورد الفرعي فحصان يُطبعان ولا يحجبان
-    /// PASS في هذه المرحلة: سلوك مورد فرعي من صفحة data: لم
-    /// يُشغَّل بعد على ويندوز حقيقي، وتشديد المعيار يكون بعد أول
-    /// تشغيل CI فعلي يريهما في السجل (لا ادعاء قبل دليل).
-    fn wait_self_test(&self, deadline: Instant) -> HostResult<()> {
+    /// اختبار CI: انتظار NavigationCompleted ضمن المهلة الكلية،
+    /// ثم فحص EME الحقيقي ([`Host::run_eme_probe`]).
+    /// معيار PASS: اكتمال ناجح لصفحة data: المحلية + اكتمال فحص
+    /// EME في سياق آمن وتقريره أنظمة المفاتيح كلها. توفر DRM نفسه
+    /// (Widevine/PlayReady مدعوم أم لا) نتيجة تُسجَّل ولا تحجب
+    /// PASS: غيابه إجابة صحيحة عن البديل الثاني تقود للبديل
+    /// الثالث المعلن، لا فشل كود. عنوان المستند وحجب المورد
+    /// الفرعي فحصان مطبوعان `gating=no` كما كانا.
+    fn wait_self_test(&mut self, deadline: Instant) -> HostResult<()> {
         let events = self.events.clone();
         wait_until(deadline, move || events.borrow().navigation.is_some()).map_err(|wait| {
             Failure {
@@ -626,6 +639,150 @@ impl<'a> Host<'a> {
                 events.blocked, events.continued
             ),
         );
+        drop(events);
+        self.run_eme_probe(deadline)
+    }
+
+    /// فحص EME/DRM الحقيقي في الـruntime (بديل DRM الثاني:
+    /// قدرة منصة WebView2 كما هي، مجانًا بلا ترخيص مدفوع منا).
+    ///
+    /// صفحة محلية تُكتب في مجلد مؤقت وتُربط بمضيف افتراضي
+    /// `https://onyx-selftest.invalid` (`ICoreWebView2_3`،
+    /// DENY_CORS) فيكون أصلها سياقًا آمنًا كما يشترط EME، بلا
+    /// شبكة وبلا محتوى محمي وبلا خادم تراخيص. الصفحة تستدعي
+    /// `requestMediaKeySystemAccess` لـWidevine وPlayReady
+    /// (وClearKey شاهدًا) وتنشئ `MediaKeys` عند القبول، ثم
+    /// نقرأ نتيجتها بـ`ExecuteScript` ونحللها ونطبعها حرفيًا.
+    ///
+    /// بوابة PASS هنا آلية الفحص وحدها: اكتمال + سياق آمن +
+    /// تقرير كل أنظمة المفاتيح. «مدعوم/غير مدعوم» نتيجة
+    /// مسجلة لا بوابة، وتشغيل محتوى محمي لم يُختبر ولا يُدّعى.
+    fn run_eme_probe(&mut self, deadline: Instant) -> HostResult<()> {
+        let webview = self.webview.clone().ok_or_else(|| Failure {
+            code: EXIT_FAIL,
+            reason: "eme-probe before webview".to_string(),
+        })?;
+        let dir = std::env::temp_dir().join(format!(
+            "onyx-rust-win-host-eme-probe-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|error| Failure {
+            code: EXIT_FAIL,
+            reason: format!("eme-probe create folder {} failed ({error})", dir.display()),
+        })?;
+        std::fs::write(dir.join(EME_PROBE_FILE), eme_probe_page_html()).map_err(|error| {
+            Failure {
+                code: EXIT_FAIL,
+                reason: format!("eme-probe write page failed ({error})"),
+            }
+        })?;
+        self.eme_probe_dir = Some(dir.clone());
+
+        let webview3 = webview.cast::<ICoreWebView2_3>().map_err(|error| Failure {
+            code: EXIT_FAIL,
+            reason: format!("eme-probe virtual-host-mapping unavailable ({error})"),
+        })?;
+        let host_wide = CoTaskMemPWSTR::from(EME_PROBE_HOST);
+        let folder_string = dir.to_string_lossy().into_owned();
+        let folder_wide = CoTaskMemPWSTR::from(folder_string.as_str());
+        unsafe {
+            webview3.SetVirtualHostNameToFolderMapping(
+                *host_wide.as_ref().as_pcwstr(),
+                *folder_wide.as_ref().as_pcwstr(),
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
+            )
+        }
+        .map_err(|error| Failure {
+            code: EXIT_FAIL,
+            reason: format!("eme-probe SetVirtualHostNameToFolderMapping failed ({error})"),
+        })?;
+        log(
+            "eme-probe",
+            "INFO",
+            &format!(
+                "virtual-host={EME_PROBE_HOST} folder={} access=deny-cors url={EME_PROBE_URL}",
+                dir.display()
+            ),
+        );
+
+        // تصفير أحداث المرحلة الأولى حتى لا تُقرأ نتيجة قديمة.
+        {
+            let mut events = self.events.borrow_mut();
+            events.navigation = None;
+            events.title = None;
+        }
+        self.navigate_to(EME_PROBE_URL)?;
+        let events = self.events.clone();
+        wait_until(deadline, move || {
+            events.borrow().title.as_deref() == Some(EME_PROBE_DONE_TITLE)
+        })
+        .map_err(|wait| {
+            let navigation = self.events.borrow().navigation;
+            Failure {
+                code: EXIT_FAIL,
+                reason: match wait {
+                    WaitError::Timeout => format!(
+                        "eme-probe-timeout after {}s waiting for {EME_PROBE_DONE_TITLE} navigation={navigation:?}",
+                        self.args.timeout_secs
+                    ),
+                    WaitError::Quit => "window-closed during eme-probe".to_string(),
+                },
+            }
+        })?;
+
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |error, result| {
+            let outcome = match error {
+                // الـhandler يسلّم نص نتيجة JSON جاهزًا (String).
+                Ok(()) => Ok(result),
+                Err(error) => Err(format!("{error}")),
+            };
+            let _ = tx.send(outcome);
+            Ok(())
+        }));
+        let script = CoTaskMemPWSTR::from("window.__onyxEmeResult || ''");
+        unsafe { webview.ExecuteScript(*script.as_ref().as_pcwstr(), &handler) }.map_err(
+            |error| Failure {
+                code: EXIT_FAIL,
+                reason: format!("eme-probe ExecuteScript call failed ({error})"),
+            },
+        )?;
+        let raw =
+            wait_channel(&rx, deadline, "eme-probe-execute-script")?.map_err(|reason| Failure {
+                code: EXIT_FAIL,
+                reason: format!("eme-probe ExecuteScript failed ({reason})"),
+            })?;
+        let text = decode_execute_script_string(&raw);
+        let report = parse_eme_probe_result(&text).map_err(|reason| Failure {
+            code: EXIT_FAIL,
+            reason: format!("eme-probe result unparsable ({reason}) raw={raw:?}"),
+        })?;
+        for line in report.summary_lines() {
+            log("eme-probe", "INFO", &line);
+        }
+        if !report.done {
+            return fail("eme-probe result not done");
+        }
+        if report.secure_context != Some(true) {
+            return fail(format!(
+                "eme-probe secure-context not true ({:?}); virtual-host https origin did not give a secure context",
+                report.secure_context
+            ));
+        }
+        for required in ["com.widevine.alpha", "com.microsoft.playready"] {
+            if !report
+                .systems
+                .iter()
+                .any(|result| result.key_system == required)
+            {
+                return fail(format!("eme-probe missing key-system result {required}"));
+            }
+        }
+        log(
+            "eme-probe",
+            "OK",
+            "probe completed; DRM availability above is the recorded result, protected playback not tested",
+        );
         Ok(())
     }
 
@@ -656,6 +813,15 @@ impl<'a> Host<'a> {
     /// اختبار مؤقت. يُستدعى في النجاح والفشل معًا.
     fn cleanup(&mut self) {
         if let Some(webview) = self.webview.take() {
+            if self.eme_probe_dir.is_some() {
+                if let Ok(webview3) = webview.cast::<ICoreWebView2_3>() {
+                    let host_wide = CoTaskMemPWSTR::from(EME_PROBE_HOST);
+                    unsafe {
+                        let _ = webview3
+                            .ClearVirtualHostNameToFolderMapping(*host_wide.as_ref().as_pcwstr());
+                    }
+                }
+            }
             unsafe {
                 if let Some(token) = self.navigation_token.take() {
                     let _ = webview.remove_NavigationCompleted(token);
@@ -682,6 +848,18 @@ impl<'a> Host<'a> {
             }
         }
         drop(self.environment.take());
+        if let Some(dir) = self.eme_probe_dir.take() {
+            let removed = std::fs::remove_dir_all(&dir).is_ok();
+            log(
+                "cleanup",
+                "INFO",
+                &format!(
+                    "eme-probe folder {} {}",
+                    dir.display(),
+                    if removed { "removed" } else { "left behind" }
+                ),
+            );
+        }
         if self.remove_user_data_dir {
             if let Some(dir) = self.user_data_dir.take() {
                 // عمليات المتصفح قد تمسك ملفات لحظيًا بعد الإغلاق؛

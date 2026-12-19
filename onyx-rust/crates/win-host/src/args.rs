@@ -92,7 +92,10 @@ onyx-rust-win-host — مضيف ONYX RUST على ويندوز (WebView2)
   --allow-host <s>     سماح دائم بلاحقة مضيف s (يغلب الحجب؛ قابل للتكرار)
   --timeout-secs <N>   مهلة البدء/الاختبار الذاتي بالثواني (1..=600، افتراضي 30)
   --self-test          اختبار CI: بيئة WebView2 + تنقل data: + انتظار
-                       NavigationCompleted بمهلة + PASS/FAIL وخروج ذاتي
+                       NavigationCompleted بمهلة + فحص EME/DRM حقيقي
+                       (Widevine/PlayReady عبر requestMediaKeySystemAccess
+                       على أصل https افتراضي محلي، بلا محتوى محمي)
+                       + PASS/FAIL وخروج ذاتي
   --help               هذا النص
 
 رموز الخروج: 0 نجاح/PASS، 1 فشل/FAIL، 2 WebView2 runtime غير متاح

@@ -9,7 +9,9 @@
 //!
 //! تقسيم الكريت:
 //! - هذه المكتبة: منطق نقي بلا تبعيات ([`policy`] قرار الحجب،
-//!   [`args`] تحليل الوسائط ووضع `--self-test`) يُختبر على أي نظام.
+//!   [`args`] تحليل الوسائط ووضع `--self-test`، [`eme`] صفحة فحص
+//!   EME/DRM في WebView2 وتحليل نتيجتها وإعلان الشحن بلا DRM)
+//!   يُختبر على أي نظام.
 //! - الثنائي `onyx-rust-win-host`: على ويندوز مضيف حقيقي (نافذة
 //!   Win32، بيئة/تحكم WebView2، تنقل، أحداث عنوان/اكتمال، اعتراض
 //!   `WebResourceRequested`)؛ على غير ويندوز stub يعلن عدم الدعم
@@ -22,9 +24,16 @@
 //! بإذنه)؛ التصريف المتقاطع وحده إثبات واجهات لا سلوك.
 
 pub mod args;
+pub mod eme;
 pub mod policy;
 
 pub use args::{parse_args, Args, Mode, USAGE};
+pub use eme::{
+    decode_execute_script_string, eme_probe_page_html, is_drm_key_system, parse_eme_probe_result,
+    EmeProbeReport, KeySystemResult, KeySystemStatus, EME_KEY_SYSTEMS, EME_PROBE_DONE_TITLE,
+    EME_PROBE_FILE, EME_PROBE_HOST, EME_PROBE_URL, NO_DRM_SHIP_DECLARATION_AR,
+    NO_DRM_SHIP_DECLARATION_EN,
+};
 pub use policy::{parse_host, BlockPolicy, Decision, RequestInfo, ResourceKind};
 
 /// عنوان صفحة الاختبار الذاتي المتوقع في حدث تغير العنوان.
