@@ -223,6 +223,47 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// TEAM11: عنوان المحفظة المفتوحة لهذا البروفايل
+/// وحده، بعد إنفاذ القفل التلقائي. مقفلة/غائبة =
+/// `None`؛ العنوان لا يُقرأ من ملف مختوم ولا يُخزَّن
+/// نصًا صريحًا في أي مكان.
+pub fn unlocked_wallet_address(dir: &Path) -> Option<String> {
+    enforce_auto_lock();
+    let guard = wallets().lock().unwrap();
+    guard.get(&dir_key(dir))?.wallet.address().ok()
+}
+
+/// TEAM11: هل توجد محفظة مختومة لهذا البروفايل
+/// (مقفلة أو مفتوحة)؟ يفرّق «افتح محفظتك» عن
+/// «أنشئ محفظة» في موافقة أصل EIP-1193.
+pub fn wallet_exists(dir: &Path) -> bool {
+    dir.join("wallet.vault").exists()
+}
+
+/// TEAM11: فتح محفظة البروفايل بكلمة مرور من سطح
+/// موافقة المضيف (نافذة أصل EIP-1193)، بنفس مسار
+/// صفحة المحفظة: فك ختم + ترحيل صيغة + حالة لكل
+/// مجلد. كلمة خاطئة = `None` بلا حالة جزئية،
+/// وكلمة المرور لا تُحفظ ولا تُسجَّل هنا.
+pub fn unlock_wallet(dir: &Path, password: &str) -> Option<String> {
+    if password.is_empty() {
+        return None;
+    }
+    let sealed = read_sealed(dir, "wallet.vault")?;
+    let wallet = EvmWallet::unseal(password, &sealed).ok()?;
+    let _ = reseal_if_needed(dir, "wallet.vault", &sealed, || wallet.seal(password).ok());
+    let address = wallet.address().ok()?;
+    wallets().lock().unwrap().insert(
+        dir_key(dir),
+        WalletState {
+            wallet,
+            last_signature: String::new(),
+            unlocked_at: now_unix(),
+        },
+    );
+    Some(address)
+}
+
 const STYLE: &str = "<style>body{font-family:sans-serif;background:#0a0a0c;color:#f5f5f7;\
 margin:0;padding:28px 36px}h1{font-size:26px}a{color:#ffd60a}table{width:100%;\
 border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2a30;text-align:right}\

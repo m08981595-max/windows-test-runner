@@ -58,6 +58,18 @@ pub struct VpnService {
     pub state: VpnState,
     pub kill_switch: bool,
     pub dns_protection: bool,
+    /// إعدادات بافتراضات تسجيل الأصل
+    /// (`components/brave_vpn/common/brave_vpn_utils.cc`):
+    /// `kBraveVPNWireguardEnabled` ‏false،
+    /// `kBraveVPNWireguardAllowLanTraffic` ‏true،
+    /// `kBraveVPNSmartProxyRoutingEnabled` ‏true،
+    /// `kBraveVPNOnDemandEnabled` ‏false (macOS في الأصل)،
+    /// `kBraveVPNShowButton` ‏true.
+    pub wireguard_enabled: bool,
+    pub allow_lan_traffic: bool,
+    pub smart_proxy_routing: bool,
+    pub on_demand: bool,
+    pub show_button: bool,
     /// هل المستخدم قصد الاتصال (متصل/يحاول)؟ kill-switch
     /// يحجب عند سقوط نفق مقصود، لا بعد قطع متعمد.
     intended_connected: bool,
@@ -77,6 +89,11 @@ impl VpnService {
             state: VpnState::Disconnected,
             kill_switch: true,
             dns_protection: true,
+            wireguard_enabled: false,
+            allow_lan_traffic: true,
+            smart_proxy_routing: true,
+            on_demand: false,
+            show_button: true,
             intended_connected: false,
             connected_region: None,
         }
@@ -252,6 +269,14 @@ impl VpnService {
         !self.intended_connected || !self.dns_protection
     }
 
+    /// حركة الشبكة المحلية عند سقوط نفق مقصود:
+    /// `kBraveVPNWireguardAllowLanTraffic` (افتراضيه true
+    /// في الأصل) يسمح بها رغم kill-switch؛ إطفاؤه يجعلها
+    /// كأي ترافيك آخر محجوب.
+    pub fn lan_traffic_allowed(&self, tunnel_up: bool) -> bool {
+        self.allow_lan_traffic || self.traffic_allowed(tunnel_up)
+    }
+
     /// بصمة اعتماد للسجل بلا مفتاح خاص.
     pub fn credential_fingerprint(cred: &DeviceCredential) -> String {
         // مادة مفصولة تشمل المنطقة والانتهاء: بصمة اعتماد
@@ -329,5 +354,20 @@ mod tests {
             &cred,
             &VpnService::credential_fingerprint(&cred)
         ));
+    }
+
+    #[test]
+    fn team11_registration_defaults_match_reference() {
+        // brave_vpn_utils.cc: wireguard/on-demand false،
+        // allow-lan/smart-proxy/show-button true.
+        let mut v = VpnService::new();
+        assert!(!v.wireguard_enabled && !v.on_demand);
+        assert!(v.allow_lan_traffic && v.smart_proxy_routing && v.show_button);
+        // سقوط نفق مقصود: LAN مسموحة بافتراضي الأصل،
+        // ومحجوبة عند إطفاء الإعداد مع kill-switch.
+        v.intended_connected = true;
+        assert!(!v.traffic_allowed(false) && v.lan_traffic_allowed(false));
+        v.allow_lan_traffic = false;
+        assert!(!v.lan_traffic_allowed(false));
     }
 }

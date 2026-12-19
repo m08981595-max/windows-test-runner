@@ -2292,8 +2292,15 @@ fn write_temp_exclusive_then_rename(
     }
     #[cfg(not(unix))]
     {
+        // بلا dev/ino على Windows: نفس الحجم ووقت التعديل
+        // كالملف الذي قُرئ، وإلا رفض (أضعف من Unix، معلن).
         let same = std::fs::symlink_metadata(path)
-            .map(|m| !m.file_type().is_symlink() && m.is_file())
+            .map(|m| {
+                !m.file_type().is_symlink()
+                    && m.is_file()
+                    && m.len() == original.len()
+                    && m.modified().ok() == original.modified().ok()
+            })
             .unwrap_or(false);
         if !same {
             cleanup(&tmp_path);

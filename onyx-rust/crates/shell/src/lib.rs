@@ -32,6 +32,11 @@ pub mod ffi;
 /// بتنفيذ محلي حقيقي وبوابات صريحة مختبرة
 /// (`docs/TEAM10-GATES-AR.md`).
 pub mod gates;
+/// TEAM11-HOST-GATES: توصيل بوابات TEAM10 بالمضيف
+/// الحي — حقن محفظة EIP-1193/6963 بموافقة أصل،
+/// وحدود DRM/PDF/تهديد/جلب محلية صريحة
+/// (`docs/TEAM11-HOST-GATES-AR.md`).
+pub mod host_gates;
 /// TEAM8-HOST-SURFACES: أسطح قرار/حالة للجسور التي
 /// بقيت بلا سطح مضيف في TEAM7-FINAL-VERIFY
 /// (DRM/PDF/تهديد/محفظة/عمر أذونات/خبيثة/مكوّنات/

@@ -57,6 +57,8 @@ pub struct NewsService {
     pub opted_in: bool,
     pub show_on_ntp: bool,
     pub open_in_new_tab: bool,
+    /// `kShouldShowToolbarButton` افتراضيه true في الأصل.
+    pub show_toolbar_button: bool,
     publishers: Vec<Publisher>,
     articles: Vec<Article>,
     publisher_pref: BTreeMap<String, UserEnabled>,
@@ -73,10 +75,22 @@ impl Default for NewsService {
 
 impl NewsService {
     pub fn new() -> Self {
+        // بلا لغة/بلد معلومين لا يُدَّعى تفعيل افتراضي:
+        // الأصل يسجّل `kNewTabPageShowToday` بقيمة
+        // `IsUserInDefaultEnabledLocale()` لا `true` مطلقة
+        // (`components/brave_news/common/pref_names.cc`).
+        Self::new_for_locale("", "")
+    }
+
+    /// افتراضات التسجيل كما الأصل: `kBraveNewsOptedIn`
+    /// ‏false، و`kNewTabPageShowToday` من اللغة/البلد،
+    /// و`kBraveNewsOpenArticlesInNewTab` ‏true.
+    pub fn new_for_locale(language: &str, country: &str) -> Self {
         Self {
             opted_in: false,
-            show_on_ntp: true,
-            open_in_new_tab: false,
+            show_on_ntp: Self::default_enabled_for_locale(language, country),
+            open_in_new_tab: true,
+            show_toolbar_button: true,
             publishers: Vec::new(),
             articles: Vec::new(),
             publisher_pref: BTreeMap::new(),
@@ -607,5 +621,17 @@ mod tests {
         let mut o = NewsService::new();
         assert_eq!(o.import_opml(&n.export_opml()), 1);
         assert_eq!(o.direct_feeds(), n.direct_feeds());
+    }
+
+    #[test]
+    fn team11_registration_defaults_match_reference() {
+        // pref_names.cc: opted-in false، فتح المقالات في
+        // تبويب جديد true، وإظهار NTP من اللغة/البلد.
+        let n = NewsService::new();
+        assert!(!n.opted_in && n.open_in_new_tab && !n.show_on_ntp);
+        assert!(n.show_toolbar_button);
+        assert!(NewsService::new_for_locale("en", "US").show_on_ntp);
+        assert!(NewsService::new_for_locale("ja", "JP").show_on_ntp);
+        assert!(!NewsService::new_for_locale("ar", "EG").show_on_ntp);
     }
 }

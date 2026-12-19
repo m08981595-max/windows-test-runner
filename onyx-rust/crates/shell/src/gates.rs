@@ -948,14 +948,24 @@ fn valid_uuid(text: &str) -> bool {
         })
 }
 
+/// أيقونة EIP-6963 بهوية ONYX (مربع أسود وحرف O
+/// أبيض وصاعقة صفراء) كـSVG data URI مرسوم عندنا؛
+/// EIP-6963 يشترط أيقونة، والفارغة تُرفض عند dapps.
+pub const WALLET_ICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='12'%20fill='%23000'/%3E%3Ccircle%20cx='32'%20cy='34'%20r='16'%20fill='none'%20stroke='%23fff'%20stroke-width='7'/%3E%3Cpath%20d='M36%204%20L24%2022%20h8%20L28%2034%20L44%2014%20h-9%20z'%20fill='%23ffcc00'/%3E%3C/svg%3E";
+
 /// سكربت حقن مزوّد `window.ethereum` (EIP-1193 +
 /// إعلان EIP-6963 بهويتنا). ضمانات مدمجة:
-/// - مزوّد قائم لا يُدهس ولا يُلفّ (ننسحب بصمت معلّم).
+/// - مزوّد قائم لا يُدهس ولا يُلفّ: `window.ethereum`
+///   يبقى له، وإعلان EIP-6963 عندنا يخرج على أي حال
+///   (اكتشاف متعدد المحافظ هو غرض 6963 أصلًا).
 /// - لا حساب مكشوف ابتداءً (`selectedAddress=null`)،
-///   ولا مفتاح/بذرة في الصفحة إطلاقًا.
+///   ولا مفتاح/بذرة في الصفحة إطلاقًا، ولا انتحال
+///   MetaMask (`isMetaMask:false` صراحة).
 /// - `request` يعلّق وعدًا وينادي المضيف عبر
-///   console بمعرّف وطريقة فقط — params تبقى في
-///   قائمة الصفحة ليقرأها المضيف، لا في سجل console.
+///   console بمعرّف وطريقة فقط — params لا تغادر
+///   الصفحة ولا تدخل سجل console، والمضيف لا يوقّع
+///   ولا ينفّذ بناءً على params قابلة للعبث بها من
+///   الصفحة (حد ثقة القناة في `host_gates`).
 /// - الرد بسكربت [`wallet_response_js`] وحده.
 pub fn wallet_provider_plan(
     origin: &str,
@@ -968,17 +978,19 @@ pub fn wallet_provider_plan(
     // chain_id/uuid مُتحقق منهما حرفيًا أعلاه، فالتضمين آمن.
     let injection_js = format!(
         r#";(function(){{try{{
- if(window.ethereum){{window.__onyxProviderSkipped=1;return;}}
  if(window.__onyxWalletProvider)return;
  var pending=new Map();var listeners={{}};var nextId=1;
  var provider={{
-  isOnyxRust:true,isMetaMask:false,chainId:'{chain_id_hex}',selectedAddress:null,
+  isOnyxRust:true,isMetaMask:false,chainId:'{chain_id_hex}',
+  networkVersion:String(parseInt('{chain_id_hex}',16)),
+  selectedAddress:null,
+  isConnected:function(){{return true;}},
   request:function(args){{
-   if(!args||typeof args.method!=='string'||!args.method)
+   if(!args||typeof args.method!=='string'||!args.method||args.method.length>64)
      return Promise.reject({{code:-32602,message:'invalid request'}});
    var id=nextId++;
    return new Promise(function(resolve,reject){{
-    pending.set(id,{{resolve:resolve,reject:reject,method:args.method,params:args.params}});
+    pending.set(id,{{resolve:resolve,reject:reject,method:args.method}});
     try{{console.log('ONYX_WALLET_REQUEST\t'+id+'\t'+args.method);}}catch(e){{}}
    }});
   }},
@@ -996,14 +1008,19 @@ pub fn wallet_provider_plan(
   if(payload&&payload.__onyxError)entry.reject(payload.__onyxError);
   else entry.resolve(payload);return true;}};
  window.__onyxWalletEmit=function(event,data){{
-  if(event==='chainChanged'&&typeof data==='string')provider.chainId=data;
+  if(event==='chainChanged'&&typeof data==='string'){{provider.chainId=data;
+   provider.networkVersion=String(parseInt(data,16));}}
   if(event==='accountsChanged')provider.selectedAddress=
    (Array.isArray(data)&&data.length)?data[0]:null;
   (listeners[event]||[]).slice().forEach(function(h){{try{{h(data);}}catch(e){{}}}});}};
- try{{Object.defineProperty(window,'ethereum',{{value:provider,writable:false,configurable:true}});}}
- catch(e){{window.ethereum=provider;}}
+ if(window.ethereum){{window.__onyxProviderSkipped=1;}}
+ else{{
+  try{{Object.defineProperty(window,'ethereum',{{value:provider,writable:false,configurable:true}});}}
+  catch(e){{window.ethereum=provider;}}
+ }}
  window.__onyxWalletProvider=provider;
- var info={{uuid:'{announce_uuid}',name:'ONYX RUST Wallet',icon:'',rdns:'rust.onyx.wallet'}};
+ var info={{uuid:'{announce_uuid}',name:'ONYX RUST Wallet',
+  icon:'{WALLET_ICON_DATA_URI}',rdns:'rust.onyx.wallet'}};
  var announce=function(){{try{{window.dispatchEvent(
    new CustomEvent('eip6963:announceProvider',{{detail:Object.freeze({{info:info,provider:provider}})}}));
   }}catch(e){{}}}};

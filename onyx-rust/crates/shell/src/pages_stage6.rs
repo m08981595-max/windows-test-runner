@@ -40,9 +40,7 @@ fn set_notice(dir: &Path, s: impl Into<String>) {
     // مرفوضة قبل أي set_notice لفعل حقيقي (S6-04).
     // SOAKR-07: فشل كتابة القرص لا يُبتلع صامتًا؛
     // الإشعار يبقى ذاكرة ويُسجَّل الفشل صراحة.
-    if let Err(e) =
-        crate::stage6_core::write_atomic(&dir.join("notice.txt"), &s)
-    {
+    if let Err(e) = crate::stage6_core::write_atomic(&dir.join("notice.txt"), &s) {
         eprintln!("NOTICE_DISK_WRITE_FAILED {e}");
     }
     notice_map()

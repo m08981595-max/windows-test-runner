@@ -90,6 +90,23 @@ pub struct Assistant {
     pub config: ServiceConfig,
     pub agreement_accepted: bool,
     pub store_history: bool,
+    /// إعدادات بافتراضات تسجيل الأصل
+    /// (`components/ai_chat/core/common/pref_names.cc`):
+    /// مزوّد إكمال تلقائي وقائمة سياق وزر شريط أدوات
+    /// وتنظيم تبويبات وتخصيص وذاكرة ومساحة عمل = true؛
+    /// فتح الزر صفحة كاملة وإرسال محتوى الصفحة لتنظيم
+    /// التبويبات وجلب Ollama = false (إرسال المحتوى
+    /// opt-in مستقل بنص الأصل).
+    pub autocomplete_provider: bool,
+    pub context_menu: bool,
+    pub show_toolbar_button: bool,
+    pub toolbar_opens_full_page: bool,
+    pub tab_organization: bool,
+    pub tab_org_send_page_content: bool,
+    pub user_customization: bool,
+    pub user_memory: bool,
+    pub ollama_fetch: bool,
+    pub workspace_creation: bool,
     pub source: ModelSource,
     conversations: Vec<Conversation>,
     requests_this_hour: u32,
@@ -108,6 +125,16 @@ impl Assistant {
             config: ServiceConfig::default(),
             agreement_accepted: false,
             store_history: true,
+            autocomplete_provider: true,
+            context_menu: true,
+            show_toolbar_button: true,
+            toolbar_opens_full_page: false,
+            tab_organization: true,
+            tab_org_send_page_content: false,
+            user_customization: true,
+            user_memory: true,
+            ollama_fetch: false,
+            workspace_creation: true,
             source: ModelSource::LocalExtractive,
             conversations: Vec::new(),
             requests_this_hour: 0,
@@ -121,6 +148,24 @@ impl Assistant {
             ("byom", "نموذجك الخاص بوجهتك ومفتاحك"),
             ("onyx-gateway", "بوابة نماذج ONYX عند تهيئتها"),
         ]
+    }
+
+    /// أسطح الإعدادات كما الأصل: الظهور بقرار الإعداد
+    /// وحده (الزر ظاهر قبل قبول الإخلاء في الأصل،
+    /// والقبول بوابة استعمال لا ظهور).
+    pub fn context_menu_visible(&self) -> bool {
+        self.context_menu
+    }
+    pub fn toolbar_button_visible(&self) -> bool {
+        self.show_toolbar_button
+    }
+    pub fn autocomplete_visible(&self) -> bool {
+        self.autocomplete_provider
+    }
+    /// تنظيم التبويبات لا يرسل محتوى صفحة إلا بـopt-in
+    /// المستقل (`kBraveAIChatTabOrganizationSendPageContent`).
+    pub fn tab_org_may_send_page_content(&self) -> bool {
+        self.agreement_accepted && self.tab_organization && self.tab_org_send_page_content
     }
 
     /// تغليف محتوى الصفحة كغير موثوق قبل أي إرسال لنموذج
@@ -499,5 +544,27 @@ mod tests {
             gated.ask("", None, "hi", None),
             AssistantOutcome::InvalidInput
         );
+    }
+
+    #[test]
+    fn team11_registration_defaults_match_reference() {
+        // ai_chat pref_names.cc: الأسطح true، وفتح صفحة
+        // كاملة/إرسال محتوى/Ollama false.
+        let mut a = Assistant::new();
+        assert!(a.store_history && a.autocomplete_provider && a.context_menu);
+        assert!(a.show_toolbar_button && a.tab_organization);
+        assert!(a.user_customization && a.user_memory && a.workspace_creation);
+        assert!(!a.toolbar_opens_full_page && !a.tab_org_send_page_content);
+        assert!(!a.ollama_fetch);
+        // الظهور بالإعداد وحده قبل قبول الإخلاء.
+        assert!(a.toolbar_button_visible() && a.context_menu_visible());
+        a.show_toolbar_button = false;
+        assert!(!a.toolbar_button_visible());
+        // إرسال محتوى الصفحة يحتاج opt-in المستقل + القبول.
+        assert!(!a.tab_org_may_send_page_content());
+        a.tab_org_send_page_content = true;
+        assert!(!a.tab_org_may_send_page_content());
+        a.agreement_accepted = true;
+        assert!(a.tab_org_may_send_page_content());
     }
 }

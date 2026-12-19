@@ -1138,6 +1138,43 @@ mod tests {
     }
 
     #[test]
+    fn audible_and_unsaved_form_never_suspend() {
+        // TEAM11: حماية الصوت/النموذج لا تسقط عند أقصى
+        // خمول ولا ضغط ذاكرة ولا وضع أقصى (وعد الواجهة:
+        // Audible tabs and unsaved forms are never suspended).
+        for mode in [MemorySaverMode::Moderate, MemorySaverMode::Maximum] {
+            for pressure in [false, true] {
+                let mut audible = cand(1, 999_999);
+                audible.audible = true;
+                assert!(!tab_should_suspend(&audible, mode, pressure));
+                let mut form = cand(2, 999_999);
+                form.has_unsaved_form = true;
+                assert!(!tab_should_suspend(&form, mode, pressure));
+                let mut both = cand(3, 999_999);
+                both.audible = true;
+                both.has_unsaved_form = true;
+                assert!(!tab_should_suspend(&both, mode, pressure));
+            }
+        }
+        // اختيار المرشحين يستبعد المحميين ويأخذ العادي فقط
+        // حتى لو كان المحمي أقدم خمولًا وأكبر ذاكرة.
+        let mut audible = cand(1, 999_999);
+        audible.audible = true;
+        audible.estimated_mb = 900;
+        let mut form = cand(2, 888_888);
+        form.has_unsaved_form = true;
+        form.estimated_mb = 900;
+        let plain = cand(3, 3600);
+        let sel = select_suspend_candidates(
+            &[audible, form, plain],
+            MemorySaverMode::Maximum,
+            true,
+            None,
+        );
+        assert_eq!(sel, vec![3]);
+    }
+
+    #[test]
     fn session_roundtrip_and_crash_decision() {
         let snap = SessionSnapshot {
             tabs: vec![

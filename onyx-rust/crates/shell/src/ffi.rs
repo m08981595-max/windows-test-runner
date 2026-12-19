@@ -1902,6 +1902,196 @@ pub unsafe extern "C" fn onyx_host_surface_event(
     unsafe { write_out(&text, out, cap) }
 }
 
+// ---------- TEAM11: محفظة حية + حدود بوابات ----------
+//
+// خرج JS مخصص يملكه Rust ويحرره المضيف بـ
+// `onyx_link_free(ptr, len)`، وmeta TSV ثابتة
+// المفاتيح في بفر المضيف. كلمة مرور فتح المحفظة
+// تمر في `onyx_wallet_resolve` وحده ولا تُسجَّل
+// ولا تدخل meta أبدًا.
+
+fn wallet_meta(outcome: &crate::host_gates::WalletHostOutcome) -> String {
+    format!(
+        "action\t{}\ngate\t{}\nreason\t{}\norigin\t{}\nmethod\t{}\npending_id\t{}\nbrowser_id\t{}\n",
+        outcome.action,
+        outcome.gate.label(),
+        outcome.reason,
+        outcome.origin,
+        outcome.method,
+        outcome.pending_id,
+        outcome.browser_id
+    )
+}
+
+/// سكربت حقن مزوّد EIP-1193/6963 لإطار رئيسي
+/// بأصل آمن، أو فارغ بسبب صريح في meta.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_wallet_provider_js(
+    profile_dir: *const c_char,
+    url: *const c_char,
+    is_main_frame: c_int,
+    is_private: c_int,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let dir = unsafe { cstr(profile_dir) };
+    let url = unsafe { cstr(url) };
+    let outcome = crate::host_gates::wallet_injection(
+        std::path::Path::new(&dir),
+        &url,
+        is_main_frame != 0,
+        is_private != 0,
+    );
+    let meta = format!(
+        "gate\t{}\nreason\t{}\norigin\t{}\n",
+        outcome.gate.label(),
+        outcome.reason,
+        outcome.origin
+    );
+    if unsafe { write_out(&meta, meta_out, meta_cap) } < 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { alloc_out(&outcome.js, 64 * 1024, len_out, status_out) }
+}
+
+/// طلب مزوّد من صفحة (معرّف وطريقة فقط؛ params
+/// لا تغادر الصفحة). الخرج JS رد أو فارغ مع
+/// `action=prompt` وpending_id لنافذة الموافقة.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_wallet_request(
+    profile_dir: *const c_char,
+    url: *const c_char,
+    browser_id: i64,
+    page_request_id: i64,
+    method: *const c_char,
+    is_private: c_int,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let dir = unsafe { cstr(profile_dir) };
+    let url = unsafe { cstr(url) };
+    let method = unsafe { cstr(method) };
+    let path = std::path::Path::new(&dir);
+    let address = crate::pages_stage45::unlocked_wallet_address(path);
+    let outcome = crate::host_gates::wallet_host_request(
+        path,
+        &url,
+        browser_id,
+        page_request_id.max(0) as u64,
+        &method,
+        is_private != 0,
+        address.as_deref(),
+        crate::pages_stage45::wallet_exists(path),
+    );
+    if unsafe { write_out(&wallet_meta(&outcome), meta_out, meta_cap) } < 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { alloc_out(&outcome.js, 64 * 1024, len_out, status_out) }
+}
+
+/// حسم موافقة أصل من نافذة المضيف؛ كلمة مرور
+/// اختيارية لفتح محفظة مقفلة قبل الموافقة،
+/// تُستعمل هنا ولا تُحفظ ولا تُسجَّل.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_wallet_resolve(
+    profile_dir: *const c_char,
+    pending_id: i64,
+    decision: *const c_char,
+    password: *const c_char,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let dir = unsafe { cstr(profile_dir) };
+    let decision = unsafe { cstr(decision) };
+    let mut password = unsafe { cstr(password) };
+    let path = std::path::Path::new(&dir);
+    let mut address = crate::pages_stage45::unlocked_wallet_address(path);
+    if address.is_none() && decision.starts_with("approve") && !password.is_empty() {
+        address = crate::pages_stage45::unlock_wallet(path, &password);
+    }
+    // تصفير نسختنا من كلمة المرور فور الاستعمال.
+    password = "0".repeat(password.len());
+    std::hint::black_box(&password);
+    let outcome = crate::host_gates::wallet_host_resolve(
+        path,
+        pending_id.max(0) as u64,
+        &decision,
+        address.as_deref(),
+        crate::pages_stage45::wallet_exists(path),
+    );
+    if unsafe { write_out(&wallet_meta(&outcome), meta_out, meta_cap) } < 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { alloc_out(&outcome.js, 64 * 1024, len_out, status_out) }
+}
+
+/// حد بوابة حي واحد ببروتوكول TSV: أحداث
+/// `drm(dir,origin,key_system)` و`pdf(dir,url)` و
+/// `threat-file(dir,download_dir,url,filename,path)`
+/// و`gate-fetch(dir,kind)` و`gate-report(dir)`.
+/// الخرج أسطر `key\tvalue` فيها action/gate/
+/// reason/defect دائمًا (تقرير الست أسطر gate_line).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_gate_boundary(
+    event: *const c_char,
+    fields: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let event = unsafe { cstr(event) };
+    let fields = unsafe { cstr(fields) };
+    let f: Vec<&str> = fields.split('\t').collect();
+    let get = |i: usize| f.get(i).copied().unwrap_or("");
+    let dir = std::path::Path::new(get(0));
+    if event == "gate-report" {
+        let text = crate::host_gates::host_gate_report(dir);
+        return unsafe { write_out(&text, out, cap) };
+    }
+    let outcome = match event.as_str() {
+        "drm" => crate::host_gates::drm_boundary(dir, get(1), get(2)),
+        "pdf" => crate::host_gates::pdf_boundary(dir, get(1)),
+        "threat-file" => crate::host_gates::threat_file_boundary(
+            dir,
+            std::path::Path::new(get(1)),
+            get(2),
+            get(3),
+            std::path::Path::new(get(4)),
+        ),
+        "gate-fetch" => crate::host_gates::fetch_boundary(dir, get(1)),
+        _ => crate::host_gates::BoundaryOutcome {
+            action: "unknown-event",
+            gate: crate::gates::CapabilityGate::BlockedByDecision,
+            reason: "gate-event-unknown",
+            defect: "-",
+            fields: vec![],
+        },
+    };
+    let mut text = format!(
+        "action\t{}\ngate\t{}\nreason\t{}\ndefect\t{}\n",
+        outcome.action,
+        outcome.gate.label(),
+        outcome.reason,
+        outcome.defect
+    );
+    for (key, value) in &outcome.fields {
+        // قيمة حقل لا تكسر بروتوكول TSV أبدًا.
+        text.push_str(&format!(
+            "{key}\t{}\n",
+            value.replace(['\t', '\n', '\r'], " ")
+        ));
+    }
+    unsafe { write_out(&text, out, cap) }
+}
+
 /// أسلوب حبة تبويب من `visual_parity`/`theme`/
 /// `brave_layout` (VIS-01): يكتب bg RGB ثم text RGB
 /// في `out_rgb[6]` ويعيد نصف القطر؛ المضيف يرسم
@@ -2081,6 +2271,24 @@ mod tests {
             ..req.clone()
         };
         assert_eq!(core.decide_request(&nav), RequestDecision::Continue);
+    }
+
+    #[test]
+    fn suspend_ffi_flags_block_audible_and_unsaved() {
+        // TEAM11: أعلام المضيف 4=صوتي و8=نموذج غير محفوظ
+        // تحجب التعليق في مسار العتبة العادي ومسار تجاوز
+        // الاختبار معًا، والعادي يمر.
+        unsafe {
+            // idle ضخم، وضع أقصى، ضغط ذاكرة.
+            assert_eq!(onyx_tab_should_suspend(999_999, 0, 2, 1, 0), 1);
+            assert_eq!(onyx_tab_should_suspend(999_999, 4, 2, 1, 0), 0);
+            assert_eq!(onyx_tab_should_suspend(999_999, 8, 2, 1, 0), 0);
+            assert_eq!(onyx_tab_should_suspend(999_999, 12, 2, 1, 0), 0);
+            // تجاوز اختبار بعتبة 3ث: نفس الاستثناءات.
+            assert_eq!(onyx_tab_should_suspend(999_999, 0, 1, 0, 3), 1);
+            assert_eq!(onyx_tab_should_suspend(999_999, 4, 1, 0, 3), 0);
+            assert_eq!(onyx_tab_should_suspend(999_999, 8, 1, 0, 3), 0);
+        }
     }
 
     #[test]

@@ -169,6 +169,22 @@ pub const NTP_TILE_ICON_RADIUS: i32 = 16;
 /// فجوة بلاطات صفحة البداية 8 (نفس المرجع).
 pub const NTP_TILE_GAP: i32 = 8;
 
+/// احتياطي أزرار شريط الأدوات عند حساب عرض العنوان
+/// (TEAM11): مشتق عندنا من ترتيب Brave في
+/// `brave_toolbar_view.cc` وأحجام المصدر أعلاه، لا ثابت
+/// منسوب للمصدر: 11 زرًا×28 + Shields ‏52 + تباعد
+/// 13×2 + حشو 6×2 = 398 ≈ 400. كان المضيف يحجز 560
+/// فيضيق العنوان ويترك فراغًا أحادي الجانب (ازدحام/قصّ
+/// RTL في لقطات TEAM10)؛ الهامش النسبي نفسه من
+/// `location_bar_layout` الحرفي.
+pub const TOOLBAR_BUTTONS_RESERVE: i32 = 400;
+/// احتياطي شريط التبويبات (TEAM11): مشتق عندنا: بحث
+/// تبويبات 32 + جديد 32 + أزرار نافذة 3×44 + فجوات/حشو
+/// ≈ 240، بهامش أمان 60 حتى لا يُقصّ زر البحث عند
+/// الحافة في RTL (لقطة TEAM10). حدود التبويب نفسها
+/// Chromium لا brave-core كما في `tab_width`.
+pub const TAB_STRIP_RESERVE: i32 = 300;
+
 /// عرض التبويب عند عدد معين داخل عرض شريط متاح.
 ///
 /// Brave/Chromium يوزعان العرض المتاح على التبويبات بحد أقصى
@@ -252,6 +268,21 @@ mod tests {
             (NTP_TILE_WIDTH, NTP_TILE_HEIGHT, NTP_TILE_ICON_SIZE),
             (72, 107, 56)
         );
+    }
+
+    #[test]
+    fn team11_reserves_leave_room_without_crowding() {
+        // 1280: عنوان أوسع من حجز 560 القديم، بهامش Brave
+        // النسبي 7%، وداخل سقف 1080.
+        let (w, m) = location_bar_layout(1280, 1280 - TOOLBAR_BUTTONS_RESERVE, 240);
+        assert_eq!(m, 89);
+        assert_eq!(w, 880 - 178);
+        assert!(w > 542, "wider than TEAM10 reserve-560 width: {w}");
+        // 4 تبويبات عند 1280 لا تتجاوز المتاح بعد الاحتياطي.
+        let each = tab_width(1280 - TAB_STRIP_RESERVE, 4, 48, 240);
+        assert!(each * 4 + TAB_STRIP_RESERVE <= 1280 + TAB_GAP * 3);
+        assert_eq!(TOOLBAR_BUTTONS_RESERVE, 400);
+        assert_eq!(TAB_STRIP_RESERVE, 300);
     }
 
     #[test]

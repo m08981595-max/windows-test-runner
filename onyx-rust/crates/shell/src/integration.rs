@@ -834,15 +834,19 @@ fn profile_pref_set_many(dir: &Path, writes: &[(String, String)]) -> usize {
 pub const HOST_EVENT_BRIDGE_JS: &str = r#"
 ;(function(){try{
  if(window.__onyxHostBridge)return;window.__onyxHostBridge=1;
- var report=function(kind){try{console.log('ONYX_HOST_EVENT\t'+kind+'\t'+location.origin)}catch(e){}};
+ var report=function(kind,detail){try{console.log('ONYX_HOST_EVENT\t'+kind+'\t'+
+  String(detail||'').replace(/[^a-z0-9.]/g,'').slice(0,64))}catch(e){}};
  if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__onyxDrmWrapped){
   var orig=navigator.requestMediaKeySystemAccess.bind(navigator);
   navigator.requestMediaKeySystemAccess=function(keySystem,configs){
-   if(String(keySystem).indexOf('widevine')>=0)report('drm');
+   report('drm',String(keySystem).toLowerCase());
    return orig(keySystem,configs);};
   navigator.__onyxDrmWrapped=1;}
  var wrapWallet=function(){try{
-  if(window.ethereum&&window.ethereum.request&&!window.ethereum.__onyxWrapped){
+  // TEAM11: مزوّدنا المحقون يبلّغ المضيف بنفسه؛
+  // اللف هنا لمزوّد إضافة/غيره وحده فلا ازدواج.
+  if(window.ethereum&&window.ethereum.request&&!window.ethereum.isOnyxRust&&
+     !window.ethereum.__onyxWrapped){
    var oreq=window.ethereum.request.bind(window.ethereum);
    window.ethereum.request=function(args){
     if(args&&(args.method==='eth_requestAccounts'||args.method==='wallet_requestPermissions'))report('wallet');

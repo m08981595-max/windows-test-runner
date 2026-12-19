@@ -4107,8 +4107,7 @@ mod tests {
             if form.contains("method=get") {
                 let body = form.split("</form>").next().unwrap_or("");
                 assert!(
-                    !body.contains("name=passphrase")
-                        && !body.contains("name=key"),
+                    !body.contains("name=passphrase") && !body.contains("name=key"),
                     "GET form carries secret field: {body}"
                 );
             }
