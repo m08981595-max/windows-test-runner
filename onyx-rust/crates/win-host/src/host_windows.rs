@@ -781,20 +781,18 @@ impl<'a> Host<'a> {
         // TEMP-PROBE (قياس مؤقت يُرتد عنه بعد قراءة النتيجة):
         // موصل CI لا يعرض سجلات الخطوات، فبوابة مؤقتة تجعل
         // نتيجة الخطوة نفسها هي قناة القراءة: PASS هنا يعني
-        // Widevine وحده مدعومًا وإنشاء MediaKeys ناجحًا له
+        // PlayReady وحده مدعومًا (بلا شرط إنشاء MediaKeys)
         // في runtime الـrunner. ليست بوابة شحن.
-        for required in ["com.widevine.alpha"] {
+        for required in ["com.microsoft.playready"] {
             let result = report
                 .systems
                 .iter()
                 .find(|result| result.key_system == required);
             match result {
-                Some(result)
-                    if result.status == KeySystemStatus::Supported
-                        && result.create_media_keys.as_deref() == Some("ok") => {}
+                Some(result) if result.status == KeySystemStatus::Supported => {}
                 _ => {
                     return fail(format!(
-                        "TEMP-PROBE eme {required} not supported-with-mediakeys: {result:?}"
+                        "TEMP-PROBE eme {required} not supported: {result:?}"
                     ));
                 }
             }
