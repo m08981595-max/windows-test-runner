@@ -843,9 +843,24 @@ pub fn pdf_boundary(profile_dir: &Path, url: &str) -> BoundaryOutcome {
         );
     };
     // file://host/path: مضيف فارغ/localhost وحده.
+    // على Windows مسار القرص نفسه يصل بصيغتين:
+    // file:///C:/... (القياسية) وfile://C:\...
+    // (ما يبنيه format!("file://{}", path.display()))؛
+    // الثانية تُقبل كمسار محلي لا كمضيف، وتُطبَّع
+    // فواصلها. سلوك Unix لا يتغير.
+    let drive_form = cfg!(windows)
+        && path_text.len() >= 2
+        && path_text.as_bytes()[0].is_ascii_alphabetic()
+        && path_text.as_bytes()[1] == b':'
+        && (path_text.len() == 2 || matches!(path_text.as_bytes()[2], b'/' | b'\\'));
+    let normalized;
     let path_text = match path_text.strip_prefix("localhost") {
         Some(rest) if rest.starts_with('/') => rest,
         _ if path_text.starts_with('/') => path_text,
+        _ if drive_form => {
+            normalized = path_text.replace('\\', "/");
+            &normalized
+        }
         _ => {
             return boundary(
                 "rejected",
@@ -879,6 +894,19 @@ pub fn pdf_boundary(profile_dir: &Path, url: &str) -> BoundaryOutcome {
             "defect-bundled-pdf-engine-missing",
             vec![],
         );
+    };
+    // file:///C:/... على Windows: الشرطة قبل حرف
+    // القرص جزء من صيغة الرابط لا من المسار.
+    let decoded = if cfg!(windows)
+        && decoded.len() >= 3
+        && decoded.starts_with('/')
+        && decoded.as_bytes()[1].is_ascii_alphabetic()
+        && decoded.as_bytes()[2] == b':'
+        && (decoded.len() == 3 || decoded.as_bytes()[3] == b'/')
+    {
+        decoded[1..].to_string()
+    } else {
+        decoded
     };
     let path = Path::new(&decoded);
     // ملف عادي وحجم قبل القراءة (TEAM12): عملاق/
