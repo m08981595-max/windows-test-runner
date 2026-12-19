@@ -441,7 +441,10 @@ pub fn wallet_host_request(
             respond(origin, method, browser_id, "wallet-permissions-revoked", js)
         }
         "eth_requestAccounts" | "wallet_requestPermissions" => {
-            if approved {
+            // أصل موافق عليه ومحفظة موجودة مقفلة:
+            // نافذة المضيف نفسها تفتحها بكلمة مرور،
+            // فلا خطأ 4100 بلا طريق فتح (TEAM11).
+            if approved && !(address.is_none() && wallet_exists) {
                 return match address {
                     Some(address) => {
                         let js = if method == "wallet_requestPermissions" {
@@ -499,7 +502,11 @@ pub fn wallet_host_request(
             }
             if guard.len() >= MAX_PENDING {
                 drop(guard);
-                return error(4001, "too many pending wallet requests", "wallet-pending-full");
+                return error(
+                    4001,
+                    "too many pending wallet requests",
+                    "wallet-pending-full",
+                );
             }
             let id = next_pending_id();
             guard.push(PendingWallet {
@@ -819,7 +826,10 @@ pub fn pdf_boundary(profile_dir: &Path, url: &str) -> BoundaryOutcome {
             CapabilityGate::PendingHost,
             "pdf-remote-fetch-not-in-rust",
             "defect-bundled-pdf-engine-missing",
-            vec![("url_host", crate::gates::host_of_url(url).unwrap_or_default())],
+            vec![(
+                "url_host",
+                crate::gates::host_of_url(url).unwrap_or_default(),
+            )],
         );
     };
     // file://host/path: مضيف فارغ/localhost وحده.
@@ -978,20 +988,15 @@ pub fn threat_file_boundary(
             vec![],
         );
     }
-    // محتوى بحد 256MiB للبصمة/السحر؛ أكبر منه حكم
+    // محتوى بحد 64MiB للبصمة/السحر (حكم على خيط
+    // واجهة المضيف فلا قراءة/بصمة غير محدودة)؛ أكبر منه حكم
     // بلا محتوى (مضيف/اسم) مع سبب صريح لا سماح.
     let content = match std::fs::metadata(&real) {
-        Ok(meta) if meta.len() <= 256 * 1024 * 1024 => std::fs::read(&real).ok(),
+        Ok(meta) if meta.len() <= 64 * 1024 * 1024 => std::fs::read(&real).ok(),
         _ => None,
     };
     let (list, list_reason) = load_threat_list(profile_dir);
-    let verdict = assess_local_threat(
-        url,
-        filename,
-        content.as_deref(),
-        list.as_ref(),
-        now_unix(),
-    );
+    let verdict = assess_local_threat(url, filename, content.as_deref(), list.as_ref(), now_unix());
     let reasons = verdict
         .reasons
         .iter()
@@ -1094,11 +1099,7 @@ pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
         );
     };
     // مانيفست كل نوع بمسار ثابت تحت الوجهة المضبوطة.
-    let manifest_url = format!(
-        "{}/{}.json",
-        endpoint.trim_end_matches('/'),
-        kind.label()
-    );
+    let manifest_url = format!("{}/{}.json", endpoint.trim_end_matches('/'), kind.label());
     let settings = gate_settings(profile_dir);
     let mut transport = crate::gates::LocalDirTransport {
         root: PathBuf::from(mirror),
@@ -1132,10 +1133,7 @@ pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
             gate,
             "up-to-date-from-local-mirror",
             "defect-network-update-transport-missing",
-            vec![
-                ("kind", kind.label().to_string()),
-                ("version", version),
-            ],
+            vec![("kind", kind.label().to_string()), ("version", version)],
         ),
         UpdateOutcome::NeedsOwnService { gate, .. } => boundary(
             "needs-own-service",
@@ -1173,12 +1171,7 @@ pub fn host_gate_report(profile_dir: &Path) -> String {
     let mirror = profile_value(profile_dir, "onyx.gates.update_mirror_dir").is_some()
         && profile_value(profile_dir, "onyx.gates.update_endpoint").is_some();
     let lines = [
-        (
-            "cdm-widevine",
-            drm.gate,
-            drm.reason,
-            drm.defect,
-        ),
+        ("cdm-widevine", drm.gate, drm.reason, drm.defect),
         (
             "threat-verdict",
             threat_gate,
@@ -1268,10 +1261,7 @@ pub fn host_gate_report(profile_dir: &Path) -> String {
         ));
     }
     // بصمة تقرير للسجل بلا محتوى بروفايل.
-    out.push_str(&format!(
-        "report_sha256\t{}\n",
-        sha256_hex(out.as_bytes())
-    ));
+    out.push_str(&format!("report_sha256\t{}\n", sha256_hex(out.as_bytes())));
     out
 }
 
@@ -1301,18 +1291,22 @@ mod tests {
         assert!(ok.js.contains("data:image/svg+xml"));
         assert_eq!(ok.origin, "https://dapp.example");
         // إطار فرعي/خاصة/أصل غير آمن/إعداد مطفأ: لا حقن.
-        assert!(wallet_injection(&dir, "https://dapp.example/", false, false)
-            .js
-            .is_empty());
+        assert!(
+            wallet_injection(&dir, "https://dapp.example/", false, false)
+                .js
+                .is_empty()
+        );
         assert!(wallet_injection(&dir, "https://dapp.example/", true, true)
             .js
             .is_empty());
         assert!(wallet_injection(&dir, "http://dapp.example/", true, false)
             .js
             .is_empty());
-        assert!(wallet_injection(&dir, "http://127.0.0.1:8545/", true, false)
-            .js
-            .contains("isOnyxRust"));
+        assert!(
+            wallet_injection(&dir, "http://127.0.0.1:8545/", true, false)
+                .js
+                .contains("isOnyxRust")
+        );
         std::fs::write(
             dir.join("profile.txt"),
             "onyx.gates.wallet_provider=false\n",
@@ -1332,21 +1326,45 @@ mod tests {
         assert!(out.js.contains("[]"), "{}", out.js);
         assert!(!out.js.contains(ADDR));
         // طلب اتصال: prompt معلّق، لا حساب في أي خرج.
-        let prompt =
-            wallet_host_request(&dir, url, 7, 2, "eth_requestAccounts", false, Some(ADDR), true);
+        let prompt = wallet_host_request(
+            &dir,
+            url,
+            7,
+            2,
+            "eth_requestAccounts",
+            false,
+            Some(ADDR),
+            true,
+        );
         assert_eq!(prompt.action, "prompt");
         assert!(prompt.pending_id > 0 && prompt.js.is_empty());
         // تكرار الطلب يلتحق بالمعلّق نفسه.
-        let again =
-            wallet_host_request(&dir, url, 7, 3, "eth_requestAccounts", false, Some(ADDR), true);
+        let again = wallet_host_request(
+            &dir,
+            url,
+            7,
+            3,
+            "eth_requestAccounts",
+            false,
+            Some(ADDR),
+            true,
+        );
         assert_eq!(again.pending_id, prompt.pending_id);
         // رفض: 4001 للطلبين، ولا موافقة محفوظة.
         let rejected = wallet_host_resolve(&dir, prompt.pending_id, "reject", Some(ADDR), true);
         assert!(rejected.js.contains("4001"));
         assert!(!origin_approved(&dir, "https://dapp.example", false));
         // موافقة وتذكّر: حساب + accountsChanged + ملف.
-        let prompt =
-            wallet_host_request(&dir, url, 7, 4, "eth_requestAccounts", false, Some(ADDR), true);
+        let prompt = wallet_host_request(
+            &dir,
+            url,
+            7,
+            4,
+            "eth_requestAccounts",
+            false,
+            Some(ADDR),
+            true,
+        );
         let approved = wallet_host_resolve(
             &dir,
             prompt.pending_id,
@@ -1362,8 +1380,16 @@ mod tests {
         // بعد الموافقة eth_accounts يكشف، والإلغاء يفرّغ.
         let out = wallet_host_request(&dir, url, 7, 5, "eth_accounts", false, Some(ADDR), true);
         assert!(out.js.contains(ADDR));
-        let revoked =
-            wallet_host_request(&dir, url, 7, 6, "wallet_revokePermissions", false, Some(ADDR), true);
+        let revoked = wallet_host_request(
+            &dir,
+            url,
+            7,
+            6,
+            "wallet_revokePermissions",
+            false,
+            Some(ADDR),
+            true,
+        );
         assert!(revoked.js.contains("accountsChanged"));
         assert!(!origin_approved(&dir, "https://dapp.example", false));
         let out = wallet_host_request(&dir, url, 7, 7, "eth_accounts", false, Some(ADDR), true);
@@ -1375,8 +1401,7 @@ mod tests {
         let dir = temp_dir("locked");
         let url = "https://locked.example/";
         // موافقة بلا عنوان مفتوح: لا تسجيل أصل، 4100.
-        let prompt =
-            wallet_host_request(&dir, url, 9, 1, "eth_requestAccounts", false, None, true);
+        let prompt = wallet_host_request(&dir, url, 9, 1, "eth_requestAccounts", false, None, true);
         assert_eq!(prompt.action, "prompt");
         let out = wallet_host_resolve(&dir, prompt.pending_id, "approve-remember", None, true);
         assert!(out.js.contains("4100"), "{}", out.js);
@@ -1423,11 +1448,7 @@ mod tests {
         assert_eq!(out.gate, CapabilityGate::BlockedByDecision);
         let out = drm_boundary(&dir, "https://video.example", "com.widevine.alpha");
         assert_eq!(out.action, "show-opt-in-prompt");
-        std::fs::write(
-            dir.join("profile.txt"),
-            "brave.widevine_opted_in=true\n",
-        )
-        .unwrap();
+        std::fs::write(dir.join("profile.txt"), "brave.widevine_opted_in=true\n").unwrap();
         let out = drm_boundary(&dir, "https://video.example", "com.widevine.alpha");
         assert_eq!(out.gate, CapabilityGate::NeedsOwnService);
         assert_eq!(out.defect, "defect-cdm-fetch-license-service-missing");
@@ -1457,7 +1478,10 @@ mod tests {
         assert_eq!(out.reason, "update-endpoint-forbidden-destination");
         // تقرير الست: محفظة ReadyLocal وعيوب صريحة.
         let report = host_gate_report(&dir);
-        assert!(report.contains("wallet-provider-injection\tReadyLocal"), "{report}");
+        assert!(
+            report.contains("wallet-provider-injection\tReadyLocal"),
+            "{report}"
+        );
         assert!(report.contains("defect-wallet-signing-rpc-surface-missing"));
         assert!(report.contains("defect-remote-threat-source-missing"));
     }
@@ -1528,7 +1552,11 @@ mod tests {
             "payload_sha256": sha256_hex(payload.as_bytes()),
             "payload_size": payload.len()
         });
-        std::fs::write(mirror.join("extension-blocklist.json"), manifest.to_string()).unwrap();
+        std::fs::write(
+            mirror.join("extension-blocklist.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
         std::fs::write(mirror.join("blocklist.txt"), payload).unwrap();
         std::fs::write(
             dir.join("profile.txt"),
