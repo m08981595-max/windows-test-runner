@@ -951,7 +951,7 @@ fn valid_uuid(text: &str) -> bool {
 /// أيقونة EIP-6963 بهوية ONYX (مربع أسود وحرف O
 /// أبيض وصاعقة صفراء) كـSVG data URI مرسوم عندنا؛
 /// EIP-6963 يشترط أيقونة، والفارغة تُرفض عند dapps.
-pub const WALLET_ICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='12'%20fill='%23000'/%3E%3Ccircle%20cx='32'%20cy='34'%20r='16'%20fill='none'%20stroke='%23fff'%20stroke-width='7'/%3E%3Cpath%20d='M36%204%20L24%2022%20h8%20L28%2034%20L44%2014%20h-9%20z'%20fill='%23ffcc00'/%3E%3C/svg%3E";
+pub const WALLET_ICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%2064%2064%27%3E%3Crect%20width=%2764%27%20height=%2764%27%20rx=%2712%27%20fill=%27%23000%27/%3E%3Ccircle%20cx=%2732%27%20cy=%2734%27%20r=%2716%27%20fill=%27none%27%20stroke=%27%23fff%27%20stroke-width=%277%27/%3E%3Cpath%20d=%27M36%204%20L24%2022%20h8%20L28%2034%20L44%2014%20h-9%20z%27%20fill=%27%23ffcc00%27/%3E%3C/svg%3E";
 
 /// سكربت حقن مزوّد `window.ethereum` (EIP-1193 +
 /// إعلان EIP-6963 بهويتنا). ضمانات مدمجة:
@@ -2359,6 +2359,10 @@ mod tests {
         ] {
             assert!(plan.injection_js.contains(needle), "missing {needle}");
         }
+        // أيقونة 6963 بلا اقتباس مفرد يكسر سلسلة JS
+        // (عيب أثبته الاختبار الحي TEAM11).
+        assert!(!WALLET_ICON_DATA_URI.contains('\''));
+        assert!(plan.injection_js.contains(WALLET_ICON_DATA_URI));
         // params لا تدخل سطر console: السطر معرّف وطريقة فقط.
         assert!(!plan.injection_js.contains("args.params);}}catch"));
         // أصل غير آمن/سلسلة فاسدة/uuid فاسد: لا خطة.
