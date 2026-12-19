@@ -20,11 +20,24 @@
 
 pub mod brave_layout;
 pub mod browser;
+/// حلّال CNAME حي محلي (DNS سلكي للنظام، كاش غير
+/// حاجب) لمسار طلبات stage7 — حدوده في الملف نفسه.
+pub mod cname_dns;
 pub mod data_stage4;
 pub mod engine;
 pub mod extensions_stage5;
 pub mod favicon_raster;
 pub mod ffi;
+/// TEAM10-GATES: بوابات CDM/تهديد/محفظة/PDF/جلب
+/// بتنفيذ محلي حقيقي وبوابات صريحة مختبرة
+/// (`docs/TEAM10-GATES-AR.md`).
+pub mod gates;
+/// TEAM8-HOST-SURFACES: أسطح قرار/حالة للجسور التي
+/// بقيت بلا سطح مضيف في TEAM7-FINAL-VERIFY
+/// (DRM/PDF/تهديد/محفظة/عمر أذونات/خبيثة/مكوّنات/
+/// prefs خاص/PSST) ببوابات صريحة، بلا ادعاء تنفيذ
+/// CEF/Windows (`docs/TEAM8-HOST-SURFACES-AR.md`).
+pub mod host_surfaces;
 /// TEAM7-INTEGRATION: وحدة التكامل الواحدة
 /// (LinkRuntime + OwnServices) بمستدعين حيين من
 /// المضيف C++ عبر FFI ومن صفحة الخدمات.
@@ -41,6 +54,8 @@ pub mod pages_stage6;
 pub mod pages_stage7;
 pub mod profile;
 pub mod shields_engine;
+/// حكم نمو PSS لsoak (H5) بحد صارم — وحدة Sol مراجعة.
+pub mod soak_pss;
 pub mod stage6;
 pub mod stage6_core;
 pub mod stage7_core;
@@ -51,6 +66,7 @@ pub mod visual_parity;
 pub mod wallet_stage5;
 
 pub use browser::{BrowserState, HistoryEntry, Tab, TabId};
+pub use host_surfaces::HostSurfaces;
 pub use integration::Integration;
 pub use link_bridges::LinkRuntime;
 pub use link_crates::LinkedCrates;

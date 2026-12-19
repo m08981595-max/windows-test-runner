@@ -2093,6 +2093,226 @@ pub fn local_tor_listening() -> Option<u16> {
     None
 }
 
+// ---------- TF-07: تجريد IPTC آمن من الروابط ----------
+
+/// حد حجم ملف يُجرَّد متزامنًا؛ فوقه لا تجريد ويُعلن
+/// ذلك في النتيجة (نفس حد `integration.rs` الحالي).
+pub const IPTC_STRIP_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// نتيجة تجريد آمن صريحة: لا نجاح صامت ولا ادعاء
+/// تجريد لم يحدث.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IptcStripOutcome {
+    /// أُزيلت بيانات وصفية فعلًا واستُبدل الملف ذريًا.
+    Stripped,
+    /// صيغة صالحة بلا بيانات تُزال؛ الملف لم يُمس.
+    NoMetadata,
+    /// رفض أمني/شكلي: رابط رمزي، غير ملف، فوق الحد،
+    /// صيغة فاسدة/غير مدعومة، أو تبدّل الملف أثناء
+    /// العمل. الملف وهدف أي رابط لم يُمسّا.
+    Rejected,
+    /// خطأ إدخال/إخراج أثناء الكتابة/الاستبدال؛
+    /// المؤقت حُذف والأصل لم يُستبدل.
+    Failed,
+}
+
+/// تجريد بيانات صورة في مكانها بلا اتباع روابط
+/// (TF-07؛ بديل آمن عن كتابة قديمة بملف مؤقت متوقع
+/// الاسم يتبع رابطًا مزروعًا، و`metadata`/`read`
+/// يتبعان رابط الملف نفسه):
+///
+/// - الهدف رابط رمزي أو غير ملف عادي = [`IptcStripOutcome::Rejected`]
+///   قبل أي قراءة/كتابة، فلا تُقرأ ضحية رابط ولا تُكتب.
+/// - الفتح على Unix بـ`O_NOFOLLOW` والقراءة من المقبض
+///   نفسه بسقف الحجم، فلا سباق فحص/قراءة.
+/// - المؤقت بجانب الهدف باسم غير متوقع ويُنشأ
+///   `O_CREAT|O_EXCL` (وعلى Unix `O_NOFOLLOW` وصلاحية
+///   0600 أولًا)؛ رابط مزروع بأي اسم متوقع قديم لا
+///   يُتبع ولا يُكتب فوق هدفه، وتصادم الاسم يعيد
+///   المحاولة باسم آخر لا الكتابة فوق القائم.
+/// - قبل الاستبدال يُتحقق أن مسار الهدف ما زال نفس
+///   الملف المفتوح (dev+inode على Unix)؛ تبدّله =
+///   رفض وحذف المؤقت. الاستبدال `rename` ذري ويحفظ
+///   صلاحيات الأصل، ثم `fsync` للمجلد على Unix.
+///
+/// الربط الحي (TEAM8-TF456): `integration.rs::
+/// download_complete` يستدعي هذه الدالة وحدها؛
+/// التنفيذ القديم بملف مؤقت متوقع حُذف.
+pub fn strip_image_metadata_file_safe(path: &std::path::Path) -> IptcStripOutcome {
+    use std::io::Read;
+    let Ok(link_meta) = std::fs::symlink_metadata(path) else {
+        return IptcStripOutcome::Rejected;
+    };
+    if link_meta.file_type().is_symlink() || !link_meta.is_file() {
+        return IptcStripOutcome::Rejected;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc_o_nofollow());
+    }
+    let Ok(mut file) = options.open(path) else {
+        return IptcStripOutcome::Rejected;
+    };
+    let Ok(meta) = file.metadata() else {
+        return IptcStripOutcome::Rejected;
+    };
+    if !meta.is_file() || meta.len() > IPTC_STRIP_MAX_BYTES {
+        return IptcStripOutcome::Rejected;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    if file
+        .by_ref()
+        .take(IPTC_STRIP_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > IPTC_STRIP_MAX_BYTES
+    {
+        return IptcStripOutcome::Rejected;
+    }
+    let Some((stripped, removed)) = crate::integration::strip_image_metadata(&bytes) else {
+        return IptcStripOutcome::Rejected;
+    };
+    if !removed {
+        return IptcStripOutcome::NoMetadata;
+    }
+    match write_temp_exclusive_then_rename(path, &stripped, &meta) {
+        Ok(()) => IptcStripOutcome::Stripped,
+        Err(TempWriteError::TargetChanged) => IptcStripOutcome::Rejected,
+        Err(TempWriteError::Io) => IptcStripOutcome::Failed,
+    }
+}
+
+/// `O_NOFOLLOW` بلا اعتماد libc: القيمة ثابتة على
+/// Linux/Android (0400000) وmacOS/BSD (0x0100).
+#[cfg(unix)]
+const fn libc_o_nofollow() -> i32 {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    {
+        0x0100
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    {
+        0o400000
+    }
+}
+
+enum TempWriteError {
+    TargetChanged,
+    Io,
+}
+
+fn write_temp_exclusive_then_rename(
+    path: &std::path::Path,
+    bytes: &[u8],
+    original: &std::fs::Metadata,
+) -> Result<(), TempWriteError> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "image".to_string());
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut tmp_path = None;
+    let mut tmp_file = None;
+    for _ in 0..16 {
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        // خلط بسيط: الاسم غير متوقع، والأمان الفعلي من
+        // O_EXCL لا من سرية الاسم.
+        let token = nanos
+            ^ (std::process::id() as u64).rotate_left(21)
+            ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let candidate = dir.join(format!(".{name}.onyx-iptc-{token:016x}"));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc_o_nofollow());
+        }
+        match options.open(&candidate) {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                tmp_file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(TempWriteError::Io),
+        }
+    }
+    let (Some(tmp_path), Some(mut tmp_file)) = (tmp_path, tmp_file) else {
+        return Err(TempWriteError::Io);
+    };
+    let cleanup = |tmp: &std::path::Path| {
+        let _ = std::fs::remove_file(tmp);
+    };
+    if tmp_file.write_all(bytes).is_err() || tmp_file.sync_all().is_err() {
+        drop(tmp_file);
+        cleanup(&tmp_path);
+        return Err(TempWriteError::Io);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if tmp_file
+            .set_permissions(std::fs::Permissions::from_mode(
+                original.permissions().mode(),
+            ))
+            .is_err()
+        {
+            drop(tmp_file);
+            cleanup(&tmp_path);
+            return Err(TempWriteError::Io);
+        }
+    }
+    drop(tmp_file);
+    // الهدف ما زال نفس الملف الذي قرأناه؟ تبديله برابط
+    // أو ملف آخر أثناء الكتابة = رفض بلا استبدال.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let same = std::fs::symlink_metadata(path)
+            .map(|m| {
+                !m.file_type().is_symlink()
+                    && m.dev() == original.dev()
+                    && m.ino() == original.ino()
+            })
+            .unwrap_or(false);
+        if !same {
+            cleanup(&tmp_path);
+            return Err(TempWriteError::TargetChanged);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let same = std::fs::symlink_metadata(path)
+            .map(|m| !m.file_type().is_symlink() && m.is_file())
+            .unwrap_or(false);
+        if !same {
+            cleanup(&tmp_path);
+            return Err(TempWriteError::TargetChanged);
+        }
+    }
+    if std::fs::rename(&tmp_path, path).is_err() {
+        cleanup(&tmp_path);
+        return Err(TempWriteError::Io);
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(dir_file) = std::fs::File::open(dir) {
+            let _ = dir_file.sync_all();
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2748,5 +2968,89 @@ mod tests {
         let bundle = export_sync_bundle("passphrase-123", &payload).unwrap();
         assert!(import_sync_bundle("passphrase-123", &format!("{bundle}extra\n")).is_err());
         assert!(import_sync_bundle("passphrase-123", &bundle).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tf07_iptc_strip_never_follows_planted_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("onyx-tf07-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // JPEG: SOI + APP1(Exif) + APP0(JFIF) + EOI.
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x08]);
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]);
+        jpeg.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+
+        // 1) رابط مزروع بالاسم المتوقع القديم نحو ضحية:
+        // التجريد ينجح بملف حصري والضحية لا تُمس.
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "VICTIM").unwrap();
+        let photo = dir.join("photo.jpg");
+        std::fs::write(&photo, &jpeg).unwrap();
+        std::fs::set_permissions(&photo, std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(
+            &victim,
+            dir.join(format!(".photo.jpg.onyx-iptc-{}", std::process::id())),
+        )
+        .unwrap();
+        assert_eq!(
+            strip_image_metadata_file_safe(&photo),
+            IptcStripOutcome::Stripped
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "VICTIM");
+        let stripped = std::fs::read(&photo).unwrap();
+        assert!(!stripped.windows(4).any(|w| w == b"Exif"));
+        assert!(stripped.windows(4).any(|w| w == b"JFIF"));
+        assert_eq!(
+            std::fs::metadata(&photo).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        // بلا بيانات الآن: لا مساس ولا ادعاء.
+        assert_eq!(
+            strip_image_metadata_file_safe(&photo),
+            IptcStripOutcome::NoMetadata
+        );
+
+        // 2) الهدف نفسه رابط نحو صورة حقيقية: رفض،
+        // والهدف الحقيقي لا يُقرأ ولا يُكتب عبر الرابط.
+        let real = dir.join("real.jpg");
+        std::fs::write(&real, &jpeg).unwrap();
+        let link = dir.join("link.jpg");
+        symlink(&real, &link).unwrap();
+        assert_eq!(
+            strip_image_metadata_file_safe(&link),
+            IptcStripOutcome::Rejected
+        );
+        assert_eq!(std::fs::read(&real).unwrap(), jpeg);
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        // 3) صيغة فاسدة ومجلد: رفض بلا كتابة.
+        let bad = dir.join("bad.jpg");
+        std::fs::write(&bad, b"not a jpeg at all").unwrap();
+        assert_eq!(
+            strip_image_metadata_file_safe(&bad),
+            IptcStripOutcome::Rejected
+        );
+        assert_eq!(std::fs::read(&bad).unwrap(), b"not a jpeg at all");
+        assert_eq!(
+            strip_image_metadata_file_safe(&dir),
+            IptcStripOutcome::Rejected
+        );
+        // لا مؤقتات متبقية منا (المزروع وحده باقٍ).
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".onyx-iptc-") && !n.ends_with(&std::process::id().to_string()))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

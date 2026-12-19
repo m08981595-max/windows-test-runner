@@ -32,17 +32,35 @@ fn notice_map() -> &'static Mutex<std::collections::HashMap<String, String>> {
     NOTICE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 fn set_notice(dir: &Path, s: impl Into<String>) {
+    let s = s.into();
+    // MERGE-06: الإشعار لا يعيش في الذاكرة فقط؛ يُحفظ في
+    // مجلد البروفايل نفسه حتى يراه المستخدم فعلًا ولو
+    // أُغلق المتصفح قبل عرض الصفحة التالية. نص الإشعار
+    // أعداد/حالات فقط بلا روابط أو أسرار، وأفعال الخاصة
+    // مرفوضة قبل أي set_notice لفعل حقيقي (S6-04).
+    // SOAKR-07: فشل كتابة القرص لا يُبتلع صامتًا؛
+    // الإشعار يبقى ذاكرة ويُسجَّل الفشل صراحة.
+    if let Err(e) =
+        crate::stage6_core::write_atomic(&dir.join("notice.txt"), &s)
+    {
+        eprintln!("NOTICE_DISK_WRITE_FAILED {e}");
+    }
     notice_map()
         .lock()
         .unwrap()
-        .insert(dir.to_string_lossy().into_owned(), s.into());
+        .insert(dir.to_string_lossy().into_owned(), s);
 }
 fn take_notice(dir: &Path) -> String {
-    notice_map()
+    let from_memory = notice_map()
         .lock()
         .unwrap()
-        .remove(&dir.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .remove(&dir.to_string_lossy().into_owned());
+    let path = dir.join("notice.txt");
+    let from_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    if !from_disk.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    }
+    from_memory.filter(|s| !s.is_empty()).unwrap_or(from_disk)
 }
 
 fn esc(s: &str) -> String {
@@ -413,17 +431,22 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
             match crate::integration::import_history_retained(dir, Path::new(&get("path")), 10000) {
                 Ok((store, n, pruned)) => {
                     write_file(dir, "history.txt", &store.serialize());
-                    // CLOSE-01: قصّ الاحتفاظ لا يبتلع صامتًا؛
-                    // العدد المقصوص معلن في الإشعار والسجل.
+                    // CLOSE-01/MERGE-06: قصّ الاحتفاظ لا
+                    // يبتلع صامتًا، والصياغة صافية صريحة:
+                    // المقروء يشمل المقصوص، والصافي المحفوظ
+                    // من هذا الاستيراد = المقروء − المقصوص.
+                    let net = n.saturating_sub(pruned);
                     set_notice(
                         dir,
                         if pruned > 0 {
-                            format!("استُورد {n} سجل تاريخ؛ وقُصّ {pruned} أقدم من مدة الاحتفاظ.")
+                            format!(
+                                "قُرئ {n} سجل تاريخ من الاستيراد؛ قُصّ {pruned} أقدم من مدة الاحتفاظ، والصافي المحفوظ {net}."
+                            )
                         } else {
-                            format!("استُورد {n} سجل تاريخ.")
+                            format!("استُورد وحُفظ {net} سجل تاريخ.")
                         },
                     );
-                    format!("IMPORT_HISTORY {n} pruned={pruned}")
+                    format!("IMPORT_HISTORY {n} pruned={pruned} net={net}")
                 }
                 Err(_) => {
                     set_notice(dir, "تعذر قراءة ملف History.");
@@ -591,6 +614,25 @@ mod tests {
         std::env::remove_var("ONYX_SELF_PATH");
         assert_eq!(log, "UPDATE_ARCHIVE_FAILED");
         assert!(!dir.join("update/current.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge06_notice_persists_on_disk_until_seen() {
+        let dir = temp_dir("merge06");
+        set_notice(&dir, "قُرئ 2 سجل تاريخ؛ قُصّ 1، والصافي المحفوظ 1.");
+        // محاكاة إعادة إقلاع: ذاكرة فارغة والملف باقٍ.
+        notice_map()
+            .lock()
+            .unwrap()
+            .remove(&dir.to_string_lossy().into_owned());
+        // عرض خاصة لا يعرضه ولا يستهلكه من القرص.
+        assert!(!render_page("import", &dir, "private=1").contains("الصافي المحفوظ"));
+        assert!(dir.join("notice.txt").exists());
+        // أول عرض عادي يعرضه مرة واحدة ثم يُحذف.
+        assert!(render_page("import", &dir, "").contains("الصافي المحفوظ 1"));
+        assert!(!dir.join("notice.txt").exists());
+        assert!(!render_page("import", &dir, "").contains("الصافي المحفوظ"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

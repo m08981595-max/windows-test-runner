@@ -80,6 +80,10 @@ impl P3aService {
     /// رسالة مجمعة لا تخرج دون عتبة عينة، ولا تحمل
     /// معرّفًا ولا IP. ترجع None قبل العتبة.
     pub fn aggregate_message(&mut self, question: &str) -> Option<Vec<u8>> {
+        // إلغاء الموافقة/الوجهة بعد الجمع يمنع الإصدار.
+        if !self.enabled_in_settings || !self.config.may_call_server(ServiceId::P3a) {
+            return None;
+        }
         let total: u64 = self
             .counts
             .iter()
@@ -100,6 +104,8 @@ impl P3aService {
             parts.join(",")
         );
         self.sent_log.push(body.clone());
+        // تصريف العدّادات: لا إصدار مكرر لنفس العينة.
+        self.counts.retain(|(name, _), _| *name != question);
         Some(body.into_bytes())
     }
 
@@ -142,5 +148,6 @@ mod tests {
         assert!(msg.contains("onyx.tabs.open_count"));
         assert!(!msg.contains("device") && !msg.contains("ip"));
         assert_eq!(p.sent_log().len(), 1);
+        assert!(p.aggregate_message("onyx.tabs.open_count").is_none());
     }
 }

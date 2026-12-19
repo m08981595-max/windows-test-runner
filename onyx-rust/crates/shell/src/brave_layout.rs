@@ -36,6 +36,67 @@ pub const LOCATION_BAR_CHILD_RADIUS: i32 = 6;
 pub const LOCATION_BAR_CHIP_PADDING: i32 = 6;
 /// حشوة عناصر شريط العنوان: `kLocationBarElementPadding` غير المدمج.
 pub const LOCATION_BAR_ELEMENT_PADDING: i32 = 2;
+/// أقصى عرض شريط العنوان: `kLocationBarMaxWidth` في
+/// `browser/ui/views/toolbar/brave_toolbar_view.cc` (VIS-10).
+pub const LOCATION_BAR_MAX_WIDTH: i32 = 1080;
+
+/// عرض شريط العنوان وهامشه الأفقي لكل جهة، بمنطق
+/// `CalcLocationBarMargin`/`GetLocationBarMarginHPercent`
+/// الحرفي في `brave_toolbar_view.cc`: هامش مستهدف 7% من
+/// عرض شريط الأدوات (0% تحت 700، ‏3% تحت 850، ‏5% تحت
+/// 1000)، لا يضيّق العنوان تحت حدّه الأدنى، والفائض فوق
+/// 1080 يتحول هامشًا. يُرجع (العرض، الهامش لكل جهة).
+/// التوسيط النهائي داخل الشريط حساب مضيف (مواضع أزرار).
+#[must_use]
+pub fn location_bar_layout(toolbar_width: i32, available: i32, min_width: i32) -> (i32, i32) {
+    if available <= 0 {
+        return (0, 0);
+    }
+    let percent = if toolbar_width < 700 {
+        0.0
+    } else if toolbar_width < 850 {
+        0.03
+    } else if toolbar_width < 1000 {
+        0.05
+    } else {
+        0.07
+    };
+    let max_margin = ((available - min_width) / 2).max(0);
+    #[allow(clippy::cast_possible_truncation)]
+    let mut margin = ((f64::from(toolbar_width) * percent) as i32).min(max_margin);
+    let mut width = available - margin * 2;
+    if width > LOCATION_BAR_MAX_WIDTH {
+        margin += (width - LOCATION_BAR_MAX_WIDTH) / 2;
+        width = LOCATION_BAR_MAX_WIDTH;
+    }
+    (width.max(0), margin.max(0))
+}
+
+/// نصف قطر حبة التبويب: `tabs::kTabBorderRadius = 8`
+/// في `chromium_src/chrome/browser/ui/layout_constants.h`
+/// ويرجعه `GetTabCornerRadius` في
+/// `browser/ui/views/tabs/brave_tab_strip_layout_helper.cc`.
+/// (كان 16 مشتقًا عندنا؛ صُحّح لقيمة المصدر، TEAM10.)
+pub const TAB_PILL_RADIUS: i32 = 8;
+
+/// ملاءمة قائمة منبثقة لارتفاع النافذة (VIS-05): تُرجع
+/// (الارتفاع المعروض، تحتاج تمريرًا؟). القائمة لا تتجاوز
+/// ما تحت نقطة فتحها ناقص هامش سفلي؛ الفائض تمرير لا
+/// قصّ صامت لآخر عنصر. القيم مدخلات مضيف لا ثوابت Brave.
+#[must_use]
+pub fn menu_fit(
+    window_height: i32,
+    top_offset: i32,
+    content_height: i32,
+    bottom_margin: i32,
+) -> (i32, bool) {
+    let room = (window_height - top_offset - bottom_margin).max(0);
+    if content_height <= room {
+        (content_height.max(0), false)
+    } else {
+        (room, true)
+    }
+}
 
 /// ارتفاع زر شريط الأدوات غير اللمسي: `kToolbarButtonHeight`.
 pub const TOOLBAR_BUTTON_HEIGHT: i32 = 28;
@@ -52,7 +113,9 @@ pub const TOOLBAR_INTERIOR_MARGIN_V: i32 = 4;
 /// هامش شريط الأدوات الداخلي الأفقي (نفس المرجع).
 pub const TOOLBAR_INTERIOR_MARGIN_H: i32 = 6;
 /// ارتفاع شريط الأدوات الكلي: عنوان + هامش علوي وسفلي.
-/// عند Brave شريط العنوان هو الأطول (32) فيحكم الارتفاع.
+/// **مشتق عندنا لا ثابت صريح في ملف Brave المفحوص**
+/// (VIS-10): 32+4×2؛ الارتفاع الفعلي عند Brave يحكمه
+/// Chromium upstream. لا يُنسب للمصدر كقيمة موثقة.
 pub const TOOLBAR_HEIGHT: i32 = LOCATION_BAR_HEIGHT + TOOLBAR_INTERIOR_MARGIN_V * 2;
 
 /// حشوة نص التحكم الرأسية: `DISTANCE_CONTROL_VERTICAL_TEXT_PADDING`
@@ -73,6 +136,11 @@ pub const CHROME_HEIGHT: i32 = TAB_STRIP_HEIGHT + TOOLBAR_HEIGHT;
 /// `kVerticalTabsExpandedWidth` مسجل 220 في
 /// `browser/ui/tabs/brave_tab_prefs.cc`.
 pub const VERTICAL_TABS_EXPANDED_WIDTH: i32 = 220;
+/// ارتفاع التبويب العمودي وتباعده: `kVerticalTabHeight = 32`
+/// و`kVerticalTabsSpacing = 4` في
+/// `browser/ui/views/tabs/brave_tab_strip_layout_helper.h`.
+pub const VERTICAL_TAB_HEIGHT: i32 = 32;
+pub const VERTICAL_TABS_SPACING: i32 = 4;
 /// زر الشريط الجانبي: `SidebarButtonView::kSidebarButtonSize`
 /// ‏28 وهامشه `kMargin` ‏4، فيكون عرض الشريط 36
 /// ‏(`browser/ui/views/sidebar/sidebar_button_view.{h,cc}`).
@@ -82,17 +150,23 @@ pub const SIDEBAR_WIDTH: i32 = SIDEBAR_BUTTON_SIZE + SIDEBAR_BUTTON_MARGIN * 2;
 /// أيقونة الشريط الجانبي الافتراضية 20 (`GetDefaultIconSize`).
 pub const SIDEBAR_ICON_SIZE: i32 = 20;
 
-/// صندوق بحث صفحة البداية (refresh): أقصى عرض 416 وارتفاع
-/// أدنى 48 ونصف قطر 12 (`search_box.style.ts`).
-pub const NTP_SEARCH_MAX_WIDTH: i32 = 416;
+/// صندوق بحث صفحة البداية: عرض 540 في
+/// `components/brave_new_tab_ui/components/search/SearchBox.tsx`
+/// (`width: 540px`)؛ الارتفاع 48 ونصف القطر 12 عندنا
+/// (رمز radius.xl في Nala غير موجود في المرجع المجلوب).
+/// (كان 416 من مسار refresh غير الموجود؛ صُحّح، TEAM10.)
+pub const NTP_SEARCH_MAX_WIDTH: i32 = 540;
 pub const NTP_SEARCH_HEIGHT: i32 = 48;
 pub const NTP_SEARCH_RADIUS: i32 = 12;
-/// بلاطة موقع في صفحة البداية: 72×82 وأيقونة 56
-/// (`top_sites.style.ts`: tileWidth/tileHeight/icon-size).
+/// بلاطة موقع في صفحة البداية: 72×107 وحاوية أيقونة
+/// 56×56 بنصف قطر 16 وفجوة 8
+/// (`components/brave_new_tab_ui/components/default/gridSites/index.ts`).
+/// (كان الارتفاع 82؛ صُحّح لقيمة المصدر، TEAM10.)
 pub const NTP_TILE_WIDTH: i32 = 72;
-pub const NTP_TILE_HEIGHT: i32 = 82;
+pub const NTP_TILE_HEIGHT: i32 = 107;
 pub const NTP_TILE_ICON_SIZE: i32 = 56;
-/// فجوة بلاطات صفحة البداية 8 (`top_sites.style.ts`).
+pub const NTP_TILE_ICON_RADIUS: i32 = 16;
+/// فجوة بلاطات صفحة البداية 8 (نفس المرجع).
 pub const NTP_TILE_GAP: i32 = 8;
 
 /// عرض التبويب عند عدد معين داخل عرض شريط متاح.
@@ -130,6 +204,53 @@ mod tests {
         assert_eq!(
             (TOOLBAR_BUTTON_HEIGHT - TOOLBAR_BUTTON_ICON_SIZE) / 2,
             TOOLBAR_INTERIOR_MARGIN_V
+        );
+    }
+
+    #[test]
+    fn location_bar_caps_at_1080_like_brave() {
+        // نافذة عريضة: العرض 1080 بالضبط والفائض هامش.
+        let (w, m) = location_bar_layout(1920, 1600, 200);
+        assert_eq!(w, 1080);
+        assert_eq!(m, (1600 - 1080) / 2);
+        // 1280: هامش 7% من شريط الأدوات بلا بلوغ السقف.
+        let (w, m) = location_bar_layout(1280, 1000, 200);
+        assert_eq!(m, 89); // 1280*0.07 مقطوعًا كما C++
+        assert_eq!(w, 1000 - 178);
+        // ضيّق: لا هامش نسبي، والحد الأدنى محمي.
+        assert_eq!(location_bar_layout(600, 500, 200), (500, 0));
+        let (w, _) = location_bar_layout(1280, 300, 280);
+        assert!(w >= 280, "min width protected: {w}");
+        assert_eq!(location_bar_layout(1280, 0, 200), (0, 0));
+    }
+
+    #[test]
+    fn menu_never_clips_silently_at_800() {
+        // قائمة أطول من المتاح عند 800: تمرير لا قصّ.
+        assert_eq!(menu_fit(800, 80, 900, 8), (712, true));
+        assert_eq!(menu_fit(800, 80, 600, 8), (600, false));
+        assert_eq!(TAB_PILL_RADIUS, 8);
+    }
+
+    #[test]
+    fn chrome_geometry_fits_without_overflow() {
+        // TEAM10: كل شريط = حشو + محتوى + حشو بالضبط؛
+        // تجاوز واحد كان يدفع الحبوب فوق شريط الأدوات.
+        assert_eq!(TAB_STRIP_HEIGHT, TAB_VERTICAL_SPACING * 2 + TAB_HEIGHT);
+        assert_eq!(
+            TOOLBAR_HEIGHT,
+            TOOLBAR_INTERIOR_MARGIN_V * 2 + LOCATION_BAR_HEIGHT
+        );
+        assert_eq!(VERTICAL_TAB_HEIGHT, TAB_HEIGHT);
+        assert_eq!(VERTICAL_TABS_SPACING, TAB_GAP);
+        assert_eq!(
+            SIDEBAR_WIDTH,
+            SIDEBAR_BUTTON_SIZE + SIDEBAR_BUTTON_MARGIN * 2
+        );
+        assert_eq!(NTP_SEARCH_MAX_WIDTH, 540);
+        assert_eq!(
+            (NTP_TILE_WIDTH, NTP_TILE_HEIGHT, NTP_TILE_ICON_SIZE),
+            (72, 107, 56)
         );
     }
 

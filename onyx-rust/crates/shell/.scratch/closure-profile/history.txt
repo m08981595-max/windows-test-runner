@@ -1,3 +1,0 @@
-1797608823	http://127.0.0.1:44031/plain	Plain
-1797608823	http://127.0.0.1:44031/plain?i=2	Plain
-1797608825	http://127.0.0.1:44031/audio	AudioSite

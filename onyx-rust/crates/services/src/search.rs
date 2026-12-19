@@ -6,7 +6,13 @@
 //! فقط — لا استعلام يغادر بلا وجهة وموافقة. واصف
 //! DuckDuckGo من كريت search الحالي كخيار مستخدم.
 
-use crate::{Endpoint, Gate, ServiceConfig, ServiceId};
+use crate::{bounded_text, valid_web_url, Endpoint, Gate, ServiceConfig, ServiceId};
+
+/// حدود فهرس/سجل/استعلام محلية.
+pub const MAX_INDEX_DOCS: usize = 10_000;
+pub const MAX_HISTORY_TERMS: usize = 1_000;
+pub const MAX_QUERY_CHARS: usize = 512;
+pub const MAX_LOCAL_RESULTS: usize = 50;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +50,7 @@ pub struct SearchService {
     docs: Vec<(String, String, String)>, // title,url,text
     history_terms: Vec<String>,
     backup_used_today: u32,
+    backup_day: i64,
     pub backup_daily_limit: u32,
 }
 
@@ -62,6 +69,7 @@ impl SearchService {
             docs: Vec::new(),
             history_terms: Vec::new(),
             backup_used_today: 0,
+            backup_day: i64::MIN,
             backup_daily_limit: 20,
         }
     }
@@ -95,12 +103,24 @@ impl SearchService {
     pub fn strict_query_ok(query: &str) -> bool {
         let q = query.trim();
         !q.is_empty()
+            && bounded_text(q, MAX_QUERY_CHARS, false)
             && !q.contains("://")
             && !q.contains('@')
-            && q.chars().filter(|c| c.is_ascii_digit()).count() < 7
+            && !q.to_ascii_lowercase().starts_with("www.")
+            // أرقام بأي كتابة (عربية مشرقية إلخ) لا ASCII فقط:
+            // رقم هاتف/بطاقة لا يغادر كاقتراح بأي صورة.
+            && q.chars().filter(|c| c.is_numeric()).count() < 7
     }
 
-    pub fn index_document(&mut self, title: &str, url: &str, text: &str) {
+    pub fn index_document(&mut self, title: &str, url: &str, text: &str) -> bool {
+        if self.docs.len() >= MAX_INDEX_DOCS
+            || !valid_web_url(url)
+            || !bounded_text(title, 512, false)
+            || !bounded_text(text, 65_536, true)
+            || self.docs.iter().any(|(_, u, _)| u == url)
+        {
+            return false;
+        }
         let id = self.docs.len();
         for term in tokenize(&format!("{title} {text}")) {
             let entry = self.index.entry(term).or_default();
@@ -109,12 +129,28 @@ impl SearchService {
             }
         }
         self.docs.push((title.into(), url.into(), text.into()));
+        true
     }
 
     pub fn record_history_term(&mut self, term: &str) {
-        if !self.history_terms.iter().any(|t| t == term) {
-            self.history_terms.push(term.into());
+        // لا يُحفظ أصلًا ما لا يجوز اقتراحه (بريد/رابط/
+        // أرقام طويلة): كان يُحفظ ثم يظهر باقتراح جزئي.
+        let term = term.trim();
+        if !Self::strict_query_ok(term)
+            || self
+                .history_terms
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(term))
+        {
+            return;
         }
+        if self.history_terms.len() >= MAX_HISTORY_TERMS {
+            self.history_terms.remove(0);
+        }
+        self.history_terms.push(term.into());
+    }
+    pub fn clear_history_terms(&mut self) {
+        self.history_terms.clear();
     }
 
     /// اقتراحات محلية من سجل المستخدم فقط.
@@ -134,21 +170,30 @@ impl SearchService {
     /// بحث: وجهة مهيأة وموافق ← طلب لخدمتنا؛ غير ذلك
     /// فهرس محلي؛ وفارغ محلي بلا وجهة = بوابة صريحة.
     pub fn search(&mut self, query: &str, private_window: bool) -> SearchOutcome {
-        if !Self::strict_query_ok(query) && !private_window {
-            // الاستعلام نفسه يذهب لصفحة نتائج مختارة، لكن
-            // الاقتراحات الصارمة مرفوضة؛ هنا نرفض الإرسال
-            // التلقائي فقط عند غياب اختيار صريح للمحرك.
-            if self.config.may_call_server(ServiceId::Search) {
-                return SearchOutcome::StrictQueryRejected;
-            }
+        // النافذة الخاصة أشد لا أخف: كان الفحص الصارم
+        // يُتخطى فيها فيغادر استعلام حساس لخادمنا. الآن
+        // الاستعلام غير الصارم لا يُرسل تلقائيًا أبدًا،
+        // وفي الخاصة لا يُرسل أي استعلام لخادمنا أصلًا
+        // (المحلي فقط) حتى لا يرتبط بحث خاص بحساب/جلسة.
+        if !bounded_text(query.trim(), MAX_QUERY_CHARS, false) || query.trim().is_empty() {
+            return SearchOutcome::StrictQueryRejected;
         }
-        if self.config.may_call_server(ServiceId::Search) {
+        if !private_window
+            && !Self::strict_query_ok(query)
+            && self.config.may_call_server(ServiceId::Search)
+        {
+            return SearchOutcome::StrictQueryRejected;
+        }
+        if !private_window && self.config.may_call_server(ServiceId::Search) {
             let ep: &Endpoint = self.config.endpoint.as_ref().unwrap();
             return SearchOutcome::RemoteRequest {
                 url: ep.url(&format!("search?q={}", url_encode(query))),
             };
         }
-        let terms = tokenize(query);
+        // مصطلحات مكررة في الاستعلام لا تضخّم الدرجة.
+        let mut terms = tokenize(query);
+        terms.sort();
+        terms.dedup();
         let mut scores: BTreeMap<usize, u32> = BTreeMap::new();
         for term in &terms {
             if let Some(ids) = self.index.get(term) {
@@ -173,11 +218,18 @@ impl SearchService {
             })
             .collect();
         results.sort_by_key(|a| std::cmp::Reverse(a.score));
+        results.truncate(MAX_LOCAL_RESULTS);
         SearchOutcome::Local(results)
     }
 
-    /// نتائج احتياطية بحد يومي كما شكل الأصل.
-    pub fn backup_results_allowed(&mut self) -> bool {
+    /// نتائج احتياطية بحد يومي كما شكل الأصل. اليوم
+    /// (أيام منذ الحقبة) من المنادي: كان العداد لا يتصفر
+    /// أبدًا فالحد «اليومي» يصبح حدًا أبديًا بعد أول يوم.
+    pub fn backup_results_allowed(&mut self, today: i64) -> bool {
+        if today != self.backup_day {
+            self.backup_day = today;
+            self.backup_used_today = 0;
+        }
         if self.backup_used_today >= self.backup_daily_limit {
             return false;
         }
@@ -253,7 +305,43 @@ mod tests {
             other => panic!("{other:?}"),
         }
         s.backup_daily_limit = 1;
-        assert!(s.backup_results_allowed());
-        assert!(!s.backup_results_allowed());
+        assert!(s.backup_results_allowed(20_000));
+        assert!(!s.backup_results_allowed(20_000));
+        // يوم جديد يصفّر العداد.
+        assert!(s.backup_results_allowed(20_001));
+    }
+    #[test]
+    fn private_window_never_sends_and_sensitive_terms_not_stored() {
+        let mut s = SearchService::new();
+        s.config = ServiceConfig {
+            endpoint: Some(Endpoint::parse("https://search.example.com").unwrap()),
+            enabled: true,
+            consent: true,
+        };
+        s.index_document("ONYX", "https://example.com/onyx", "private browser");
+        // خاصة: محلي فقط ولو الخادم مهيأ وموافق عليه.
+        assert!(matches!(
+            s.search("private browser", true),
+            SearchOutcome::Local(_)
+        ));
+        // استعلام حساس لا يُرسل تلقائيًا في العادية أيضًا.
+        assert_eq!(
+            s.search("user@example.com", false),
+            SearchOutcome::StrictQueryRejected
+        );
+        assert_eq!(
+            s.search("٠١٢٣٤٥٦٧٨٩٠", false),
+            SearchOutcome::StrictQueryRejected
+        );
+        // ولا يُحفظ في سجل الاقتراحات أصلًا.
+        s.record_history_term("user@example.com");
+        s.record_history_term("onyx rust");
+        assert!(s.suggest("user").is_empty());
+        assert_eq!(s.suggest("ony"), vec!["onyx rust".to_string()]);
+        s.clear_history_terms();
+        assert!(s.suggest("ony").is_empty());
+        // وثيقة برابط سكربت أو مكررة لا تدخل الفهرس.
+        assert!(!s.index_document("x", "javascript:alert(1)", "private"));
+        assert!(!s.index_document("dup", "https://example.com/onyx", "private"));
     }
 }

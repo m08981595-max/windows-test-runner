@@ -4,7 +4,10 @@
 //! رجوع صامت لأي خدمة خارجية. قرارات التوفر من كريت
 //! translate الحالي عبر واجهته.
 
-use crate::{Endpoint, Gate, ServiceConfig, ServiceId};
+use crate::{bounded_text, Endpoint, Gate, ServiceConfig, ServiceId};
+
+/// حد نص ترجمة واحد (صفحة كاملة تُقسّم عند المضيف).
+pub const MAX_TRANSLATE_CHARS: usize = 32_768;
 use std::collections::BTreeMap;
 
 pub const LANGUAGES: &[(&str, &str)] = &[
@@ -39,6 +42,9 @@ pub enum TranslateOutcome {
     /// بوابة صريحة: لا ترجمة مدّعاة.
     Gated(Gate),
     SameLanguage,
+    /// لغة غير مدعومة أو نص فوق الحد/فاسد: رفض صريح
+    /// قبل أي طلب (كان `from` يُحقن في JSON خامًا).
+    InvalidInput,
 }
 
 pub struct TranslateService {
@@ -80,18 +86,32 @@ impl TranslateService {
         s
     }
 
+    /// رمز لغة مدعوم بعد تطبيع `en-US`/`EN` إلى `en`.
+    pub fn normalize_lang(lang: &str) -> Option<&'static str> {
+        let base = lang.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+        LANGUAGES.iter().map(|(code, _)| *code).find(|c| *c == base)
+    }
+
     pub fn add_glossary(&mut self, from: &str, to: &str, word: &str, translated: &str) {
-        self.glossary.insert(
-            (from.into(), to.into(), word.to_lowercase()),
-            translated.into(),
-        );
+        if let (Some(from), Some(to)) = (Self::normalize_lang(from), Self::normalize_lang(to)) {
+            if bounded_text(word, 128, false) && bounded_text(translated, 256, false) {
+                self.glossary.insert(
+                    (from.into(), to.into(), word.to_lowercase()),
+                    translated.into(),
+                );
+            }
+        }
     }
 
     pub fn set_pref(&mut self, lang: &str, pref: LangPref) {
-        self.prefs.insert(lang.into(), pref);
+        if let Some(lang) = Self::normalize_lang(lang) {
+            self.prefs.insert(lang.into(), pref);
+        }
     }
     pub fn pref(&self, lang: &str) -> LangPref {
-        self.prefs.get(lang).copied().unwrap_or(LangPref::Ask)
+        Self::normalize_lang(lang)
+            .and_then(|lang| self.prefs.get(lang).copied())
+            .unwrap_or(LangPref::Ask)
     }
 
     /// كشف لغة محلي بسيط بحرف الكتابة (العربية مقابل
@@ -112,7 +132,14 @@ impl TranslateService {
     /// هل تُعرض الفقاعة؟ قرار الكريت الحالي للتلقائي +
     /// تفضيل «أبدًا» لكل لغة.
     pub fn should_offer(&self, page_lang: &str, ui_lang: &str) -> bool {
-        if page_lang == ui_lang || self.pref(page_lang) == LangPref::Never {
+        // en-US مقابل en نفس اللغة؛ ولغة غير مدعومة لا فقاعة.
+        let (Some(page), Some(ui)) = (
+            Self::normalize_lang(page_lang),
+            Self::normalize_lang(ui_lang),
+        ) else {
+            return false;
+        };
+        if page == ui || self.pref(page) == LangPref::Never {
             return false;
         }
         let features = onyx_rust_translate::TranslateFeatures::DEFAULT;
@@ -128,6 +155,12 @@ impl TranslateService {
     /// غير ذلك مسرد محلي؛ وإن لم يترجم المسرد شيئًا
     /// فبوابة صريحة لا نص أصلي متنكر كترجمة.
     pub fn translate(&self, text: &str, from: &str, to: &str) -> TranslateOutcome {
+        let (Some(from), Some(to)) = (Self::normalize_lang(from), Self::normalize_lang(to)) else {
+            return TranslateOutcome::InvalidInput;
+        };
+        if !bounded_text(text, MAX_TRANSLATE_CHARS, true) || text.trim().is_empty() {
+            return TranslateOutcome::InvalidInput;
+        }
         if from == to {
             return TranslateOutcome::SameLanguage;
         }
@@ -149,11 +182,20 @@ impl TranslateService {
             .split_whitespace()
             .map(|word| {
                 total += 1;
-                let key = (from.to_string(), to.to_string(), word.to_lowercase());
+                // علامات ترقيم ملتصقة («hello,») لا تمنع
+                // المسرد؛ تُحفظ حول الترجمة.
+                let core = word.trim_matches(|c: char| c.is_ascii_punctuation());
+                let prefix_len = word.len()
+                    - word
+                        .trim_start_matches(|c: char| c.is_ascii_punctuation())
+                        .len();
+                let (prefix, rest) = word.split_at(prefix_len);
+                let suffix = &rest[core.len()..];
+                let key = (from.to_string(), to.to_string(), core.to_lowercase());
                 match self.glossary.get(&key) {
                     Some(t) => {
                         translated += 1;
-                        t.clone()
+                        format!("{prefix}{t}{suffix}")
                     }
                     None => word.to_string(),
                 }
@@ -170,25 +212,66 @@ impl TranslateService {
     }
 
     /// تحليل رد خدمتنا (شكلنا نحن: `{"text":"..."}`).
+    /// صارم: كائن واحد وحقل `text` نصي، هروب JSON كامل
+    /// بما فيه `\uXXXX` وأزواج surrogate، وهروب فاسد أو
+    /// ذيل بعد الكائن يُرفض بدل قبوله صامتًا.
     pub fn parse_response(body: &str) -> Option<String> {
-        let start = body.find("\"text\"")?;
-        let rest = &body[start..];
-        let q1 = rest.find(':')?;
-        let rest = rest[q1 + 1..].trim_start().strip_prefix('"')?;
+        if body.len() > crate::MAX_BODY_BYTES {
+            return None;
+        }
+        let body = body.trim();
+        let inner = body.strip_prefix('{')?.strip_suffix('}')?.trim();
+        let rest = inner.strip_prefix("\"text\"")?.trim_start();
+        let rest = rest.strip_prefix(':')?.trim_start();
+        let mut chars = rest.strip_prefix('"')?.chars().peekable();
         let mut out = String::new();
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => return Some(out),
+        loop {
+            match chars.next()? {
+                '"' => break,
                 '\\' => match chars.next()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{8}'),
+                    'f' => out.push('\u{c}'),
                     'n' => out.push('\n'),
+                    'r' => out.push('\r'),
                     't' => out.push('\t'),
-                    other => out.push(other),
+                    'u' => {
+                        let read4 = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                            let mut value = 0u32;
+                            for _ in 0..4 {
+                                value = value * 16 + chars.next()?.to_digit(16)?;
+                            }
+                            Some(value)
+                        };
+                        let first = read4(&mut chars)?;
+                        let code = if (0xD800..0xDC00).contains(&first) {
+                            // زوج surrogate: يلزمه \uDC00..DFFF.
+                            if chars.next()? != '\\' || chars.next()? != 'u' {
+                                return None;
+                            }
+                            let second = read4(&mut chars)?;
+                            if !(0xDC00..0xE000).contains(&second) {
+                                return None;
+                            }
+                            0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                        } else {
+                            first
+                        };
+                        out.push(char::from_u32(code)?);
+                    }
+                    _ => return None,
                 },
+                c if (c as u32) < 0x20 => return None,
                 c => out.push(c),
             }
         }
-        None
+        // لا شيء بعد إغلاق النص إلا فراغات (الكائن أُغلق).
+        if chars.any(|c| !c.is_whitespace()) {
+            return None;
+        }
+        Some(out)
     }
 }
 
@@ -243,5 +326,45 @@ mod tests {
         svc.set_pref("en", LangPref::Always);
         assert!(svc.should_auto("en", "ar"));
         assert!(!svc.should_offer("ar", "ar"));
+    }
+    #[test]
+    fn invalid_language_cannot_inject_json_and_response_escapes() {
+        let mut svc = TranslateService::new();
+        svc.config = ServiceConfig {
+            endpoint: Some(Endpoint::parse("https://translate.example.com").unwrap()),
+            enabled: true,
+            consent: true,
+        };
+        // حقن عبر from كان يصل جسم JSON خامًا.
+        assert_eq!(
+            svc.translate("hello", "en\",\"x\":1", "ar"),
+            TranslateOutcome::InvalidInput
+        );
+        assert_eq!(
+            svc.translate("hello", "xx", "ar"),
+            TranslateOutcome::InvalidInput
+        );
+        // تطبيع en-US وترقيم ملتصق بالمسرد.
+        let local = TranslateService::new();
+        match local.translate("Hello, settings!", "en-US", "ar") {
+            TranslateOutcome::Local { text, .. } => assert_eq!(text, "مرحبًا, الإعدادات!"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!local.should_offer("en-US", "en"));
+        // هروب \u وزوج surrogate وهروب فاسد وذيل زائد.
+        assert_eq!(
+            TranslateService::parse_response(
+                "{\"text\":\"\\u0645\\u0631\\u062d\\u0628\\u064b\\u0627\"}"
+            )
+            .unwrap(),
+            "مرحبًا"
+        );
+        assert_eq!(
+            TranslateService::parse_response("{\"text\":\"\\ud83d\\ude00\"}").unwrap(),
+            "😀"
+        );
+        assert!(TranslateService::parse_response("{\"text\":\"\\x\"}").is_none());
+        assert!(TranslateService::parse_response("{\"text\":\"a\"} garbage").is_none());
+        assert!(TranslateService::parse_response("{\"other\":\"a\"}").is_none());
     }
 }

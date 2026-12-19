@@ -290,13 +290,13 @@ pub const fn back_arrow_points_right(rtl: bool) -> bool {
 /// ترتيب اللوحة كما تعداد الأصل `TabGroupColorId` في
 /// مرجع brave-core (`browser/ai_chat/tools/
 /// tab_management_tool.cc`: ‏kGrey ثم kBlue ثم kRed ثم
-/// kYellow ثم kGreen ثم kPink ثم kPurple ثم kCyan؛
-/// وkOrange التاسع في الأصل غير موجود في لوحتنا بعد —
-/// حدّ صريح لا يُخفى). يُرجع (خلفية RGB، نص أسود؟)
+/// kYellow ثم kGreen ثم kPink ثم kPurple ثم kCyan ثم
+/// kOrange تاسعًا؛ قيمة البرتقالي تقريب عندنا لا من
+/// المصدر). يُرجع (خلفية RGB، نص أسود؟)
 /// بحسب إضاءة الخلفية.
 #[must_use]
 pub fn group_color_by_index(index: i32) -> ((u8, u8, u8), bool) {
-    const PALETTE: [(u8, u8, u8); 8] = [
+    const PALETTE: [(u8, u8, u8); 9] = [
         (0x5f, 0x63, 0x68), // رمادي
         (0x8a, 0xb4, 0xf8), // أزرق
         (0xf2, 0x8b, 0x82), // أحمر
@@ -305,6 +305,7 @@ pub fn group_color_by_index(index: i32) -> ((u8, u8, u8), bool) {
         (0xff, 0x8b, 0xc5), // وردي
         (0xc5, 0x8a, 0xf9), // بنفسجي
         (0x78, 0xd9, 0xec), // سماوي
+        (0xf9, 0xab, 0x78), // برتقالي kOrange (قيمة عندنا)
     ];
     let idx = index.rem_euclid(PALETTE.len() as i32) as usize;
     let bg = PALETTE[idx];
@@ -606,6 +607,133 @@ fn decode_base64(b64: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// ---------- حبة التبويب والسحب والخاصة (VIS-01/02/12) ----------
+
+/// أسلوب حبة تبويب: خلفية ممتلئة ونص ونصف قطر، من
+/// `theme.rs` و`brave_layout::TAB_PILL_RADIUS`. المضيف
+/// يرسم الخلفية كاملة؛ خط حافة وحده لا يحقق هذا الأسلوب.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabPillStyle {
+    pub bg: crate::theme::Rgb,
+    pub text: crate::theme::Rgb,
+    pub radius: i32,
+    /// النشط مميز (حبة مرتفعة + حافة ذهبية عند المضيف).
+    pub filled_active: bool,
+}
+
+#[must_use]
+pub fn tab_pill_style(active: bool, hovered: bool) -> TabPillStyle {
+    let (bg, text) = if active {
+        (crate::theme::TAB_ACTIVE_BG, crate::theme::TAB_ACTIVE_TEXT)
+    } else if hovered {
+        (crate::theme::TAB_HOVER_BG, crate::theme::TAB_HOVER_TEXT)
+    } else {
+        (
+            crate::theme::TAB_INACTIVE_BG,
+            crate::theme::TAB_INACTIVE_TEXT,
+        )
+    };
+    TabPillStyle {
+        bg,
+        text,
+        radius: crate::brave_layout::TAB_PILL_RADIUS,
+        filled_active: active,
+    }
+}
+
+/// عتبة بدء سحب تبويب بالبكسل: **عندنا** لا من مصدر
+/// Brave؛ تحتها نقرة تفعيل لا إعادة ترتيب (CLOSE-07).
+pub const DRAG_THRESHOLD_PX: i32 = 4;
+
+/// حالة سحب تبويب بالماوس نقية: ضغط، حركة، إفلات/إلغاء.
+/// نقرة بلا تجاوز العتبة لا تنقل شيئًا مهما مرّ المؤشر
+/// فوق تبويب آخر بعدها؛ النقل يحدث عند إفلات بعد سحب
+/// فعلي فقط، وEsc يلغي. المضيف يغذّي أحداث ماوس حقيقية
+/// إن أتاحها المحرك؛ بلا أحداث يبقى هذا منطقًا مختبرًا
+/// لا ادعاء سحب يعمل (VIS-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragSession {
+    pub from: usize,
+    start_x: i32,
+    pub dragging: bool,
+    pub insert_index: usize,
+}
+
+impl DragSession {
+    #[must_use]
+    pub fn press(from: usize, x: i32) -> Self {
+        Self {
+            from,
+            start_x: x,
+            dragging: false,
+            insert_index: from,
+        }
+    }
+
+    /// حركة مؤشر: تبدأ السحب بعد العتبة وتحدّث موضع الهبوط.
+    pub fn on_move(&mut self, x: i32, centers: &[i32], rtl: bool) {
+        if !self.dragging && (x - self.start_x).abs() < DRAG_THRESHOLD_PX {
+            return;
+        }
+        self.dragging = true;
+        self.insert_index = drag_insert_index(centers, x, rtl);
+    }
+
+    /// إفلات: Some(ترتيب جديد) إن كان سحبًا فعليًا، وNone
+    /// لنقرة (المضيف يفعّل التبويب كالمعتاد).
+    #[must_use]
+    pub fn release(self, order: &[usize], pinned_count: usize) -> Option<Vec<usize>> {
+        self.dragging
+            .then(|| move_tab(order, pinned_count, self.from, self.insert_index))
+    }
+
+    /// إلغاء (Esc/خروج المؤشر): لا نقل أبدًا.
+    #[must_use]
+    pub fn cancel(self) -> Option<Vec<usize>> {
+        None
+    }
+}
+
+/// اقتراحات نافذة خاصة (VIS-12): لا سجل ولا إشارات
+/// **بنيويًا** — الدالة لا تستقبلهما أصلًا، فلا تسرب
+/// بقراءة كود فقط؛ صفحات داخلية وتبويبات النافذة نفسها
+/// وبحث أخير. المضيف الخاص يجب أن ينادي هذه لا العامة.
+#[must_use]
+pub fn omnibox_suggestions_private(
+    query: &str,
+    internal: &[(String, String)],
+    open_tabs: &[(String, String, i32)],
+) -> Vec<Suggestion> {
+    omnibox_suggestions_with_tabs(query, &[], &[], internal, open_tabs)
+}
+
+/// عرض رقاقة مجموعة (CLOSE-02): الاسم كاملًا ما أمكن
+/// ضمن حد أقصى، وحشو أفقي عندنا 8 لكل جهة؛ يُرجع
+/// (العرض، يُقصّ الاسم بنقاط حذف؟) ليُظهر المضيف الاسم
+/// الكامل عند التمرير عند القصّ بدل قصّ صامت.
+#[must_use]
+pub fn group_chip_layout(name_width_px: i32, max_width_px: i32) -> (i32, bool) {
+    const CHIP_PADDING_H: i32 = 8; // عندنا
+    let wanted = name_width_px.max(0) + CHIP_PADDING_H * 2;
+    if wanted <= max_width_px {
+        (wanted, false)
+    } else {
+        (max_width_px.max(CHIP_PADDING_H * 2), true)
+    }
+}
+
+/// حداثة كاش favicon (CLOSE-08): صالح 7 أيام من آخر
+/// جلب في مسارَي تغيّر الأصل وتغيّر رابط الأيقونة معًا؛
+/// ساعة متراجعة أو غياب طابع = غير صالح فيُعاد الجلب.
+pub const FAVICON_CACHE_TTL_SECS: i64 = 7 * 24 * 3600;
+
+#[must_use]
+pub fn favicon_cache_fresh(fetched_unix: i64, now_unix: i64) -> bool {
+    fetched_unix > 0
+        && now_unix >= fetched_unix
+        && now_unix - fetched_unix <= FAVICON_CACHE_TTL_SECS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,7 +799,8 @@ mod tests {
         assert_eq!(group_color(1), ((0x5f, 0x63, 0x68), false));
         assert_eq!(group_color(2), ((0x8a, 0xb4, 0xf8), true));
         assert!(group_color(4).1); // أصفر: نص أسود
-        assert_eq!(group_color(9), group_color(1));
+        assert_eq!(group_color(9), ((0xf9, 0xab, 0x78), true)); // kOrange تاسع
+        assert_eq!(group_color(10), group_color(1));
         assert_eq!(group_color(0), group_color(1));
     }
 
@@ -782,8 +911,72 @@ mod tests {
     #[test]
     fn group_color_index_choice() {
         assert_eq!(group_color_by_index(0), group_color(1));
-        assert_eq!(group_color_by_index(8), group_color_by_index(0));
-        assert_eq!(group_color_by_index(-1), group_color_by_index(7));
+        assert_eq!(group_color_by_index(9), group_color_by_index(0));
+        assert_eq!(group_color_by_index(-1), group_color_by_index(8)); // التفاف للبرتقالي
         assert_ne!(group_color_by_index(1), group_color_by_index(2));
+    }
+    #[test]
+    fn tab_pill_filled_active_and_hover() {
+        let a = tab_pill_style(true, false);
+        assert!(a.filled_active && a.radius == 8);
+        // بند 33: نشط داكن مرتفع بنص أبيض كما المرجع
+        // المحسن، لا أبيض ممتلئ.
+        assert_eq!(a.bg, crate::theme::SURFACE_HOVER);
+        assert_eq!(a.text, crate::theme::WHITE);
+        assert_ne!(
+            tab_pill_style(false, true).bg,
+            tab_pill_style(false, false).bg
+        );
+        assert!(!tab_pill_style(false, true).filled_active);
+    }
+
+    #[test]
+    fn drag_click_is_not_reorder() {
+        let order = vec![10, 11, 12, 13];
+        let centers = [50, 150, 250, 350];
+        // نقرة: حركة 2px ثم إفلات فوق موضع آخر = لا نقل.
+        let mut d = DragSession::press(0, 50);
+        d.on_move(52, &centers, false);
+        assert!(!d.dragging);
+        assert_eq!(d.release(&order, 0), None);
+        // سحب فعلي لليمين ثم إفلات = نقل لموضع الهبوط.
+        let mut d = DragSession::press(0, 50);
+        d.on_move(210, &centers, false);
+        assert!(d.dragging);
+        assert_eq!(d.release(&order, 0), Some(vec![11, 12, 10, 13]));
+        // إلغاء بعد سحب = لا نقل.
+        let mut d = DragSession::press(3, 350);
+        d.on_move(60, &centers, false);
+        assert_eq!(d.cancel(), None);
+        // مثبت مسحوب لا يخرج من منطقة المثبتة.
+        let mut d = DragSession::press(0, 50);
+        d.on_move(340, &centers, false);
+        assert_eq!(d.release(&order, 2), Some(vec![11, 10, 12, 13]));
+    }
+
+    #[test]
+    fn private_suggestions_have_no_history_or_bookmarks() {
+        // VIS-12: حتى لو وُجد سجل في النافذة العادية،
+        // دالة الخاصة لا تستقبله فلا يظهر؛ داخلي/تبويب فقط.
+        let internal = vec![("الإعدادات".into(), "onyx://settings".into())];
+        let s = omnibox_suggestions_private("git", &internal, &[]);
+        assert!(s
+            .iter()
+            .all(|x| matches!(x.kind, SuggestionKind::Typed | SuggestionKind::Search)));
+        let s = omnibox_suggestions_private("الإعدادات", &internal, &[]);
+        assert!(s.iter().any(|x| x.kind == SuggestionKind::Internal));
+    }
+
+    #[test]
+    fn group_chip_and_favicon_freshness() {
+        assert_eq!(group_chip_layout(40, 120), (56, false));
+        assert_eq!(group_chip_layout(200, 120), (120, true));
+        assert!(favicon_cache_fresh(1_000, 1_000 + FAVICON_CACHE_TTL_SECS));
+        assert!(!favicon_cache_fresh(
+            1_000,
+            1_000 + FAVICON_CACHE_TTL_SECS + 1
+        ));
+        assert!(!favicon_cache_fresh(0, 1_000));
+        assert!(!favicon_cache_fresh(2_000, 1_000));
     }
 }

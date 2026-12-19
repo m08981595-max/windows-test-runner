@@ -34,9 +34,19 @@ use crate::data_stage4::omaha4_built_for;
 use crate::data_stage4::{
     drm_decision, gpc_header_for, lifetime_expired, lifetime_expiry, pdf_preview_bitmap_size,
     safe_browsing_threat_verdict, sanitized_accepted_accounts, threat_verdict,
-    wallet_origin_accepted, DownloadCompletion, DownloadManager, DownloadRecord, DrmOptInDecision,
-    HistoryStore, LifetimeExpiry, ThreatVerdict,
+    wallet_origin_accepted, DownloadCompletion, DownloadManager, DownloadRecord, DownloadState,
+    DrmOptInDecision, HistoryStore, LifetimeExpiry, ThreatVerdict,
 };
+
+/// TF-08: سقف سجلات تنزيل منتهية تبقى بمحتواها (رابط/
+/// اسم) في ذاكرة العملية. فوقه تُجرَّد بيانات الأقدم
+/// (رابط/اسم/معرّف) مع بقاء الفهرس ثابتًا حتى لا تنكسر
+/// خريطة فهارس المضيف في `integration.rs`؛ الحذف
+/// الفعلي للصفوف بـ[`LinkRuntime::prune_finished_downloads`]
+/// حين لا فهارس حية عند المنادي.
+pub const MAX_RETAINED_FINISHED_DOWNLOADS: usize = 64;
+/// TF-08: سقف انتهاءات أذونات محفوظة؛ فوقه يخرج الأقدم.
+pub const MAX_PERMISSION_EXPIRIES: usize = 256;
 use crate::extensions_stage5::{
     brave_api_permissions, component_update_may_run, ExtensionRegistry,
 };
@@ -189,7 +199,16 @@ impl LinkRuntime {
             .enabled
             .then(|| gpc_header_for(self.profile.gpc_enabled, gpc_policy))
             .flatten();
-        let mut injection_js = self.linked.cosmetic_globals_script(de_amp_enabled, false);
+        // TF-09: `cosmetic=Allow` (أو Shields مطفأة) يعني
+        // لا تجميل إطلاقًا — ولا `scriptletGlobals` التي
+        // كانت تُحقن دائمًا قبل المحددات خلافًا لتعليق
+        // «Allow = لا scriptlets». البوابة نفسها التي
+        // تحكم المحددات/scriptlets في `injection_js_for_site`.
+        let mut injection_js = if site.cosmetic_injection_enabled() {
+            self.linked.cosmetic_globals_script(de_amp_enabled, false)
+        } else {
+            String::new()
+        };
         injection_js.push_str(
             &self
                 .filters
@@ -248,14 +267,112 @@ impl LinkRuntime {
     }
 
     /// تسجيل تنزيل بدأه المضيف؛ يعيد فهرسه لبوابة الإتمام.
+    /// TF-08: إعلان مكرر لنفس التنزيل الحي (معرّف غير
+    /// صفري + رابط نفسه) يعيد الفهرس القائم ولا ينشئ
+    /// سجلًا جديدًا — فإتمام مكرر بعد إزالة فهرس المضيف
+    /// يصطدم بسجل `Complete` فترجع البوابة `None` ولا
+    /// يُعاد التجريد/الإعلان. معرّف صفري (سجل قديم غير
+    /// حي) لا يُدمج أبدًا.
     pub fn on_download_started(&mut self, record: DownloadRecord) -> usize {
+        if record.id != 0 {
+            if let Some(idx) = self
+                .downloads
+                .items
+                .iter()
+                .position(|item| item.id == record.id && item.url == record.url)
+            {
+                return idx;
+            }
+        }
         let existing: Vec<String> = self
             .downloads
             .items
             .iter()
             .map(|item| item.file_name.clone())
             .collect();
-        self.downloads.add(record, &existing)
+        let idx = self.downloads.add(record, &existing);
+        self.scrub_finished_downloads_over_cap();
+        idx
+    }
+
+    /// TF-08: تجريد بيانات سجلات منتهية فوق السقف
+    /// (الأقدم أولًا): رابط واسم ومعرّف تُمسح فلا تبقى
+    /// بيانات تنزيل خاص/عادي في الذاكرة طوال العملية،
+    /// والحالة والفهرس يبقيان فلا تنكسر فهارس حية.
+    /// يعيد عدد المجرَّدة في هذا النداء.
+    pub fn scrub_finished_downloads_over_cap(&mut self) -> usize {
+        let finished: Vec<usize> = self
+            .downloads
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(
+                    item.state,
+                    DownloadState::Complete | DownloadState::Canceled
+                ) && (!item.url.is_empty() || !item.file_name.is_empty())
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        let excess = finished
+            .len()
+            .saturating_sub(MAX_RETAINED_FINISHED_DOWNLOADS);
+        for idx in finished.into_iter().take(excess) {
+            let item = &mut self.downloads.items[idx];
+            item.id = 0;
+            item.url.clear();
+            item.url.shrink_to_fit();
+            item.file_name.clear();
+            item.file_name.shrink_to_fit();
+        }
+        excess
+    }
+
+    /// TF-08: حذف صفوف المنتهية فعليًا من المدير.
+    /// **يغيّر الفهارس**، فلا يناديه مالك خريطة فهارس
+    /// (`integration.rs`) إلا وخريطته فارغة — وهو ما
+    /// يفعله بعد كل إتمام مع شاهد بصمة ضد التكرار
+    /// (`docs/TEAM8-TF456-AR.md`). يعيد عدد المحذوفة.
+    pub fn prune_finished_downloads(&mut self) -> usize {
+        let before = self.downloads.items.len();
+        self.downloads.clear_finished();
+        before - self.downloads.items.len()
+    }
+
+    /// TF-08: مسح تاريخ آخر قصّ من الذاكرة فورًا بدل
+    /// بقائه (ومنه تاريخ خاص) حتى القصّ التالي.
+    pub fn clear_history(&mut self) {
+        self.history.records.clear();
+        self.history.records.shrink_to_fit();
+    }
+
+    /// TF-08: تسلسل التاريخ المقصوص ثم مسحه في نداء
+    /// واحد، حتى لا ينسى المنادي المسح بعد القراءة.
+    pub fn serialize_history_and_clear(&mut self) -> String {
+        let serialized = self.history.serialize();
+        self.clear_history();
+        serialized
+    }
+
+    /// TF-08: عزل/تنظيف حالة البروفايل العابرة عند
+    /// تبديل بروفايل/إغلاق نافذة خاصة: تاريخ وتنزيلات
+    /// وأذونات وفلاتر مستخدم وإعدادات موقع وبروفايل
+    /// وإضافات ترجع لافتراضها، فلا تحكم حالة بروفايل
+    /// سابق بروفايلًا لاحقًا في العملية نفسها. يناديه
+    /// `integration.rs` عبر FFI عند تدمير نافذة خاصة
+    /// في المضيفين (`docs/TEAM8-TF456-AR.md`).
+    pub fn reset_transient_state(&mut self) {
+        self.profile = Profile::default();
+        self.site_settings = SiteSettings::default();
+        self.custom_filters.clear();
+        self.custom_filters.shrink_to_fit();
+        self.filters = FilterEngine::bundled();
+        self.downloads = DownloadManager::default();
+        self.extensions = ExtensionRegistry::default();
+        self.linked = LinkedCrates::new();
+        self.clear_history();
+        self.permission_expiries.clear();
+        self.permission_expiries.shrink_to_fit();
     }
 
     /// إتمام تنزيل: بوابة IPTC المترجمة
@@ -270,10 +387,16 @@ impl LinkRuntime {
         supported_image_path: bool,
         upstream_ready: bool,
     ) -> Option<DownloadCompletion> {
-        self.downloads
-            .completion_decision(idx, iptc_feature_enabled, supported_image_path, || {
-                upstream_ready
-            })
+        let outcome = self.downloads.completion_decision(
+            idx,
+            iptc_feature_enabled,
+            supported_image_path,
+            || upstream_ready,
+        );
+        if outcome == Some(DownloadCompletion::Ready) {
+            self.scrub_finished_downloads_over_cap();
+        }
+        outcome
     }
 
     /// رد تجريد IPTC ثم إعادة بوابة الإتمام فورًا:
@@ -287,8 +410,13 @@ impl LinkRuntime {
         if !self.downloads.on_iptc_stripped(idx, stripped) {
             return None;
         }
-        self.downloads
-            .completion_decision(idx, true, true, || upstream_ready)
+        let outcome = self
+            .downloads
+            .completion_decision(idx, true, true, || upstream_ready);
+        if outcome == Some(DownloadCompletion::Ready) {
+            self.scrub_finished_downloads_over_cap();
+        }
+        outcome
     }
 
     /// تحديث قائمة إضافات خبيثة: المسح المترجم
@@ -348,6 +476,11 @@ impl LinkRuntime {
         let expiry = lifetime_expiry(lifetime_option_index, now_unix)?;
         self.permission_expiries
             .retain(|(saved, _)| saved != origin);
+        // TF-08: سقف صريح؛ الأقدم يخرج أولًا فلا تراكم
+        // أصول بلا حد طوال عمر العملية.
+        while self.permission_expiries.len() >= MAX_PERMISSION_EXPIRIES {
+            self.permission_expiries.remove(0);
+        }
         self.permission_expiries.push((origin.to_string(), expiry));
         Some(expiry)
     }
@@ -532,6 +665,130 @@ mod tests {
             runtime.downloads().items[idx].state,
             DownloadState::Complete
         );
+    }
+
+    #[test]
+    fn tf09_cosmetic_allow_injects_no_globals() {
+        let mut runtime = LinkRuntime::new();
+        runtime.set_custom_filters("example.com##.ad-banner\n");
+        // الافتراضي (BlockThirdParty): globals + محددات.
+        let nav = runtime.on_navigation("example.com", "https://example.com/", None, false);
+        assert!(
+            nav.injection_js.contains("scriptletGlobals"),
+            "{}",
+            nav.injection_js
+        );
+        assert!(nav.injection_js.contains(".ad-banner"));
+        // Allow: لا globals ولا محددات ولا scriptlets.
+        runtime
+            .site_settings_mut()
+            .set_cosmetic_for_host("example.com", onyx_rust_shields::ControlType::Allow);
+        let nav = runtime.on_navigation("example.com", "https://example.com/", None, false);
+        assert!(
+            !nav.injection_js.contains("scriptletGlobals"),
+            "{}",
+            nav.injection_js
+        );
+        assert!(
+            !nav.injection_js.contains(".ad-banner"),
+            "{}",
+            nav.injection_js
+        );
+        assert!(
+            !nav.injection_js.contains("__onyx_scriptlet="),
+            "{}",
+            nav.injection_js
+        );
+        // إطفاء Shields كله: لا globals أيضًا.
+        runtime
+            .site_settings_mut()
+            .set_cosmetic_for_host("example.com", onyx_rust_shields::ControlType::Block);
+        runtime
+            .site_settings_mut()
+            .set_enabled_for_host("example.com", false);
+        let nav = runtime.on_navigation("example.com", "https://example.com/", Some(true), false);
+        assert!(
+            !nav.injection_js.contains("scriptletGlobals"),
+            "{}",
+            nav.injection_js
+        );
+        assert_eq!(nav.gpc_header, None);
+    }
+
+    fn finished_record(id: u32) -> DownloadRecord {
+        DownloadRecord {
+            id,
+            started_unix: 0,
+            url: format!("https://example.com/{id}.bin"),
+            file_name: format!("{id}.bin"),
+            received_bytes: 1,
+            total_bytes: 1,
+            state: DownloadState::InProgress,
+        }
+    }
+
+    #[test]
+    fn tf08_duplicate_completion_and_state_cleanup() {
+        let mut runtime = LinkRuntime::new();
+        let idx = runtime.on_download_started(finished_record(7));
+        assert_eq!(
+            runtime.on_download_complete(idx, true, false, true),
+            Some(DownloadCompletion::Ready)
+        );
+        // إعلان مكرر (نفس المعرّف والرابط) لا ينشئ سجلًا
+        // جديدًا ولا يعيد فتح بوابة الإتمام/التجريد.
+        let again = runtime.on_download_started(finished_record(7));
+        assert_eq!(again, idx);
+        assert_eq!(runtime.downloads().items.len(), 1);
+        assert_eq!(runtime.on_download_complete(again, true, true, true), None);
+        // معرّف صفري لا يُدمج.
+        let a = runtime.on_download_started(finished_record(0));
+        let b = runtime.on_download_started(finished_record(0));
+        assert_ne!(a, b);
+
+        // فوق السقف تُجرَّد بيانات الأقدم والفهارس ثابتة.
+        let mut runtime = LinkRuntime::new();
+        for id in 1..=(MAX_RETAINED_FINISHED_DOWNLOADS as u32 + 5) {
+            let i = runtime.on_download_started(finished_record(id));
+            assert_eq!(
+                runtime.on_download_complete(i, true, false, true),
+                Some(DownloadCompletion::Ready)
+            );
+        }
+        let with_data = runtime
+            .downloads()
+            .items
+            .iter()
+            .filter(|item| !item.url.is_empty())
+            .count();
+        assert_eq!(with_data, MAX_RETAINED_FINISHED_DOWNLOADS);
+        assert!(runtime.downloads().items[0].url.is_empty());
+        assert_eq!(runtime.downloads().items[0].state, DownloadState::Complete);
+        // الحذف الفعلي عند خريطة فهارس فارغة.
+        assert_eq!(
+            runtime.prune_finished_downloads(),
+            MAX_RETAINED_FINISHED_DOWNLOADS + 5
+        );
+        assert!(runtime.downloads().items.is_empty());
+
+        // تاريخ آخر قصّ لا يبقى بعد التسلسل، والعزل يمسح الكل.
+        let now = 1_800_000_000i64;
+        let text = format!("{now}\thttps://private.test/\tسر\n");
+        runtime.on_history_load(&text, now, 90);
+        let serialized = runtime.serialize_history_and_clear();
+        assert!(serialized.contains("private.test"));
+        assert!(runtime.history().records.is_empty());
+        runtime.on_history_load(&text, now, 90);
+        runtime.set_custom_filters("example.com##.x\n");
+        runtime
+            .on_permission_grant("https://a.test", 0, 100)
+            .unwrap();
+        runtime.reset_transient_state();
+        assert!(runtime.history().records.is_empty());
+        assert!(runtime.downloads().items.is_empty());
+        assert!(runtime.permission_expiries.is_empty());
+        let nav = runtime.on_navigation("example.com", "https://example.com/", None, false);
+        assert!(!nav.injection_js.contains(".x{") && !nav.injection_js.contains("\".x\""));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! بلا إبلاغ افتراضيًا. تحليل القواعد من كريت psst
 //! الحالي عبر واجهته.
 
-use crate::crypto::{ct_eq, hex, hmac_sha256};
+use crate::crypto::{ct_eq, framed_material, hex, hmac_sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedRules {
@@ -17,6 +17,7 @@ pub struct SignedRules {
 pub enum PsstError {
     BadSignature,
     StaleVersion,
+    BadRules,
     PrivateOrTorExcluded,
     ConsentRequired,
     UnknownRule,
@@ -56,7 +57,10 @@ impl PsstService {
             rules_text: rules_text.into(),
             signature_hex: hex(&hmac_sha256(
                 key,
-                format!("{version}|{rules_text}").as_bytes(),
+                &framed_material(
+                    "onyx-psst/rules/v1",
+                    &[&version.to_be_bytes(), rules_text.as_bytes()],
+                ),
             )),
         }
     }
@@ -66,7 +70,10 @@ impl PsstService {
     pub fn install(&mut self, bundle: &SignedRules) -> Result<usize, PsstError> {
         let expected = hex(&hmac_sha256(
             &self.key,
-            format!("{}|{}", bundle.version, bundle.rules_text).as_bytes(),
+            &framed_material(
+                "onyx-psst/rules/v1",
+                &[&bundle.version.to_be_bytes(), bundle.rules_text.as_bytes()],
+            ),
         ));
         if !ct_eq(expected.as_bytes(), bundle.signature_hex.as_bytes()) {
             return Err(PsstError::BadSignature);
@@ -74,8 +81,15 @@ impl PsstService {
         if bundle.version <= self.installed_version {
             return Err(PsstError::StaleVersion);
         }
-        let parsed = onyx_rust_psst::psst_rule::PsstRule::parse_rules(&bundle.rules_text)
-            .unwrap_or_default();
+        // فشل التحليل لا يثبّت فارغًا ولا يرفع الإصدار
+        // (كان يمحو القواعد صامتًا قبل TEAM8). النص
+        // الفارغ وحده حزمة صفر قواعد صريحة.
+        let parsed = if bundle.rules_text.is_empty() {
+            Vec::new()
+        } else {
+            onyx_rust_psst::psst_rule::PsstRule::parse_rules(&bundle.rules_text)
+                .ok_or(PsstError::BadRules)?
+        };
         self.rules = parsed;
         self.installed_version = bundle.version;
         self.log.push(format!(
@@ -152,6 +166,8 @@ mod tests {
         let mut bad = PsstService::sign_rules(key, 2, "");
         bad.signature_hex = "00".repeat(32);
         assert_eq!(svc.install(&bad), Err(PsstError::BadSignature));
+        let garbage = PsstService::sign_rules(key, 2, "not json at all");
+        assert_eq!(svc.install(&garbage), Err(PsstError::BadRules));
         assert_eq!(
             svc.begin("https://example.com", true, true, false),
             Err(PsstError::PrivateOrTorExcluded)

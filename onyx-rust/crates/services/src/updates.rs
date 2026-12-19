@@ -5,7 +5,7 @@
 //! HMAC هنا سلامة قناة محلية لا توقيع إصدار عام، ويُقال
 //! ذلك صراحة. طلب التحديث مقلّل البيانات كما درس الأصل.
 
-use crate::crypto::{ct_eq, hex, hmac_sha256, sha256};
+use crate::crypto::{ct_eq, framed_material, hex, hmac_sha256, sha256};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,11 +47,35 @@ pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn manifest_material(m: &Manifest) -> Vec<u8> {
-    format!(
-        "{}|{}|{:?}|{}|{}",
-        m.component, m.version, m.channel, m.size, m.sha256_hex
+    framed_material(
+        "onyx-updates/manifest/v1",
+        &[
+            m.component.as_bytes(),
+            m.version.as_bytes(),
+            format!("{:?}", m.channel).as_bytes(),
+            &m.size.to_be_bytes(),
+            m.sha256_hex.as_bytes(),
+        ],
     )
-    .into_bytes()
+}
+
+/// شكل بيان صارم قبل التوقيع/التثبيت: اسم مكوّن آمن،
+/// إصدار رقمي النقط، بصمة 64 hex صغيرة.
+fn manifest_shape_ok(m: &Manifest) -> bool {
+    !m.component.is_empty()
+        && m.component.len() <= 64
+        && m.component
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !m.component.contains("..")
+        && !m.version.is_empty()
+        && m.version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && m.sha256_hex.len() == 64
+        && m.sha256_hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// توقيع بيان بمفتاح قناتنا (محلي/قناة موثوقة).
@@ -61,6 +85,9 @@ pub fn sign_manifest(key: &[u8], mut manifest: Manifest) -> Manifest {
 }
 
 pub fn verify_manifest(key: &[u8], manifest: &Manifest) -> Result<(), UpdateError> {
+    if !manifest_shape_ok(manifest) {
+        return Err(UpdateError::BadSignature);
+    }
     let expected = hex(&hmac_sha256(key, &manifest_material(manifest)));
     if ct_eq(expected.as_bytes(), manifest.signature_hex.as_bytes()) {
         Ok(())
@@ -180,6 +207,13 @@ mod tests {
         bad.signature_hex = "00".repeat(32);
         assert_eq!(
             store.install(key, &bad, b"v3", Channel::Stable),
+            Err(UpdateError::BadSignature)
+        );
+        // إصدار غير رقمي/مكوّن هارب يُرفض حتى موقّعًا.
+        let mut weird = manifest(key, "1.2.x", b"v3");
+        weird = sign_manifest(key, weird);
+        assert_eq!(
+            store.install(key, &weird, b"v3", Channel::Stable),
             Err(UpdateError::BadSignature)
         );
         store.rollback("tor-client").unwrap();

@@ -52,7 +52,9 @@ use onyx_rust_local_ai::utils::can_offer_on_device_speech;
 use onyx_rust_misc_metrics::bucket::bucket_index as misc_bucket_index;
 use onyx_rust_p3a::bucket::bucket_index as p3a_bucket_index;
 use onyx_rust_psst::bounds::GUrl as PsstGUrl;
+use onyx_rust_psst::matched_rule::MatchedRule;
 use onyx_rust_psst::psst_rule::PsstRule;
+use onyx_rust_psst::rule_data_reader::RuleDataReader;
 use onyx_rust_rewards::publisher_utils::get_media_platform_from_publisher_id;
 use onyx_rust_rewards::rewards_util::is_auto_contribute_supported_for_country;
 use onyx_rust_search::brave_prepopulated_engines::duckduckgo;
@@ -149,6 +151,28 @@ pub struct AccountOpenOutcome {
     pub dialog_mode_is_deletion: bool,
     pub service_name: &'static str,
     pub gate: ServiceGate,
+}
+
+/// خطوة تنفيذ PSST واحدة جاهزة للصفحة: نصا سكربتَي
+/// القاعدة المطابقة (user ثم policy بترتيب قراءة
+/// `MatchedRule::create` المترجمة) وإصدارها. التنفيذ
+/// نفسه في الصفحة عند المضيف؛ هذه الخطوة محتوى
+/// وقرار فقط، لا ادعاء أنها نُفذت (TEAM8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PsstExecutionStep {
+    pub rule_name: String,
+    pub version: i32,
+    pub user_script: String,
+    pub policy_script: String,
+}
+
+/// خطة تنفيذ PSST لرابط: الخطوات الجاهزة بترتيب
+/// القواعد، والقواعد المطابقة التي غاب أحد سكربتَيها
+/// فحُجبت كاملة (لا تنفيذ جزئي بسكربت واحد).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PsstExecutionPlan {
+    pub steps: Vec<PsstExecutionStep>,
+    pub missing_script_rules: Vec<String>,
 }
 
 /// نتيجة قرار إعلان إشعاري واحد.
@@ -349,6 +373,39 @@ impl LinkedCrates {
             .filter(|rule| rule.should_insert_script(&gurl))
             .map(|rule| rule.name().to_string())
             .collect()
+    }
+    /// خطة تنفيذ PSST في الصفحة (TEAM8، كان العدد
+    /// المسجل فقط يصل المضيف): لكل قاعدة مطابقة
+    /// بقرارها المترجم تُقرأ سكربتاتها من مجلد مكوّن
+    /// محلي يمرره المنادي عبر `MatchedRule::create`
+    /// المترجمة نفسها (user ثم policy، وغياب أيهما
+    /// يحجب القاعدة كاملة كما الأصل). لا جلب خادمي
+    /// هنا؛ تحديث المكوّن مقابلنا. تنفيذ النصوص في
+    /// الصفحة فعل مضيف لم يقم بعد، فالخطة لا تدّعيه.
+    pub fn psst_execution_plan(
+        &self,
+        url: &str,
+        component_path: &std::path::Path,
+    ) -> PsstExecutionPlan {
+        let gurl = PsstGUrl::new(url);
+        let mut plan = PsstExecutionPlan::default();
+        for rule in self
+            .psst_rules
+            .iter()
+            .filter(|rule| rule.should_insert_script(&gurl))
+        {
+            let reader = Box::new(RuleDataReader::new(component_path));
+            match MatchedRule::create(Some(reader), rule) {
+                Some(matched) => plan.steps.push(PsstExecutionStep {
+                    rule_name: matched.name().to_string(),
+                    version: matched.version(),
+                    user_script: matched.user_script().to_string(),
+                    policy_script: matched.policy_script().to_string(),
+                }),
+                None => plan.missing_script_rules.push(rule.name().to_string()),
+            }
+        }
+        plan
     }
 
     // ---- rewards ----
@@ -625,5 +682,40 @@ mod tests {
         assert!(!linked.on_web_discovery_bar(false, false, 1_000_000));
         let (text, include) = linked.webcompat_report_component("no-such-component");
         assert_eq!(text, if include { "true" } else { "false" });
+    }
+
+    #[test]
+    fn psst_execution_plan_reads_scripts_and_blocks_missing() {
+        let mut linked = LinkedCrates::new();
+        let rules = r#"[
+            {"include":["https://*.example.com/*"],"name":"r1",
+             "user_script":"user.js","policy_script":"policy.js","version":3},
+            {"include":["https://*.example.com/*"],"name":"gone",
+             "user_script":"user.js","policy_script":"policy.js","version":1}
+        ]"#;
+        assert_eq!(linked.on_psst_rules_loaded(rules), 2);
+
+        let component =
+            std::env::temp_dir().join(format!("onyx-team8-psst-{}", std::process::id()));
+        let scripts = component.join("scripts").join("r1");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("user.js"), "user();").unwrap();
+        std::fs::write(scripts.join("policy.js"), "policy();").unwrap();
+
+        let plan = linked.psst_execution_plan("https://sub.example.com/", &component);
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].rule_name, "r1");
+        assert_eq!(plan.steps[0].version, 3);
+        assert_eq!(plan.steps[0].user_script, "user();");
+        assert_eq!(plan.steps[0].policy_script, "policy();");
+        // غياب سكربتَي القاعدة الثانية يحجبها كاملة،
+        // لا خطوة جزئية ولا نجاح صامت.
+        assert_eq!(plan.missing_script_rules, vec!["gone".to_string()]);
+        // رابط غير مطابق: خطة فارغة تمامًا.
+        assert_eq!(
+            linked.psst_execution_plan("https://other.test/", &component),
+            PsstExecutionPlan::default()
+        );
+        let _ = std::fs::remove_dir_all(&component);
     }
 }

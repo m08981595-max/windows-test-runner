@@ -24,6 +24,7 @@ pub enum AliasError {
     UnknownAlias,
     Disabled,
     DomainNotConfigured,
+    WeakEntropy,
 }
 
 pub struct EmailAliasesService {
@@ -47,9 +48,16 @@ impl EmailAliasesService {
         }
     }
 
-    /// نطاقنا نحن فقط؛ بلا تهيئة لا توليد.
-    pub fn configure_domain(&mut self, domain: &str) {
-        self.domain = Some(domain.to_ascii_lowercase());
+    /// نطاقنا نحن فقط؛ بلا تهيئة لا توليد. نطاق فاسد
+    /// الشكل أو Brave يُرفض وتبقى التهيئة السابقة.
+    pub fn configure_domain(&mut self, domain: &str) -> bool {
+        match crate::validate_host(domain) {
+            Ok(host) if host.contains('.') => {
+                self.domain = Some(host);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn settings_host() -> &'static str {
@@ -58,6 +66,9 @@ impl EmailAliasesService {
 
     pub fn create(&mut self, owner: &str, entropy: &[u8]) -> Result<String, AliasError> {
         let domain = self.domain.clone().ok_or(AliasError::DomainNotConfigured)?;
+        if entropy.len() < 16 {
+            return Err(AliasError::WeakEntropy);
+        }
         let owned = self.aliases.values().filter(|a| a.owner == owner).count();
         if owned >= self.limit {
             return Err(AliasError::LimitReached);
@@ -132,13 +143,17 @@ mod tests {
             svc.create("user@example.com", b"entropy"),
             Err(AliasError::DomainNotConfigured)
         );
-        svc.configure_domain("aliases.example.com");
+        assert!(svc.configure_domain("aliases.example.com"));
+        assert!(!svc.configure_domain("brave.com"));
+        assert!(!svc.configure_domain("bad domain"));
         svc.limit = 1;
-        let alias = svc.create("user@example.com", b"entropy-1").unwrap();
+        let alias = svc
+            .create("user@example.com", b"entropy-entropy-1")
+            .unwrap();
         assert!(alias.ends_with("@aliases.example.com"));
         assert_eq!(svc.route(&alias).unwrap(), "user@example.com");
         assert_eq!(
-            svc.create("user@example.com", b"entropy-2"),
+            svc.create("user@example.com", b"entropy-entropy-2"),
             Err(AliasError::LimitReached)
         );
         svc.set_enabled(&alias, false).unwrap();

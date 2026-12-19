@@ -18,6 +18,8 @@ path = "src/main.rs"
 # مكوّنات النواة المنسوخة تُعاد استعمالها كما هي (قراءة/اعتماد فقط):
 onyx-rust-settings = { path = "../settings" }
 onyx-rust-shields = { path = "../shields" }
+# TEAM8-ADBLOCK: محرك الحجب/CNAME المحلي خلف shields_engine
+onyx-rust-adblock = { path = "../adblock" }
 onyx-rust-ui = { path = "../ui" }
 # عارض نافذة مؤقت للهيكل فقط (ليس محرك صفحات ولا بديل Chromium):
 # نسخة مثبتة مخزّنة محليًا في بيئتنا، بلا شبكة وقت البناء (--offline).

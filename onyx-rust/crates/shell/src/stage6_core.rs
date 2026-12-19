@@ -714,8 +714,25 @@ pub fn archive_current_package(root: &Path, current_version: &str, self_path: &P
     }
     let versions_root = root.join("versions");
     let dir = versions_root.join(current_version);
-    if dir.join("package.bin").exists() && dir.join("manifest.json").exists() {
-        return true; // مؤرشفة من تثبيتها الأصلي
+    // MERGE-05: أرشفة موجودة لا تُقبل بوجود الملفين وحده؛
+    // تُفحص بصمتها وحجمها وإصدار بيانها كما يفحصها
+    // التراجع، والتالفة تُعاد أرشفتها من الثنائي الشغال
+    // بدل تمريرها حتى لحظة التراجع.
+    let existing_ok = (|| {
+        let manifest_text = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+        let manifest = parse_update_manifest(&manifest_text).ok()?;
+        if manifest.version != current_version {
+            return None;
+        }
+        let pkg = std::fs::read(dir.join("package.bin")).ok()?;
+        (!pkg.is_empty()
+            && pkg.len() as u64 == manifest.size_bytes
+            && sha256_hex(&pkg) == manifest.sha256_hex)
+            .then_some(())
+    })()
+    .is_some();
+    if existing_ok {
+        return true; // مؤرشفة صالحة من تثبيتها الأصلي
     }
     let Ok(bytes) = std::fs::read(self_path) else {
         return false;
@@ -1400,6 +1417,60 @@ mod tests {
         assert!(!archive_current_package(
             &root,
             "0.9.0",
+            &root.join("missing.bin")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge05_corrupt_existing_archive_is_verified_and_repaired() {
+        let root = std::env::temp_dir().join(format!("onyx-merge05-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("versions/0.1.0");
+        std::fs::create_dir_all(&dir).unwrap();
+        // أرشيف تالف: ملفان موجودان وبصمة البيان لا تطابق.
+        std::fs::write(dir.join("package.bin"), b"corrupt-bytes").unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(
+                "{{\"version\":\"0.1.0\",\"sha256\":\"{}\",\"size\":{},\"channel\":\"stable\"}}",
+                sha256_hex(b"other-bytes"),
+                13
+            ),
+        )
+        .unwrap();
+        // بلا ثنائي شغال لا قبول صامت للأرشيف التالف.
+        assert!(!archive_current_package(
+            &root,
+            "0.1.0",
+            &root.join("missing.bin")
+        ));
+        // ومع الثنائي الشغال يُصلح الأرشيف وتطابق بصمته.
+        let self_path = root.join("onyx-self.bin");
+        std::fs::write(&self_path, b"current-binary-v1").unwrap();
+        assert!(archive_current_package(&root, "0.1.0", &self_path));
+        assert_eq!(
+            std::fs::read(dir.join("package.bin")).unwrap(),
+            b"current-binary-v1"
+        );
+        let manifest =
+            parse_update_manifest(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest.sha256_hex, sha256_hex(b"current-binary-v1"));
+        assert_eq!(manifest.size_bytes, 17);
+        // بيان بإصدار مختلف لا يُقبل ولو طابقت بصمته ملفه.
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(
+                "{{\"version\":\"0.9.0\",\"sha256\":\"{}\",\"size\":{},\"channel\":\"stable\"}}",
+                sha256_hex(b"current-binary-v1"),
+                17
+            ),
+        )
+        .unwrap();
+        assert!(!archive_current_package(
+            &root,
+            "0.1.0",
             &root.join("missing.bin")
         ));
         let _ = std::fs::remove_dir_all(&root);

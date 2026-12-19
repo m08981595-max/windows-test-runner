@@ -4,7 +4,7 @@
 //! بنية تشغيل عند قيام الخدمة لا ادعاء هنا. قرارات
 //! الإظهار/السياسة من كريت talk الحالي.
 
-use crate::crypto::{derive_key, hex, hmac_sha256};
+use crate::crypto::{ct_eq, derive_key, hex, hmac_sha256};
 use std::collections::BTreeMap;
 
 pub const FREE_MAX_PARTICIPANTS: usize = 4;
@@ -42,6 +42,7 @@ struct Room {
 pub struct TalkService {
     rooms: BTreeMap<String, Room>,
     server_key: [u8; 32],
+    seq: u64,
 }
 
 impl TalkService {
@@ -49,6 +50,7 @@ impl TalkService {
         Self {
             rooms: BTreeMap::new(),
             server_key: derive_key(server_entropy, "onyx-talk/server"),
+            seq: 0,
         }
     }
 
@@ -83,7 +85,14 @@ impl TalkService {
         if in_tor_window {
             return Err(TalkError::TorUnsupported);
         }
-        let id = hex(&hmac_sha256(&self.server_key, &[entropy, host.as_bytes()].concat())[..12]);
+        self.seq += 1;
+        let id = hex(&hmac_sha256(
+            &self.server_key,
+            &crate::crypto::framed_material(
+                "onyx-talk/room/v1",
+                &[entropy, host.as_bytes(), &self.seq.to_be_bytes()],
+            ),
+        )[..12]);
         self.rooms.insert(
             id.clone(),
             Room {
@@ -98,13 +107,15 @@ impl TalkService {
     }
 
     /// رابط ضيف غير قابل للتخمين وينتهي مع الغرفة.
+    /// الوجهة تمرّ ببوابة الوجهات (لا Brave ولا نص صريح).
     pub fn guest_link(&self, room_id: &str, endpoint_origin: &str) -> Option<String> {
+        let endpoint = crate::Endpoint::parse(endpoint_origin).ok()?;
         let room = self.rooms.get(room_id)?;
         let mac = hex(&hmac_sha256(
             &self.server_key,
             format!("guest:{room_id}:{}", room.expiry).as_bytes(),
         )[..16]);
-        Some(format!("{endpoint_origin}/talk/{room_id}?g={mac}"))
+        Some(format!("{}/talk/{room_id}?g={mac}", endpoint.origin()))
     }
 
     pub fn join(
@@ -123,8 +134,9 @@ impl TalkService {
                 &self.server_key,
                 format!("guest:{room_id}:{}", room.expiry).as_bytes(),
             )[..16]);
-            if guest_mac != Some(expected.as_str()) {
-                return Err(TalkError::BadGuestToken);
+            match guest_mac {
+                Some(mac) if ct_eq(mac.as_bytes(), expected.as_bytes()) => {}
+                _ => return Err(TalkError::BadGuestToken),
             }
         }
         let cap = if room.paid {
@@ -156,7 +168,13 @@ impl TalkService {
 
     /// ترحيل إشارة WebRTC معتمة بين مشاركين في الغرفة.
     pub fn relay_signal(&mut self, room_id: &str, signal: Signal) -> Result<(), TalkError> {
+        if !matches!(signal.kind, "offer" | "answer" | "ice") || signal.payload.len() > 64 * 1024 {
+            return Err(TalkError::BadGuestToken);
+        }
         let room = self.rooms.get_mut(room_id).ok_or(TalkError::UnknownRoom)?;
+        if room.signals.len() >= 256 {
+            return Err(TalkError::RoomFull);
+        }
         if !room.participants.contains(&signal.from) || !room.participants.contains(&signal.to) {
             return Err(TalkError::BadGuestToken);
         }
@@ -213,6 +231,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(talk.drain_signals(&room, "guest").len(), 1);
+        // وجهة Brave لا تُبنى عليها روابط ضيف.
+        assert!(talk.guest_link(&room, "https://talk.brave.com").is_none());
         talk.leave(&room, "guest");
         assert_eq!(talk.participants(&room), vec!["host".to_string()]);
     }

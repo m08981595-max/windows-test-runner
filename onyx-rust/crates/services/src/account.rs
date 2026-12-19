@@ -6,7 +6,7 @@
 //! (قرارات SVC-STUDY2) فلا يُدّعى قيامها. أسماء الخدمات
 //! التابعة من كريت account الحالي عبر واجهته.
 
-use crate::crypto::{ct_eq, derive_key, hex, hmac_sha256, password_hash};
+use crate::crypto::{ct_eq, derive_key, framed_material, hex, hmac_sha256, password_hash};
 use crate::ServiceId;
 use std::collections::BTreeMap;
 
@@ -29,6 +29,8 @@ pub enum AccountError {
     BadSession,
     SessionExpired,
     WrongServiceToken,
+    /// إنتروبيا/ملح أقصر من الحد: توكن/OTP قابل للتخمين.
+    WeakEntropy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,11 +73,43 @@ impl AccountService {
         }
     }
 
+    /// صورة موحدة للمفتاح: قصّ وصغير الحروف، فلا حسابان
+    /// لبريد واحد باختلاف حالة.
+    pub fn normalize_email(email: &str) -> String {
+        email.trim().to_ascii_lowercase()
+    }
+
     pub fn valid_email(email: &str) -> bool {
+        let email = Self::normalize_email(email);
+        if email.len() > 254 || email.bytes().any(|b| b <= b' ' || b == 0x7f) {
+            return false;
+        }
         let mut parts = email.split('@');
-        matches!((parts.next(), parts.next(), parts.next()),
-            (Some(local), Some(domain), None)
-            if !local.is_empty() && domain.contains('.') && !email.contains(' '))
+        let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+            return false;
+        };
+        if local.is_empty()
+            || local.len() > 64
+            || local.starts_with('.')
+            || local.ends_with('.')
+            || local.contains("..")
+        {
+            return false;
+        }
+        crate::validate_host(domain).is_ok()
+            && domain.contains('.')
+            && domain
+                .rsplit('.')
+                .next()
+                .map(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+                .unwrap_or(false)
+    }
+
+    fn otp_hash(&self, email: &str, otp: &str) -> [u8; 32] {
+        hmac_sha256(
+            &self.server_key,
+            &framed_material("onyx-account/otp/v1", &[email.as_bytes(), otp.as_bytes()]),
+        )
     }
 
     pub fn password_strength(password: &str) -> u32 {
@@ -110,6 +144,10 @@ impl AccountService {
         if !Self::valid_email(email) {
             return Err(AccountError::InvalidEmail);
         }
+        let email = &Self::normalize_email(email);
+        if salt.len() < 16 || otp_entropy.len() < 8 {
+            return Err(AccountError::WeakEntropy);
+        }
         if Self::password_strength(password) < 2 {
             return Err(AccountError::WeakPassword);
         }
@@ -118,12 +156,7 @@ impl AccountService {
         }
         let otp = format!(
             "{:06}",
-            u32::from_be_bytes([
-                otp_entropy.first().copied().unwrap_or(0),
-                otp_entropy.get(1).copied().unwrap_or(0),
-                otp_entropy.get(2).copied().unwrap_or(0),
-                otp_entropy.get(3).copied().unwrap_or(0),
-            ]) % 1_000_000
+            u64::from_be_bytes(otp_entropy[..8].try_into().unwrap()) % 1_000_000
         );
         self.accounts.insert(
             email.into(),
@@ -131,7 +164,7 @@ impl AccountService {
                 salt: salt.to_vec(),
                 password_hash: password_hash(salt, password),
                 verified: false,
-                otp_hash: Some(hmac_sha256(&self.server_key, otp.as_bytes())),
+                otp_hash: Some(self.otp_hash(email, &otp)),
                 otp_expiry: now + OTP_TTL_SECS,
                 otp_attempts: 0,
                 entitlements: BTreeMap::new(),
@@ -141,9 +174,11 @@ impl AccountService {
     }
 
     pub fn verify_otp(&mut self, email: &str, otp: &str, now: i64) -> Result<(), AccountError> {
+        let email = Self::normalize_email(email);
+        let candidate = self.otp_hash(&email, otp);
         let account = self
             .accounts
-            .get_mut(email)
+            .get_mut(&email)
             .ok_or(AccountError::UnknownAccount)?;
         if account.otp_attempts >= OTP_MAX_ATTEMPTS {
             return Err(AccountError::OtpLocked);
@@ -152,7 +187,7 @@ impl AccountService {
             return Err(AccountError::OtpExpired);
         }
         let expected = account.otp_hash.ok_or(AccountError::BadOtp)?;
-        if !ct_eq(&hmac_sha256(&self.server_key, otp.as_bytes()), &expected) {
+        if !ct_eq(&candidate, &expected) {
             account.otp_attempts += 1;
             return Err(AccountError::BadOtp);
         }
@@ -168,6 +203,10 @@ impl AccountService {
         session_entropy: &[u8],
         now: i64,
     ) -> Result<String, AccountError> {
+        if session_entropy.len() < 16 {
+            return Err(AccountError::WeakEntropy);
+        }
+        let email = &Self::normalize_email(email);
         let account = self
             .accounts
             .get(email)
@@ -183,7 +222,10 @@ impl AccountService {
         }
         let token = hex(&hmac_sha256(
             &self.server_key,
-            &[session_entropy, email.as_bytes()].concat(),
+            &framed_material(
+                "onyx-account/session/v1",
+                &[session_entropy, email.as_bytes()],
+            ),
         ));
         self.sessions.insert(
             token.clone(),
@@ -226,7 +268,14 @@ impl AccountService {
         let expiry = now + SERVICE_TOKEN_TTL_SECS;
         let mac = hex(&hmac_sha256(
             &self.server_key,
-            format!("{email}:{}:{expiry}", service.key()).as_bytes(),
+            &framed_material(
+                "onyx-account/service-token/v1",
+                &[
+                    email.as_bytes(),
+                    service.key().as_bytes(),
+                    &expiry.to_be_bytes(),
+                ],
+            ),
         ));
         Ok(format!("{}.{expiry}.{mac}", service.key()))
     }
@@ -238,9 +287,10 @@ impl AccountService {
         email: &str,
         now: i64,
     ) -> Result<(), AccountError> {
+        let email = &Self::normalize_email(email);
         let mut parts = token.split('.');
-        let (key, expiry, mac) = match (parts.next(), parts.next(), parts.next()) {
-            (Some(k), Some(e), Some(m)) => (k, e, m),
+        let (key, expiry, mac) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(k), Some(e), Some(m), None) => (k, e, m),
             _ => return Err(AccountError::WrongServiceToken),
         };
         if key != service.key() {
@@ -252,9 +302,19 @@ impl AccountService {
         if now > expiry {
             return Err(AccountError::SessionExpired);
         }
+        if expiry.saturating_sub(now) > SERVICE_TOKEN_TTL_SECS + 60 {
+            return Err(AccountError::WrongServiceToken);
+        }
         let expected = hex(&hmac_sha256(
             &self.server_key,
-            format!("{email}:{}:{expiry}", service.key()).as_bytes(),
+            &framed_material(
+                "onyx-account/service-token/v1",
+                &[
+                    email.as_bytes(),
+                    service.key().as_bytes(),
+                    &expiry.to_be_bytes(),
+                ],
+            ),
         ));
         if ct_eq(expected.as_bytes(), mac.as_bytes()) {
             Ok(())
@@ -279,19 +339,22 @@ impl AccountService {
             return Err(AccountError::WrongPassword);
         }
         account.password_hash = password_hash(&account.salt, new);
+        // تغيير كلمة السر يلغي بقية الجلسات فورًا.
+        self.sessions
+            .retain(|token, s| token == session || s.email != email);
         Ok(())
     }
 
     /// استحقاق منتج مدفوع (Talk/VPN/...) بلا دفع مدّعى:
     /// المنح من بوابة دفعنا عند قيامها فقط.
     pub fn grant_entitlement(&mut self, email: &str, product: &str, expiry: i64) {
-        if let Some(a) = self.accounts.get_mut(email) {
+        if let Some(a) = self.accounts.get_mut(&Self::normalize_email(email)) {
             a.entitlements.insert(product.into(), expiry);
         }
     }
     pub fn entitled(&self, email: &str, product: &str, now: i64) -> bool {
         self.accounts
-            .get(email)
+            .get(&Self::normalize_email(email))
             .and_then(|a| a.entitlements.get(product))
             .map(|expiry| now <= *expiry)
             .unwrap_or(false)
@@ -324,13 +387,18 @@ mod tests {
             .register(
                 "user@example.com",
                 "Str0ng!pass",
-                b"salt",
-                &[1, 2, 3, 4],
+                b"salt-salt-salt-16",
+                &[1, 2, 3, 4, 5, 6, 7, 8],
                 1000,
             )
             .unwrap();
         assert_eq!(
-            svc.sign_in("user@example.com", "Str0ng!pass", b"e", 1000),
+            svc.sign_in(
+                "user@example.com",
+                "Str0ng!pass",
+                b"entropy-entropy-16",
+                1000
+            ),
             Err(AccountError::NotVerified)
         );
         assert_eq!(
@@ -339,7 +407,12 @@ mod tests {
         );
         svc.verify_otp("user@example.com", &otp, 1000).unwrap();
         let session = svc
-            .sign_in("user@example.com", "Str0ng!pass", b"entropy", 1000)
+            .sign_in(
+                "User@Example.COM",
+                "Str0ng!pass",
+                b"entropy-entropy-16",
+                1000,
+            )
             .unwrap();
         let token = svc.service_token(&session, ServiceId::Vpn, 1000).unwrap();
         assert!(svc
@@ -353,9 +426,32 @@ mod tests {
         svc.grant_entitlement("user@example.com", "vpn", 2000);
         assert!(svc.entitled("user@example.com", "vpn", 1500));
         assert!(!svc.entitled("user@example.com", "vpn", 2500));
+        // إنتروبيا ضعيفة تُرفض، وتغيير كلمة السر يلغي
+        // الجلسات الأخرى ويبقي الحالية.
+        assert_eq!(
+            svc.sign_in("user@example.com", "Str0ng!pass", b"short", 1000),
+            Err(AccountError::WeakEntropy)
+        );
+        let other = svc
+            .sign_in(
+                "user@example.com",
+                "Str0ng!pass",
+                b"other-entropy-16!!",
+                1000,
+            )
+            .unwrap();
+        svc.change_password(&session, "Str0ng!pass", "NewStr0ng!pass", 1000)
+            .unwrap();
+        assert_eq!(svc.state(Some(&other), 1000), AccountState::SignedOut);
+        assert_eq!(svc.state(Some(&session), 1000), AccountState::SignedIn);
         svc.delete_account(&session, 1000).unwrap();
         assert_eq!(
-            svc.sign_in("user@example.com", "Str0ng!pass", b"e", 1000),
+            svc.sign_in(
+                "user@example.com",
+                "Str0ng!pass",
+                b"entropy-entropy-16",
+                1000
+            ),
             Err(AccountError::UnknownAccount)
         );
     }

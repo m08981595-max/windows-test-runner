@@ -7,10 +7,9 @@
 //! في خريطة محتوى بأنواع Shields؛ عدّادات prefs. محرك
 //! adblock-rust الأصلي غير متوفر محليًا في بيئتنا (لا في
 //! cargo registry cache ولا في الشجرة إلا واجهة cxx في
-//! reference)، فلا تنزيل ولا ادعاء: هنا محرك فلاتر ABP
-//! فرعي مكتوب عندنا (قواعد شبكية/استثناءات/تجميلية/
-//! scriptlets بخيارات third-party وresource-type وimportant
-//! وdomain=) فوق قائمة مدمجة من تأليفنا (ترخيصها ترخيص
+//! reference)، فلا تنزيل ولا ادعاء: محرك فلاتر ABP فرعي
+//! مكتوب عندنا (نُقل في TEAM8 إلى `crates/adblock`) فوق
+//! قائمة مدمجة من تأليفنا (ترخيصها ترخيص
 //! المشروع) + قوائم مستخدم من ملف البروفايل. الفجوة عن
 //! adblock-rust وقوائم Brave المجمّعة عيب مرقم في الوثيقة.
 //! قيم المستويات من `crates/shields` المنسوخ كما هي.
@@ -23,12 +22,31 @@
 //! `get_farbling_level`/`should_upgrade_to_https`...). الافتراضيات
 //! كما Brave: بصمة Standard (`ControlType::Default`، farbling
 //! Balanced) لا Strict، وتجميل ثلاثي الحالات افتراضيه
-//! `BlockThirdParty` مربوط بمستوى الإعلانات. حدّان صريحان:
-//! CNAME uncloaking يحتاج حل DNS من طبقة الشبكة (غير موجود هنا)،
-//! و`crates/adblock` هيكل `not-started` وليس dependency في shell
-//! ولا نملك تعديل Cargo — فمحرك ABP الفرعي باقٍ بحدوده الموثقة.
+//! `BlockThirdParty` مربوط بمستوى الإعلانات.
+//!
+//! فريق TEAM8 (2026-12-18، `docs/TEAM8-ADBLOCK-CNAME-AR.md`):
+//! محرك ABP الفرعي لم يعد نسخة داخل هذا الملف؛ `FilterEngine`
+//! سطح رقيق فوق `crates/adblock` (قواعد شبكية/تجميلية/
+//! scriptlets + فك CNAME بحلّال قابل للحقن) مع إبقاء واجهته
+//! وسياسة أوضاع Shields (قياسي/عدواني/يوتيوب) هنا كما هي.
+//! تحديث TEAM8-TF456: حُقن حلّال DNS حي محلي
+//! (`cname_dns`) في مسار طلبات stage7 عبر
+//! `onyx_shields_decide_cname`. تحديث TEAM9: المسار
+//! نفسه صار لمضيف stage6 أيضًا، وأول طلب مموّه مرشح
+//! ينتظر امتلاء الكاش انتظارًا محدودًا (سياسة
+//! `should_block_with_cname` أدناه) بدل مروره دائمًا؛
+//! حدوده (لا DoH، Windows بلا resolv.conf، كبح DNS
+//! البطيء) في ملف الحلّال ووثيقة TEAM9.
 
 use std::collections::{BTreeSet, HashMap};
+
+use onyx_rust_adblock::{
+    domains_apply, CnameCheckResult, Engine as AdblockEngine, Request as AdblockRequest,
+};
+pub use onyx_rust_adblock::{
+    redirect_resource, BlockerResult, CnameResolver, EngineStats, MapCnameResolver,
+    NoopCnameResolver, RedirectResource,
+};
 
 use onyx_rust_shields::site::{
     get_ad_control_type, get_cookie_control_type, get_cosmetic_filtering_control_type,
@@ -57,11 +75,26 @@ pub enum ResourceType {
     Stylesheet,
     XmlHttpRequest,
     SubDocument,
+    Document,
     Font,
     Media,
     Other,
 }
 impl ResourceType {
+    fn to_adblock(self) -> onyx_rust_adblock::ResourceType {
+        use onyx_rust_adblock::ResourceType as A;
+        match self {
+            ResourceType::Script => A::Script,
+            ResourceType::Image => A::Image,
+            ResourceType::Stylesheet => A::Stylesheet,
+            ResourceType::XmlHttpRequest => A::XmlHttpRequest,
+            ResourceType::SubDocument => A::SubDocument,
+            ResourceType::Document => A::Document,
+            ResourceType::Font => A::Font,
+            ResourceType::Media => A::Media,
+            ResourceType::Other => A::Other,
+        }
+    }
     pub fn option_name(self) -> &'static str {
         match self {
             ResourceType::Script => "script",
@@ -69,6 +102,7 @@ impl ResourceType {
             ResourceType::Stylesheet => "stylesheet",
             ResourceType::XmlHttpRequest => "xmlhttprequest",
             ResourceType::SubDocument => "subdocument",
+            ResourceType::Document => "document",
             ResourceType::Font => "font",
             ResourceType::Media => "media",
             ResourceType::Other => "other",
@@ -78,58 +112,22 @@ impl ResourceType {
 
 /// مضيف رابط (بلا منفذ/مسار)، حروف صغيرة.
 pub fn host_of(url: &str) -> String {
-    let after = url.split("://").nth(1).unwrap_or(url);
-    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-    // userinfo@host و[IPv6]:port (S23-05)
-    let hostport = authority.rsplit('@').next().unwrap_or("");
-    if let Some(rest) = hostport.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or("").to_lowercase();
-    }
-    hostport.split(':').next().unwrap_or("").to_lowercase()
+    onyx_rust_adblock::host_of(url)
 }
 pub fn is_ip_host(host: &str) -> bool {
-    host.contains(':')
-        || (!host.is_empty()
-            && host
-                .split('.')
-                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
+    onyx_rust_adblock::is_ip_host(host)
 }
-
-/// نطاق قابل للتسجيل تقريبيًا (آخر مقطعين؛ بلا قائمة PSL —
-/// عيب موثق: co.uk وأمثالها تُحسب خطأ).
+/// نطاق قابل للتسجيل بقائمة PSL مدمجة مختصرة (TEAM9:
+/// co.uk/github.io إلخ صحيحة؛ لاحقة نادرة غير مدمجة
+/// تسقط لآخر مقطعين — حدّ موثق لا ادعاء PSL كاملة).
 pub fn registrable(host: &str) -> String {
-    // IP/localhost طرف بذاته؛ 127.0.0.1 و192.168.0.1 ليسا
-    // طرفًا واحدًا (S23-06).
-    if is_ip_host(host) || host == "localhost" || !host.contains('.') {
-        return host.to_string();
-    }
-    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.len() <= 2 {
-        host.to_string()
-    } else {
-        parts[parts.len() - 2..].join(".")
-    }
+    onyx_rust_adblock::registrable(host)
 }
 pub fn is_third_party(request_url: &str, first_party_url: &str) -> bool {
-    let a = registrable(&host_of(request_url));
-    let b = registrable(&host_of(first_party_url));
-    !a.is_empty() && !b.is_empty() && a != b
+    onyx_rust_adblock::is_third_party(request_url, first_party_url)
 }
 fn host_matches(host: &str, domain: &str) -> bool {
-    host == domain || host.ends_with(&format!(".{domain}"))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NetworkRule {
-    /// نمط ABP بعد تجريد || و@@ والخيارات؛ * بديل، ^ فاصل.
-    pattern: String,
-    exception: bool,
-    important: bool,
-    third_party_only: bool,
-    first_party_only: bool,
-    types: Vec<String>,
-    domains: Vec<String>,          // domain= : ينطبق على هذه الصفحات فقط
-    excluded_domains: Vec<String>, // domain=~x : لا ينطبق عليها
+    onyx_rust_adblock::host_matches(host, domain)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,10 +146,13 @@ pub struct ScriptletRule {
     pub args: Vec<String>,
 }
 
-/// محرك فلاتر فرعي ABP.
+/// محرك فلاتر ABP: سطح Shields فوق `crates/adblock`.
+/// `cosmetic`/`scriptlets`/`skipped_lines` مرآة متزامنة من
+/// المحرك بعد كل `add_list` (واجهة قائمة لا تُكسر)؛ القرار
+/// نفسه من المحرك لا من المرآة.
 #[derive(Debug, Default, Clone)]
 pub struct FilterEngine {
-    rules: Vec<NetworkRule>,
+    engine: AdblockEngine,
     pub cosmetic: Vec<CosmeticRule>,
     pub scriptlets: Vec<ScriptletRule>,
     pub skipped_lines: usize,
@@ -194,6 +195,53 @@ pub const BUNDLED_FILTERS: &str = "\
 youtube.com##.ytp-ad-module
 ";
 
+/// ميزانية انتظار أول طلب CNAME من البيئة مرة واحدة.
+fn cname_wait_budget() -> std::time::Duration {
+    static BUDGET: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let ms = std::env::var("ONYX_CNAME_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(200)
+            .min(1000);
+        std::time::Duration::from_millis(ms)
+    })
+}
+
+/// مرشح إخفاء CNAME يستحق انتظار أول طلب (TEAM10:
+/// كان طرفًا أول فرعيًا فقط فمرّ أول طلب طرف ثالث
+/// مموّه؛ صار أي مضيف فرعي صارم من نطاقه القابل
+/// للتسجيل وليس مضيف الصفحة نفسه — `cdn.vendor.example`
+/// ينتظر، وقمة `vendor.example` لا تنتظر (CNAME على
+/// القمة نادر بنيويًا) بل كاش/خلفية. الثمن: أول طلب
+/// لكل مضيف فرعي غير مخزّن قد ينتظر الميزانية على خيط
+/// إدخال/إخراج CEF؛ كبح DNS البطيء في الحلّال يمنع
+/// التسلسل، و`ONYX_CNAME_WAIT_MS=0` يعطّل الانتظار.
+fn is_cloaking_candidate(url: &str, first_party_url: &str) -> bool {
+    let host = host_of(url);
+    let fp_host = host_of(first_party_url);
+    !host.is_empty()
+        && host != fp_host
+        && host.contains('.')
+        && !is_ip_host(&host)
+        && host != "localhost"
+        && host != registrable(&host)
+}
+
+/// قرار طلب كامل للمضيف الحي (TEAM10): بدل ثنائية
+/// حجب/مرور التي كانت تلغي `$redirect` ولا تغيّر
+/// `$removeparam`، المضيف يخدم المورد البديل محليًا
+/// أو يعيد كتابة الرابط قبل إرساله.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShieldsDecision {
+    Continue,
+    Block,
+    /// اسم مورد لا نملكه: إلغاء صريح مسجّل بالاسم.
+    BlockUnknownRedirect(String),
+    Redirect(RedirectResource),
+    Rewrite(String),
+}
+
 impl FilterEngine {
     pub fn bundled() -> Self {
         let mut e = FilterEngine::default();
@@ -201,155 +249,64 @@ impl FilterEngine {
         e
     }
     pub fn rule_count(&self) -> usize {
-        self.rules.len()
+        self.engine.stats().network_rules
+    }
+    /// إحصاءات المحرك كاملة (تخطي/غير مدعوم ظاهر لا صامت).
+    pub fn stats(&self) -> EngineStats {
+        self.engine.stats()
+    }
+    /// المحرك نفسه لمن يحتاج سطحه الكامل (CNAME/metadata…).
+    pub fn adblock_engine(&self) -> &AdblockEngine {
+        &self.engine
     }
 
     pub fn add_list(&mut self, text: &str) {
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
-                continue;
-            }
-            if !self.add_line(line) {
-                self.skipped_lines += 1;
-            }
-        }
+        self.engine.add_filter_list(text);
+        self.sync_mirror();
     }
 
-    fn add_line(&mut self, line: &str) -> bool {
-        // scriptlet: domains##+js(name, args...)
-        if let Some(pos) = line.find("##+js(") {
-            let (domains, excluded_domains) = split_domains(&line[..pos]);
-            let inner = line[pos + 6..].trim_end_matches(')');
-            let mut parts = inner.split(',').map(|p| p.trim().to_string());
-            let Some(name) = parts.next() else {
-                return false;
-            };
-            if name.is_empty() {
-                return false;
-            }
-            self.scriptlets.push(ScriptletRule {
-                domains,
-                excluded_domains,
-                name,
-                args: parts.collect(),
-            });
-            return true;
-        }
-        // تجميلية: ##selector / #@#selector / domain##selector
-        for (sep, exception) in [("#@#", true), ("##", false)] {
-            if let Some(pos) = line.find(sep) {
-                let selector = line[pos + sep.len()..].trim();
-                if selector.is_empty() || selector.starts_with("+js") {
-                    return false;
-                }
-                let (domains, excluded_domains) = split_domains(&line[..pos]);
-                self.cosmetic.push(CosmeticRule {
-                    domains,
-                    excluded_domains,
-                    selector: selector.to_string(),
-                    exception,
-                });
-                return true;
-            }
-        }
-        // شبكية
-        let (exception, rest) = match line.strip_prefix("@@") {
-            Some(r) => (true, r),
-            None => (false, line),
-        };
-        let (pattern, options) = match rest.rsplit_once('$') {
-            Some((p, o)) if !o.contains('/') => (p, o),
-            _ => (rest, ""),
-        };
-        if pattern.is_empty() {
-            return false;
-        }
-        let mut rule = NetworkRule {
-            pattern: pattern.to_string(),
-            exception,
-            important: false,
-            third_party_only: false,
-            first_party_only: false,
-            types: Vec::new(),
-            domains: Vec::new(),
-            excluded_domains: Vec::new(),
-        };
-        for opt in options.split(',').filter(|o| !o.is_empty()) {
-            match opt {
-                "important" => rule.important = true,
-                "third-party" | "3p" => rule.third_party_only = true,
-                "~third-party" | "1p" => rule.first_party_only = true,
-                "script" | "image" | "stylesheet" | "xmlhttprequest" | "subdocument" | "font"
-                | "media" | "other" => rule.types.push(opt.to_string()),
-                _ => {
-                    if let Some(d) = opt.strip_prefix("domain=") {
-                        for x in d.split('|') {
-                            if let Some(rest) = x.strip_prefix('~') {
-                                rule.excluded_domains.push(rest.to_lowercase());
-                            } else {
-                                rule.domains.push(x.to_lowercase());
-                            }
-                        }
-                    } else if opt.starts_with('~')
-                        && [
-                            "script",
-                            "image",
-                            "stylesheet",
-                            "xmlhttprequest",
-                            "subdocument",
-                            "font",
-                            "media",
-                            "other",
-                        ]
-                        .contains(&&opt[1..])
-                    {
-                        // نوع مستثنى غير مدعوم: القاعدة كلها تُتخطى
-                        // بدل حجب أوسع من قصدها.
-                        return false;
-                    } else {
-                        // خيار مجهول (redirect/csp/rewrite...):
-                        // تخطي القاعدة بدل تنفيذ نصفها حجبًا (S23-07).
-                        return false;
-                    }
-                }
-            }
-        }
-        self.rules.push(rule);
-        true
+    fn sync_mirror(&mut self) {
+        // الإجرائية لا تظهر في مرآة المحددات (ليست CSS)؛
+        // سطحها procedural_rules وحقنها الخاص.
+        self.cosmetic = self
+            .engine
+            .cosmetic_rules()
+            .iter()
+            .filter(|r| r.procedural.is_none())
+            .map(|r| CosmeticRule {
+                domains: r.domains.clone(),
+                excluded_domains: r.excluded_domains.clone(),
+                selector: r.selector.clone(),
+                exception: r.exception,
+            })
+            .collect();
+        // استثناءات scriptlet تُستهلك داخل المحرك ولا تظهر
+        // في المرآة (واجهة المرآة بلا حقل استثناء أصلًا).
+        self.scriptlets = self
+            .engine
+            .scriptlet_rules()
+            .iter()
+            .filter(|r| !r.exception)
+            .map(|r| ScriptletRule {
+                domains: r.domains.clone(),
+                excluded_domains: r.excluded_domains.clone(),
+                name: r.name.clone(),
+                args: r.args.clone(),
+            })
+            .collect();
+        self.skipped_lines = self.engine.stats().skipped_lines;
     }
 
-    fn rule_applies(
-        &self,
-        rule: &NetworkRule,
-        url: &str,
-        first_party_url: &str,
-        rtype: ResourceType,
-    ) -> bool {
-        let third = is_third_party(url, first_party_url);
-        if rule.third_party_only && !third {
-            return false;
-        }
-        if rule.first_party_only && third {
-            return false;
-        }
-        if !rule.types.is_empty() && !rule.types.iter().any(|t| t == rtype.option_name()) {
-            return false;
-        }
-        {
-            let fp_host = host_of(first_party_url);
-            if !domains_apply(&rule.domains, &rule.excluded_domains, &fp_host) {
-                return false;
-            }
-        }
-        pattern_matches(&rule.pattern, url)
+    /// نتيجة المحرك الخام لطلب (بلا سياسة أوضاع Shields).
+    pub fn check(&self, url: &str, first_party_url: &str, rtype: ResourceType) -> BlockerResult {
+        self.engine.check(url, first_party_url, rtype.to_adblock())
     }
 
     /// قرار الحجب كما دراسة §3.2: important يغلب الاستثناء؛
     /// وإلا قاعدة بلا استثناء. الوضع القياسي لا يحجب موارد
-    /// الطرف الأول إلا important (تقريب لسلوك Brave القياسي
-    /// مقابل العدواني — عيب موثق)، والعدواني يحجب الكل،
-    /// ويوتيوب عدواني دائمًا كما الأصل.
+    /// الطرف الأول إلا important أو نمط مسار صريح (تقريب
+    /// لسلوك Brave القياسي مقابل العدواني — عيب موثق)،
+    /// والعدواني يحجب الكل، ويوتيوب عدواني دائمًا كما الأصل.
     pub fn should_block(
         &self,
         url: &str,
@@ -360,69 +317,182 @@ impl FilterEngine {
         if mode == AdBlockMode::Allow {
             return false;
         }
-        let aggressive = mode == AdBlockMode::Aggressive
-            || host_matches(&host_of(first_party_url), "youtube.com");
-        let mut matched = false;
-        let mut excepted = false;
-        let mut important_block = false;
-        for rule in &self.rules {
-            if !self.rule_applies(rule, url, first_party_url, rtype) {
-                continue;
-            }
-            match (rule.exception, rule.important) {
-                // PAR2-09: صيغة المرجع
-                // (`brave_ad_block_tp_network_delegate_helper.cc:257`)
-                // الحجب إن `did_match_important` أو (قاعدة بلا
-                // استثناء)؛ لا أولوية لاستثناء `$important` على
-                // حجب important، فالاستثناء — important أو عادي —
-                // يلغي القواعد العادية فقط.
-                (true, _) => excepted = true,
-                (false, true) => important_block = true,
-                (false, false) => matched = true,
-            }
-        }
-        if important_block {
-            return true;
-        }
-        if !matched || excepted {
-            return false;
-        }
-        if !aggressive && !is_third_party(url, first_party_url) {
-            // قياسي: لا حجب طرف أول (إلا أنماط مسار صريحة
-            // كـ/ads/ تُحجب لأنها ليست نطاقًا) — نبسّط: أنماط
-            // تبدأ بـ/ تُحجب دائمًا.
-            return self.rules.iter().any(|r| {
-                !r.exception
-                    && r.pattern.starts_with('/')
-                    && self.rule_applies(r, url, first_party_url, rtype)
-            });
-        }
-        true
+        let result = self.check(url, first_party_url, rtype);
+        self.decide(&result, url, first_party_url, mode)
     }
 
-    /// محددات تجميلية منطبقة على مضيف (عام + خاص − استثناءات).
-    pub fn cosmetic_selectors(&self, host: &str) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut excepted: Vec<String> = Vec::new();
-        for rule in &self.cosmetic {
-            let applies = domains_apply(&rule.domains, &rule.excluded_domains, host);
-            if !applies {
-                continue;
-            }
-            if rule.exception {
-                excepted.push(rule.selector.clone());
-            } else if !out.contains(&rule.selector) {
-                out.push(rule.selector.clone());
+    /// كـ[`FilterEngine::should_block`] مع فك CNAME بحلّال
+    /// محقون. مسارا stage6/stage7 يحقنان حلّال
+    /// `cname_dns` الحي؛ [`NoopCnameResolver`] يساوي
+    /// `should_block` تمامًا.
+    ///
+    /// سياسة أول طلب (TEAM9 ثم TEAM10): انتظار محدود
+    /// لامتلاء الكاش لمرشح إخفاء — مضيف فرعي صارم من
+    /// نطاقه القابل للتسجيل وليس مضيف الصفحة نفسه،
+    /// طرفًا أول كان أو ثالثًا. قمة النطاق لا تنتظر،
+    /// وميزانية
+    /// الانتظار الكلية `ONYX_CNAME_WAIT_MS` (افتراضي
+    /// 200، سقف 1000، صفر يعطّل) عبر قفزات السلسلة كلها.
+    pub fn should_block_with_cname<R: CnameResolver + ?Sized>(
+        &self,
+        url: &str,
+        first_party_url: &str,
+        rtype: ResourceType,
+        mode: AdBlockMode,
+        resolver: &R,
+    ) -> bool {
+        if mode == AdBlockMode::Allow {
+            return false;
+        }
+        let req = AdblockRequest::new(url, first_party_url, rtype.to_adblock());
+        let budget = if is_cloaking_candidate(url, first_party_url) {
+            cname_wait_budget()
+        } else {
+            std::time::Duration::ZERO
+        };
+        let checked: CnameCheckResult =
+            self.engine.check_with_cname_waiting(&req, resolver, budget);
+        let effective_url = if checked.uncloaked {
+            checked.canonical_url.as_deref().unwrap_or(url)
+        } else {
+            url
+        };
+        self.decide(&checked.result, effective_url, first_party_url, mode)
+    }
+
+    /// قرار كامل بلا CNAME (مضيفو المراحل الأقدم).
+    pub fn decide_full(
+        &self,
+        url: &str,
+        first_party_url: &str,
+        rtype: ResourceType,
+        mode: AdBlockMode,
+        method: &str,
+    ) -> ShieldsDecision {
+        if mode == AdBlockMode::Allow {
+            return ShieldsDecision::Continue;
+        }
+        let req = AdblockRequest::new(url, first_party_url, rtype.to_adblock()).with_method(method);
+        let result = self.engine.check_request(&req);
+        self.decision_from(&result, url, url, first_party_url, mode, method)
+    }
+
+    /// قرار كامل مع فك CNAME حي (مسار stage6/stage7):
+    /// redirect الكنسي يُخدم، وremoveparam الكنسي
+    /// يعيد كتابة رابط الطلب الأصلي.
+    pub fn decide_full_with_cname<R: CnameResolver + ?Sized>(
+        &self,
+        url: &str,
+        first_party_url: &str,
+        rtype: ResourceType,
+        mode: AdBlockMode,
+        method: &str,
+        resolver: &R,
+    ) -> ShieldsDecision {
+        if mode == AdBlockMode::Allow {
+            return ShieldsDecision::Continue;
+        }
+        let req = AdblockRequest::new(url, first_party_url, rtype.to_adblock()).with_method(method);
+        let budget = if is_cloaking_candidate(url, first_party_url) {
+            cname_wait_budget()
+        } else {
+            std::time::Duration::ZERO
+        };
+        let checked: CnameCheckResult =
+            self.engine.check_with_cname_waiting(&req, resolver, budget);
+        let effective_url = if checked.uncloaked {
+            checked.canonical_url.as_deref().unwrap_or(url)
+        } else {
+            url
+        };
+        self.decision_from(
+            &checked.result,
+            url,
+            effective_url,
+            first_party_url,
+            mode,
+            method,
+        )
+    }
+
+    fn decision_from(
+        &self,
+        result: &BlockerResult,
+        url: &str,
+        effective_url: &str,
+        first_party_url: &str,
+        mode: AdBlockMode,
+        method: &str,
+    ) -> ShieldsDecision {
+        if self.decide(result, effective_url, first_party_url, mode) {
+            return match &result.redirect {
+                Some(name) => match redirect_resource(name) {
+                    Some(resource) => ShieldsDecision::Redirect(resource),
+                    None => ShieldsDecision::BlockUnknownRedirect(name.clone()),
+                },
+                None => ShieldsDecision::Block,
+            };
+        }
+        // removeparam: إعادة كتابة GET/HEAD فقط — تغيير
+        // استعلام POST قد يكسر جسمًا/توقيعًا، والقوائم
+        // تستهدفه للتنقّل والموارد المقروءة. غير ذلك
+        // يمر كما هو (حدّ معلن، لا كسر صامت).
+        if matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "") {
+            if let Some(rewritten) = &result.rewritten_url {
+                if rewritten != url {
+                    return ShieldsDecision::Rewrite(rewritten.clone());
+                }
             }
         }
-        out.retain(|s| !excepted.contains(s));
-        out
+        ShieldsDecision::Continue
+    }
+
+    fn decide(
+        &self,
+        result: &BlockerResult,
+        effective_url: &str,
+        first_party_url: &str,
+        mode: AdBlockMode,
+    ) -> bool {
+        if result.important {
+            return true;
+        }
+        if !result.matched {
+            return false;
+        }
+        let aggressive = mode == AdBlockMode::Aggressive
+            || host_matches(&host_of(first_party_url), "youtube.com");
+        if aggressive || is_third_party(effective_url, first_party_url) {
+            return true;
+        }
+        // قياسي وطرف أول: أنماط مسار صريحة كـ/ads/ فقط.
+        result.path_pattern_matched
+    }
+
+    /// محددات تجميلية منطبقة على مضيف (عام + خاص − استثناءات،
+    /// مع generichide/specifichide داخل المحرك).
+    pub fn cosmetic_selectors(&self, host: &str) -> Vec<String> {
+        self.engine.cosmetic_selectors(host)
+    }
+
+    /// قواعد إجرائية `:has-text` منطبقة (TEAM9).
+    pub fn procedural_rules(&self, host: &str) -> Vec<&onyx_rust_adblock::ProceduralRule> {
+        self.engine.procedural_rules(host)
     }
 
     pub fn scriptlets_for(&self, host: &str) -> Vec<&ScriptletRule> {
+        let allowed_names: Vec<&str> = self
+            .engine
+            .scriptlets_for(host)
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
         self.scriptlets
             .iter()
-            .filter(|r| domains_apply(&r.domains, &r.excluded_domains, host))
+            .filter(|r| {
+                allowed_names.contains(&r.name.as_str())
+                    && domains_apply(&r.domains, &r.excluded_domains, host)
+            })
             .collect()
     }
 
@@ -450,12 +520,39 @@ impl FilterEngine {
                 ))
             );
         }
+        // إجرائية :has-text (TEAM9): إخفاء عنصر يطابق
+        // المحدد ونصه يحتوي النص، عند الحقن وDOMContentLoaded
+        // ومع تغيّرات DOM مخنوقة 250ms. المحدد/النص يمران
+        // js_string فلا كسر سلسلة؛ محدد فاسد في الصفحة
+        // يبتلعه try لكل قاعدة وحده.
+        if cosmetic {
+            let procedural = self.procedural_rules(host);
+            if !procedural.is_empty() {
+                let rules_js: Vec<String> = procedural
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "[{},{}]",
+                            js_string(&p.base_selector),
+                            js_string(&p.has_text)
+                        )
+                    })
+                    .collect();
+                js += &format!(
+                    "window.__onyx_procedural=[{}];function __onyxProcedural(){{try{{window.__onyx_procedural.forEach(function(r){{try{{document.querySelectorAll(r[0]).forEach(function(el){{if(el.textContent&&el.textContent.indexOf(r[1])!==-1){{el.style.setProperty('display','none','important');}}}});}}catch(e){{}}}});}}catch(e){{}}}}__onyxProcedural();document.addEventListener('DOMContentLoaded',__onyxProcedural);try{{var __onyxProcTimer=0;new MutationObserver(function(){{if(__onyxProcTimer)return;__onyxProcTimer=setTimeout(function(){{__onyxProcTimer=0;__onyxProcedural();}},250);}}).observe(document.documentElement,{{childList:true,subtree:true}});}}catch(e){{}}\n",
+                    rules_js.join(",")
+                );
+            }
+        }
         for sc in if cosmetic {
             self.scriptlets_for(host)
         } else {
             Vec::new()
         } {
-            if sc.name == "set-constant" && sc.args.len() >= 2 {
+            if sc.name == "noeval" {
+                // uBO noeval: eval يرمي بدل التنفيذ.
+                js += "try{window.eval=function(){throw new Error('noeval');};window.__onyx_scriptlet=\"noeval\";}catch(e){window.__onyx_scriptlet_error=String(e);}\n";
+            } else if sc.name == "set-constant" && sc.args.len() >= 2 {
                 js += &format!(
                     "try{{Object.defineProperty(window,{0},{{value:{1},writable:false,configurable:true}});window.__onyx_scriptlet={0};}}catch(e){{window.__onyx_scriptlet_error=String(e);}}\n",
                     js_string(&sc.args[0]),
@@ -475,26 +572,6 @@ impl FilterEngine {
     }
 }
 
-/// (شاملة، مستثناة): `~example.com##.x` عام إلا example.com
-/// لا العكس (S23-07).
-fn split_domains(s: &str) -> (Vec<String>, Vec<String>) {
-    let mut inc = Vec::new();
-    let mut exc = Vec::new();
-    for d in s.split(',').map(|d| d.trim()).filter(|d| !d.is_empty()) {
-        if let Some(rest) = d.strip_prefix('~') {
-            exc.push(rest.to_lowercase());
-        } else {
-            inc.push(d.to_lowercase());
-        }
-    }
-    (inc, exc)
-}
-fn domains_apply(domains: &[String], excluded: &[String], host: &str) -> bool {
-    if excluded.iter().any(|d| host_matches(host, d)) {
-        return false;
-    }
-    domains.is_empty() || domains.iter().any(|d| host_matches(host, d))
-}
 /// هروب سلسلة JS بصيغة JSON آمنة (لا صيغة Rust Debug).
 fn js_string(s: &str) -> String {
     let mut out = String::from("\"");
@@ -521,106 +598,10 @@ fn js_literal(v: &str) -> String {
     }
 }
 
-/// مطابقة نمط ABP مبسطة: ||نطاق^ ، |بداية، نهاية|، * بديل،
-/// ^ فاصل (غير أبجدي رقمي أو نهاية).
+/// مطابقة نمط ABP (||نطاق^، |بداية، نهاية|، * بديل، ^ فاصل)
+/// — تنفيذها في `crates/adblock`، بلا حساسية حالة هنا.
 pub fn pattern_matches(pattern: &str, url: &str) -> bool {
-    let url_l = url.to_lowercase();
-    if let Some(rest) = pattern.strip_prefix("||") {
-        let host = host_of(url);
-        let (domain, tail) = match rest.find(['^', '/', '*']) {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, ""),
-        };
-        if !host_matches(&host, &domain.to_lowercase()) {
-            return false;
-        }
-        if tail.is_empty() || tail == "^" {
-            return true;
-        }
-        let host_end = url_l.find(&host).map(|i| i + host.len()).unwrap_or(0);
-        let path_start = url_l[host_end..]
-            .find('/')
-            .map(|i| host_end + i)
-            .unwrap_or(url_l.len());
-        // ||example.com^/ads/* : ^ فاصل قبل المسار.
-        let tail = tail.strip_prefix('^').unwrap_or(tail);
-        return wildcard_match(&tail.to_lowercase(), &url_l[path_start..]);
-    }
-    if let Some(rest) = pattern.strip_prefix('|') {
-        return wildcard_match(&rest.to_lowercase(), &url_l);
-    }
-    // نمط جزئي في أي موضع
-    wildcard_match(&format!("*{}*", pattern.to_lowercase()), &url_l)
-}
-
-fn wildcard_match(pattern: &str, text: &str) -> bool {
-    // ^ = فاصل أو نهاية؛ نحوّل لفحص بسيط بتقسيم على *
-    let mut pos = 0usize;
-    let parts: Vec<&str> = pattern.split('*').collect();
-    for (i, part) in parts.iter().enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        if i == 0 && !pattern.starts_with('*') {
-            if !separator_match_at(part, text, 0) {
-                return false;
-            }
-            pos = part.chars().filter(|c| *c != '^').count();
-            continue;
-        }
-        // ابحث عن الجزء من pos
-        let mut found = None;
-        let mut start = pos;
-        while start <= text.len() {
-            if separator_match_at(part, text, start) {
-                found = Some(start);
-                break;
-            }
-            start += text[start..]
-                .chars()
-                .next()
-                .map(|c| c.len_utf8())
-                .unwrap_or(1);
-        }
-        match found {
-            Some(s) => pos = s + part.chars().filter(|c| *c != '^').count(),
-            None => return false,
-        }
-    }
-    if !pattern.ends_with('*') {
-        // آخر جزء يجب أن ينتهي عند نهاية النص (أو ^ أخيرة = فاصل/نهاية)
-        let last = parts.last().copied().unwrap_or("");
-        if last.ends_with('^') {
-            return pos >= text.len() || !text[pos..].chars().next().unwrap().is_alphanumeric();
-        }
-        return pos == text.len()
-            || pattern.contains('*') && pos <= text.len() && {
-                // نمط بلا * أخيرة لكن بمطابقة جزئية مغلّفة أصلًا
-                true
-            };
-    }
-    true
-}
-fn separator_match_at(part: &str, text: &str, start: usize) -> bool {
-    let mut ti = start;
-    for pc in part.chars() {
-        if pc == '^' {
-            if ti >= text.len() {
-                continue;
-            }
-            let tc = text[ti..].chars().next().unwrap();
-            if tc.is_alphanumeric() || tc == '_' || tc == '-' || tc == '.' || tc == '%' {
-                return false;
-            }
-            ti += tc.len_utf8();
-        } else {
-            if ti >= text.len() || !text[ti..].starts_with(pc) {
-                return false;
-            }
-            ti += pc.len_utf8();
-        }
-    }
-    true
+    onyx_rust_adblock::pattern_matches(pattern, url, false)
 }
 
 /// إعدادات Shields لموقع واحد كما تعرضها اللوحة (منظر محسوم
@@ -1839,14 +1820,34 @@ mod s23_tests {
 
     #[test]
     fn unknown_option_rule_skipped_and_caret_path() {
+        // TEAM9: redirect صار منفذًا فيحجب (المضيف يلغي
+        // لعدم خدمة مورد بديل عبر FFI)؛ csp يبقى مجهولًا.
         let mut e = FilterEngine::default();
-        e.add_list("||ads.example^$redirect=noop.js\n");
+        e.add_list("||ads.example^$csp=script-src 'none'\n");
         assert!(!e.should_block(
             "https://ads.example/x.js",
             "https://news.example/",
             ResourceType::Script,
             AdBlockMode::Aggressive
         ));
+        let mut e = FilterEngine::default();
+        e.add_list("||ads.example^$redirect=noop.js\n");
+        assert!(e.should_block(
+            "https://ads.example/x.js",
+            "https://news.example/",
+            ResourceType::Script,
+            AdBlockMode::Aggressive
+        ));
+        assert_eq!(
+            e.check(
+                "https://ads.example/x.js",
+                "https://news.example/",
+                ResourceType::Script
+            )
+            .redirect
+            .as_deref(),
+            Some("noop.js")
+        );
         assert!(pattern_matches(
             "||example.com^/ads/*",
             "https://example.com/ads/banner.js"
@@ -2135,5 +2136,260 @@ mod c6_tests {
         let js = e.injection_js_for_site("example.com", true, &disabled);
         assert!(!js.contains(".ad-banner"));
         assert!(!js.contains("globalPrivacyControl"));
+    }
+}
+
+#[cfg(test)]
+mod team8_adblock_tests {
+    use super::*;
+
+    #[test]
+    fn cname_uncloaking_through_shields_surface() {
+        let mut e = FilterEngine::default();
+        e.add_list("||tracker.example^\n");
+        let fp = "https://news.example/article";
+        let url = "https://cdn.news.example/t.js";
+        // بلا حلّال حي: لا فكّ ولا حجب (طرف أول ظاهريًا).
+        assert!(!e.should_block(url, fp, ResourceType::Script, AdBlockMode::Standard));
+        assert!(!e.should_block_with_cname(
+            url,
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Standard,
+            &NoopCnameResolver
+        ));
+        // بحلّال محقون (اختباري هنا؛ الحي من المضيف لاحقًا):
+        // الكنسي متعقب طرف ثالث فيُحجب حتى بالوضع القياسي.
+        let resolver = MapCnameResolver::from_pairs([("cdn.news.example", "tracker.example")]);
+        assert!(e.should_block_with_cname(
+            url,
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Standard,
+            &resolver
+        ));
+        // وضع السماح يغلب الفكّ أيضًا.
+        assert!(!e.should_block_with_cname(
+            url,
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Allow,
+            &resolver
+        ));
+    }
+
+    #[test]
+    fn cname_wait_only_for_cloaking_candidate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct Recording {
+            waiting: AtomicUsize,
+            plain: AtomicUsize,
+        }
+        impl CnameResolver for Recording {
+            fn resolve_cname(&self, _host: &str) -> Option<String> {
+                self.plain.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            fn resolve_cname_waiting(
+                &self,
+                _host: &str,
+                _budget: std::time::Duration,
+            ) -> Option<String> {
+                self.waiting.fetch_add(1, Ordering::Relaxed);
+                Some("tracker.example".to_string())
+            }
+        }
+        let mut e = FilterEngine::default();
+        e.add_list("||tracker.example^\n");
+        let resolver = Recording::default();
+        // مرشح إخفاء: نطاق فرعي من نطاق الصفحة -> انتظار.
+        assert!(e.should_block_with_cname(
+            "https://cdn.news.example/t.js",
+            "https://news.example/article",
+            ResourceType::Script,
+            AdBlockMode::Standard,
+            &resolver
+        ));
+        // قفزتا السلسلة تنتظران ضمن الميزانية الكلية نفسها.
+        let waiting_after_candidate = resolver.waiting.load(Ordering::Relaxed);
+        assert!(waiting_after_candidate >= 1);
+        // TEAM10: طرف ثالث فرعي ينتظر أيضًا فيُحسم أول
+        // طلب مموّه بدل مروره قبل الكاش.
+        assert!(e.should_block_with_cname(
+            "https://cdn.vendor.example/t.js",
+            "https://news.example/article",
+            ResourceType::Script,
+            AdBlockMode::Standard,
+            &resolver
+        ));
+        assert!(resolver.waiting.load(Ordering::Relaxed) > waiting_after_candidate);
+        // قمة نطاق طرف ثالث: لا انتظار، كاش/خلفية فقط.
+        let waiting_after_subdomain = resolver.waiting.load(Ordering::Relaxed);
+        assert!(!e.should_block_with_cname(
+            "https://vendor.example/t.js",
+            "https://news.example/article",
+            ResourceType::Script,
+            AdBlockMode::Standard,
+            &resolver
+        ));
+        assert_eq!(
+            resolver.waiting.load(Ordering::Relaxed),
+            waiting_after_subdomain
+        );
+        assert!(resolver.plain.load(Ordering::Relaxed) >= 1);
+        // PSL: مرشح تحت co.uk أيضًا.
+        assert!(is_cloaking_candidate(
+            "https://cdn.bbc.co.uk/t.js",
+            "https://www.bbc.co.uk/news"
+        ));
+        assert!(!is_cloaking_candidate(
+            "https://alice.github.io/t.js",
+            "https://bob.github.io/"
+        ));
+    }
+
+    #[test]
+    fn decide_full_redirect_rewrite_unknown_and_modes() {
+        let mut e = FilterEngine::default();
+        e.add_list(
+            "||ads.example^$redirect=noop.js\n||pix.example^$redirect=1x1.gif\n||odd.example^$redirect=no-such-thing.js\n||news.example^$removeparam=utm_*\n||plain.example^\n",
+        );
+        let fp = "https://news.example/article";
+        match e.decide_full(
+            "https://ads.example/x.js",
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Standard,
+            "GET",
+        ) {
+            ShieldsDecision::Redirect(r) => {
+                assert_eq!(r.name, "noop.js");
+                assert_eq!(r.mime, "application/javascript");
+            }
+            other => panic!("expected redirect, got {other:?}"),
+        }
+        match e.decide_full(
+            "https://pix.example/p.gif",
+            fp,
+            ResourceType::Image,
+            AdBlockMode::Standard,
+            "GET",
+        ) {
+            ShieldsDecision::Redirect(r) => assert_eq!(r.mime, "image/gif"),
+            other => panic!("expected gif redirect, got {other:?}"),
+        }
+        assert_eq!(
+            e.decide_full(
+                "https://odd.example/x.js",
+                fp,
+                ResourceType::Script,
+                AdBlockMode::Standard,
+                "GET"
+            ),
+            ShieldsDecision::BlockUnknownRedirect("no-such-thing.js".to_string())
+        );
+        assert_eq!(
+            e.decide_full(
+                "https://plain.example/x.js",
+                fp,
+                ResourceType::Script,
+                AdBlockMode::Standard,
+                "GET"
+            ),
+            ShieldsDecision::Block
+        );
+        // removeparam طرف أول يعيد الكتابة في القياسي،
+        // ولا يمس POST، ووضع السماح يلغي الكل.
+        assert_eq!(
+            e.decide_full(
+                "https://news.example/a?utm_source=x&id=7",
+                fp,
+                ResourceType::Document,
+                AdBlockMode::Standard,
+                "GET"
+            ),
+            ShieldsDecision::Rewrite("https://news.example/a?id=7".to_string())
+        );
+        assert_eq!(
+            e.decide_full(
+                "https://news.example/a?utm_source=x&id=7",
+                fp,
+                ResourceType::XmlHttpRequest,
+                AdBlockMode::Standard,
+                "POST"
+            ),
+            ShieldsDecision::Continue
+        );
+        assert_eq!(
+            e.decide_full(
+                "https://ads.example/x.js",
+                fp,
+                ResourceType::Script,
+                AdBlockMode::Allow,
+                "GET"
+            ),
+            ShieldsDecision::Continue
+        );
+    }
+
+    #[test]
+    fn decide_full_cname_redirect_and_rewrite() {
+        let mut e = FilterEngine::default();
+        e.add_list("||tracker.example^$redirect=noop.js\n||metrics.example^$removeparam=uid\n");
+        let resolver = MapCnameResolver::from_pairs([
+            ("cdn.news.example", "tracker.example"),
+            ("stats.news.example", "metrics.example"),
+        ]);
+        let fp = "https://news.example/article";
+        match e.decide_full_with_cname(
+            "https://cdn.news.example/t.js",
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Standard,
+            "GET",
+            &resolver,
+        ) {
+            ShieldsDecision::Redirect(r) => assert_eq!(r.name, "noop.js"),
+            other => panic!("expected cname redirect, got {other:?}"),
+        }
+        assert_eq!(
+            e.decide_full_with_cname(
+                "https://stats.news.example/p?uid=9&keep=1",
+                fp,
+                ResourceType::Image,
+                AdBlockMode::Standard,
+                "GET",
+                &resolver
+            ),
+            ShieldsDecision::Rewrite("https://stats.news.example/p?keep=1".to_string())
+        );
+    }
+
+    #[test]
+    fn procedural_and_noeval_injection() {
+        let mut e = FilterEngine::default();
+        e.add_list("news.example##.ad:has-text(Sponsored)\n##+js(noeval)\n##+js(unknown-thing)\n");
+        let js = e.injection_js("news.example", false, true);
+        assert!(js.contains("__onyx_procedural"), "{js}");
+        assert!(js.contains("\".ad\"") && js.contains("\"Sponsored\""));
+        assert!(js.contains("noeval"));
+        // الإجرائية لا تدخل كتلة CSS.
+        assert!(!js.contains(":has-text"));
+        // scriptlet بلا تنفيذ يُعدّ ظاهرًا.
+        assert_eq!(e.stats().unsupported_scriptlet_rules, 1);
+        assert_eq!(e.stats().procedural_rules, 1);
+    }
+
+    #[test]
+    fn engine_stats_and_mirror_stay_in_sync() {
+        let mut e = FilterEngine::default();
+        e.add_list("||tracker.example^\n||a.example^$redirect=noop.js\n##.ad-box\n");
+        assert_eq!(e.rule_count(), 2);
+        assert_eq!(e.stats().unsupported_lines, 0);
+        assert_eq!(e.stats().redirect_rules, 1);
+        assert_eq!(e.skipped_lines, 0);
+        assert_eq!(e.cosmetic.len(), 1);
+        assert_eq!(e.cosmetic_selectors("news.example"), vec![".ad-box"]);
     }
 }

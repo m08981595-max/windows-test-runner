@@ -15,16 +15,23 @@ use std::time::{Duration, Instant};
 
 use onyx_rust_shields::{AdBlockMode, CookieBlockMode, HttpsUpgradeMode};
 
+use crate::cname_dns::SystemCnameResolver;
 use crate::engine::{EngineBoundary, EngineRequest, EngineTabId, RequestDecision};
 use crate::omnibox::resolve_input;
 use crate::profile::SearchEngine;
-use crate::shields_engine::{https_upgrade, strip_cookie_header, FilterEngine, ResourceType};
+use crate::shields_engine::{
+    https_upgrade, strip_cookie_header, FilterEngine, ResourceType, ShieldsDecision,
+};
 
 /// نواة الحدود: محرك فلاتر + عدّادات لكل موقع بلا عدّ مسبق
 /// مزدوج (نفس الرابط على نفس الموقع خلال ثانيتين = مرة،
 /// إصلاح R-04) + حالة تبويبات مرآة لمعرّفات المضيف.
 pub struct BoundaryCore {
     engine: FilterEngine,
+    /// حلّال CNAME الحي المحلي لمسار طلبات stage7
+    /// (`cname_dns`): كاش غير حاجب، استعلام DNS سلكي
+    /// للنظام في الخلفية، فشل مفتوح دائمًا.
+    cname_resolver: SystemCnameResolver,
     custom_filters: String,
     site_counts: HashMap<String, u64>,
     recent_blocks: HashMap<(String, String), Instant>,
@@ -37,6 +44,7 @@ impl Default for BoundaryCore {
     fn default() -> Self {
         BoundaryCore {
             engine: FilterEngine::bundled(),
+            cname_resolver: SystemCnameResolver::from_system(),
             custom_filters: String::new(),
             site_counts: HashMap::new(),
             recent_blocks: HashMap::new(),
@@ -98,6 +106,85 @@ impl BoundaryCore {
     }
 }
 
+impl BoundaryCore {
+    /// قرار طلب مع فك CNAME حي لمسار stage7 وحده حتى لا
+    /// يتغير سلوك مضيفي المراحل الأقدم صامتًا. بوابات
+    /// عدم الاستعلام: تنقّل رئيسي، وضع Allow، مضيف
+    /// الطلب هو مضيف الصفحة نفسه (أصول الموقع نفسه لا
+    /// تُستعلم؛ النطاق الفرعي المموّه يُستعلم وهو مقصد
+    /// الفكّ)، وحسم مباشر داخل المحرك قبل أي استعلام.
+    /// الحلّال بانتظار محدود: غياب الكاش ينتظر امتلاءه
+    /// ضمن حدّ زمني قصير، فأول طلب لمضيف مموّه يُحسم
+    /// بقرار الكنسي نفسه (حجبًا إن طابق قاعدة) لا يمر
+    /// صامتًا — سلوك فريق adblock المطلوب (TEAM9).
+    pub fn decide_request_with_cname(&mut self, request: &EngineRequest) -> RequestDecision {
+        self.decide_request_inner(request, true)
+    }
+
+    fn decide_request_inner(
+        &mut self,
+        request: &EngineRequest,
+        use_cname: bool,
+    ) -> RequestDecision {
+        // المدخل الثنائي القديم: redirect/المجهول حجب،
+        // وإعادة الكتابة مرور بلا تغيير (مضيف قديم لا
+        // يطبقها — المضيف الحي يستعمل القرار الكامل).
+        match self.decide_request_full(request, "GET", use_cname) {
+            ShieldsDecision::Block
+            | ShieldsDecision::BlockUnknownRedirect(_)
+            | ShieldsDecision::Redirect(_) => RequestDecision::Block,
+            ShieldsDecision::Continue | ShieldsDecision::Rewrite(_) => RequestDecision::Continue,
+        }
+    }
+
+    /// قرار كامل للمضيف الحي (TEAM10): redirect يُخدم
+    /// محليًا وremoveparam يعيد كتابة الرابط، مع CNAME
+    /// حي وطريقة HTTP حقيقية لقواعد `$method=`.
+    pub fn decide_request_full(
+        &mut self,
+        request: &EngineRequest,
+        method: &str,
+        use_cname: bool,
+    ) -> ShieldsDecision {
+        if request.is_navigation {
+            return ShieldsDecision::Continue;
+        }
+        let rtype = match request.resource_type.as_str() {
+            "script" => ResourceType::Script,
+            "image" => ResourceType::Image,
+            "stylesheet" => ResourceType::Stylesheet,
+            "xmlhttprequest" => ResourceType::XmlHttpRequest,
+            "subdocument" => ResourceType::SubDocument,
+            "document" => ResourceType::Document,
+            "font" => ResourceType::Font,
+            "media" => ResourceType::Media,
+            _ => ResourceType::Other,
+        };
+        let mode = match request.ads_mode {
+            0 => AdBlockMode::Aggressive,
+            2 => AdBlockMode::Allow,
+            _ => AdBlockMode::Standard,
+        };
+        if use_cname
+            && mode != AdBlockMode::Allow
+            && crate::shields_engine::host_of(&request.url)
+                != crate::shields_engine::host_of(&request.first_party_url)
+        {
+            self.engine.decide_full_with_cname(
+                &request.url,
+                &request.first_party_url,
+                rtype,
+                mode,
+                method,
+                &self.cname_resolver,
+            )
+        } else {
+            self.engine
+                .decide_full(&request.url, &request.first_party_url, rtype, mode, method)
+        }
+    }
+}
+
 impl EngineBoundary for BoundaryCore {
     type Error = String;
     fn create_tab(&mut self, _url: &str) -> Result<EngineTabId, String> {
@@ -127,32 +214,7 @@ impl EngineBoundary for BoundaryCore {
         Ok(())
     }
     fn decide_request(&mut self, request: &EngineRequest) -> RequestDecision {
-        if request.is_navigation {
-            return RequestDecision::Continue;
-        }
-        let rtype = match request.resource_type.as_str() {
-            "script" => ResourceType::Script,
-            "image" => ResourceType::Image,
-            "stylesheet" => ResourceType::Stylesheet,
-            "xmlhttprequest" => ResourceType::XmlHttpRequest,
-            "subdocument" => ResourceType::SubDocument,
-            "font" => ResourceType::Font,
-            "media" => ResourceType::Media,
-            _ => ResourceType::Other,
-        };
-        let mode = match request.ads_mode {
-            0 => AdBlockMode::Aggressive,
-            2 => AdBlockMode::Allow,
-            _ => AdBlockMode::Standard,
-        };
-        if self
-            .engine
-            .should_block(&request.url, &request.first_party_url, rtype, mode)
-        {
-            RequestDecision::Block
-        } else {
-            RequestDecision::Continue
-        }
+        self.decide_request_inner(request, false)
     }
     fn suspend_tab(&mut self, _tab: EngineTabId) -> Result<bool, String> {
         Ok(false)
@@ -194,7 +256,65 @@ unsafe fn write_out(text: &str, out: *mut c_char, cap: c_int) -> c_int {
     n as c_int
 }
 
+/// سقف صريح لخرج حقن التنقّل الديناميكي (TF-05):
+/// فلاتر مستخدم كبيرة تتجاوز بفر 64KiB القديم فتُحقن
+/// كاملة حتى هذا السقف، وفوقه فشل معلن -2 لا صمت ولا
+/// قصّ. 64MiB أضعاف أي قائمة تجميل واقعية لموقع واحد.
+pub const LINK_NAVIGATION_MAX_BYTES: usize = 64 << 20;
+/// سقف صريح لخرج قصّ التاريخ الديناميكي (TF-06):
+/// التطبيع يمدد أسطر الرابط-وحده، فلا بفر مشتق من حجم
+/// الداخل؛ فوق السقف فشل معلن والمضيف يبقي أسطره.
+pub const LINK_HISTORY_PRUNE_MAX_BYTES: usize = 256 << 20;
+
+/// تخصيص خرج ديناميكي يملكه Rust ويحرره المضيف بـ
+/// [`onyx_link_free`] بنفس الطول. فارغ صالح = مؤشر غير
+/// فارغ بطول 0؛ الفشل = مؤشر فارغ وحالة صريحة
+/// (-2 فوق السقف، -1 تخصيص/طول غير صالح).
+unsafe fn alloc_out(
+    text: &str,
+    max_bytes: usize,
+    len_out: *mut i64,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let set = |len: i64, status: c_int| unsafe {
+        if !len_out.is_null() {
+            *len_out = len;
+        }
+        if !status_out.is_null() {
+            *status_out = status;
+        }
+    };
+    if text.len() > max_bytes || text.len() > i64::MAX as usize - 1 {
+        set(0, -2);
+        return std::ptr::null_mut();
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    if buf.try_reserve_exact(text.len() + 1).is_err() {
+        set(0, -1);
+        return std::ptr::null_mut();
+    }
+    buf.extend_from_slice(text.as_bytes());
+    buf.push(0);
+    let len = text.len() as i64;
+    let ptr = Box::leak(buf.into_boxed_slice()).as_mut_ptr() as *mut c_char;
+    set(len, 0);
+    ptr
+}
+
+/// تحرير خرج [`alloc_out`] بنفس الطول الذي أُعيد معه.
+/// فارغ آمن؛ طول سالب لا يحرر شيئًا (عقد المضيف أن
+/// يمرر الطول المعاد حرفيًا).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_link_free(ptr: *mut c_char, len: i64) {
+    if ptr.is_null() || len < 0 {
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len as usize + 1) };
+    drop(unsafe { Box::from_raw(slice as *mut [u8]) });
+}
+
 /// 1 = احجب، 0 = اسمح. `custom_filters` نص قوائم المستخدم.
+/// هذا المدخل بلا فك CNAME لمضيفي المراحل الأقدم.
 #[no_mangle]
 pub unsafe extern "C" fn onyx_shields_decide(
     url: *const c_char,
@@ -202,6 +322,50 @@ pub unsafe extern "C" fn onyx_shields_decide(
     resource_type: *const c_char,
     ads_mode: c_int,
     custom_filters: *const c_char,
+) -> c_int {
+    unsafe {
+        shields_decide_inner(
+            url,
+            first_party_url,
+            resource_type,
+            ads_mode,
+            custom_filters,
+            false,
+        )
+    }
+}
+
+/// كـ[`onyx_shields_decide`] مع فك إخفاء CNAME حي محلي
+/// (`cname_dns`) — مستدعيه الوحيد مسار طلبات stage7
+/// (`OnBeforeResourceLoad`). الحلّال غير حاجب وفشل
+/// DNS مفتوح، فلا طلب يتجمد ولا حجب يُخترع من خطأ.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_shields_decide_cname(
+    url: *const c_char,
+    first_party_url: *const c_char,
+    resource_type: *const c_char,
+    ads_mode: c_int,
+    custom_filters: *const c_char,
+) -> c_int {
+    unsafe {
+        shields_decide_inner(
+            url,
+            first_party_url,
+            resource_type,
+            ads_mode,
+            custom_filters,
+            true,
+        )
+    }
+}
+
+unsafe fn shields_decide_inner(
+    url: *const c_char,
+    first_party_url: *const c_char,
+    resource_type: *const c_char,
+    ads_mode: c_int,
+    custom_filters: *const c_char,
+    use_cname: bool,
 ) -> c_int {
     let request = EngineRequest {
         tab: EngineTabId(0),
@@ -214,11 +378,113 @@ pub unsafe extern "C" fn onyx_shields_decide(
     let custom = unsafe { cstr(custom_filters) };
     with_core(|core| {
         core.set_custom_filters(&custom);
-        match core.decide_request(&request) {
+        let decision = if use_cname {
+            core.decide_request_with_cname(&request)
+        } else {
+            core.decide_request(&request)
+        };
+        match decision {
             RequestDecision::Block => 1,
             _ => 0,
         }
     })
+}
+
+/// كتابة بايتات ثنائية (جسم مورد redirect قد يحمل
+/// أصفارًا) بلا اقتطاع صامت: -2 تجاوز البفر صراحة.
+unsafe fn write_bytes_out(bytes: &[u8], out: *mut c_char, cap: c_int) -> c_int {
+    if out.is_null() || cap <= 0 {
+        return -1;
+    }
+    if bytes.len() >= cap as usize {
+        return -2;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
+        *out.add(bytes.len()) = 0;
+    }
+    bytes.len() as c_int
+}
+
+/// قرار Shields كامل للمضيف الحي (TEAM10-ADBLOCK-HOST).
+/// الرموز: 0 مرور، 1 حجب، 2 redirect (الجسم الثنائي
+/// في `out` وطوله في `out_len`، والنوع في `mime_out`،
+/// والاسم الكنسي في `name_out`)، 3 إعادة كتابة
+/// removeparam (الرابط
+/// الجديد في `out`)، 4 حجب لمورد redirect غير معروف
+/// (الاسم في `name_out` للسجل)، سالب = فشل بفر صريح
+/// (-2 تجاوز) فيحجب المضيف redirect ويمرّر إعادة
+/// الكتابة بلا تغيير مع سجل، لا قصّ صامت.
+/// `use_cname` غير الصفر = فك CNAME حي كما
+/// [`onyx_shields_decide_cname`]. الإطار الرئيسي يمرر
+/// نوع `document` ويطبق المضيف إعادة الكتابة وحدها.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn onyx_shields_decide_full(
+    url: *const c_char,
+    first_party_url: *const c_char,
+    resource_type: *const c_char,
+    ads_mode: c_int,
+    custom_filters: *const c_char,
+    method: *const c_char,
+    use_cname: c_int,
+    out: *mut c_char,
+    out_cap: c_int,
+    out_len: *mut c_int,
+    mime_out: *mut c_char,
+    mime_cap: c_int,
+    name_out: *mut c_char,
+    name_cap: c_int,
+) -> c_int {
+    let request = EngineRequest {
+        tab: EngineTabId(0),
+        url: unsafe { cstr(url) },
+        first_party_url: unsafe { cstr(first_party_url) },
+        resource_type: unsafe { cstr(resource_type) },
+        is_navigation: false,
+        ads_mode,
+    };
+    let custom = unsafe { cstr(custom_filters) };
+    let method = unsafe { cstr(method) };
+    let decision = with_core(|core| {
+        core.set_custom_filters(&custom);
+        core.decide_request_full(&request, &method, use_cname != 0)
+    });
+    match decision {
+        ShieldsDecision::Continue => 0,
+        ShieldsDecision::Block => 1,
+        ShieldsDecision::BlockUnknownRedirect(name) => {
+            let _ = unsafe { write_out(&name, name_out, name_cap) };
+            4
+        }
+        ShieldsDecision::Redirect(resource) => {
+            if unsafe { write_out(resource.mime, mime_out, mime_cap) } < 0
+                || unsafe { write_out(resource.name, name_out, name_cap) } < 0
+            {
+                return -2;
+            }
+            let n = unsafe { write_bytes_out(resource.body, out, out_cap) };
+            if n < 0 {
+                n
+            } else {
+                if !out_len.is_null() {
+                    unsafe { *out_len = n };
+                }
+                2
+            }
+        }
+        ShieldsDecision::Rewrite(rewritten) => {
+            let n = unsafe { write_out(&rewritten, out, out_cap) };
+            if n < 0 {
+                n
+            } else {
+                if !out_len.is_null() {
+                    unsafe { *out_len = n };
+                }
+                3
+            }
+        }
+    }
 }
 
 /// GPC الفعّال من جسر privacy (C6-FIX-HOST/REVSEC-07):
@@ -402,6 +668,7 @@ pub unsafe extern "C" fn onyx_omnibox_suggestions2(
         ("Permissions أذونات المواقع", "onyx://permissions"),
         ("Services خدمات ONYX", "onyx://services"),
         ("Clear data مسح بيانات التصفح", "onyx://clear-data"),
+        ("Host surfaces أسطح المضيف", "onyx://host-surfaces"),
     ]
     .iter()
     .map(|(t, u)| (t.to_string(), u.to_string()))
@@ -420,9 +687,17 @@ pub unsafe extern "C" fn onyx_omnibox_suggestions2(
             })
             .collect()
     };
-    let suggestions = crate::visual_parity::omnibox_suggestions_with_tabs(
-        &query, &history, &bookmarks, &internal, &open_tabs,
-    );
+    // TEAM9/VIS-12: خاصة بنيويًا بلا سجل/إشارات:
+    // history_tsv فارغ sentinel من مدخل الخاصة
+    // وحده (انظر onyx_omnibox_suggestions_private)
+    // فيُستدعى منطق الخاصة الذي لا يستقبلهما أصلًا.
+    let suggestions = if history_tsv.is_null() {
+        crate::visual_parity::omnibox_suggestions_private(&query, &internal, &open_tabs)
+    } else {
+        crate::visual_parity::omnibox_suggestions_with_tabs(
+            &query, &history, &bookmarks, &internal, &open_tabs,
+        )
+    };
     let mut text = String::new();
     for s in suggestions {
         let kind = match s.kind {
@@ -442,6 +717,29 @@ pub unsafe extern "C" fn onyx_omnibox_suggestions2(
         ));
     }
     unsafe { write_out(&text, out, cap) }
+}
+
+/// اقتراحات نافذة خاصة (VIS-12): لا معامل سجل ولا
+/// إشارات في التوقيع نفسه، فلا تسرب بقراءة كود؛
+/// تبويبات النافذة نفسها وصفحات داخلية وبحث فقط.
+/// المضيف الخاص ينادي هذه لا العامة.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_omnibox_suggestions_private(
+    query: *const c_char,
+    open_tabs_tsv: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    unsafe {
+        onyx_omnibox_suggestions2(
+            query,
+            std::ptr::null(),
+            std::ptr::null(),
+            open_tabs_tsv,
+            out,
+            cap,
+        )
+    }
 }
 
 // ---------- مرحلتا 4 و5: صفحات وأفعال وأذونات وإضافات ----------
@@ -634,8 +932,19 @@ pub unsafe extern "C" fn onyx_permission_decide(
     origin: *const c_char,
     cef_bits: c_int,
 ) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    // TEAM9: انتهاءات أذونات مؤقتة تُمسح قبل القرار
+    // وتُزال قواعدها من permissions.txt، فلا يحكم
+    // سماح منتهٍ طلبًا جديدًا.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    with_integration(|integration| {
+        integration.host_permission_sweep(std::path::Path::new(&dir), now)
+    });
     crate::pages_stage45::permission_decide(
-        std::path::Path::new(&unsafe { cstr(profile_dir) }),
+        std::path::Path::new(&dir),
         &unsafe { cstr(origin) },
         cef_bits as u32,
     )
@@ -657,6 +966,19 @@ pub unsafe extern "C" fn onyx_extension_scripts_frame(
     unsafe { write_out(&js, out, cap) }
 }
 
+/// أسماء تنزيلات جارية محجوزة (مجلد، اسم): التفريد ضد
+/// ملفات القرص وحده لا يكفي، فتنزيلات متزامنة بنفس الاسم
+/// المقترح تأخذ كلها الاسم نفسه قبل أن يوجد أي ملف، ثم
+/// يفرّد Chromium الملفات الفعلية بصمت وتبقى سجلاتنا
+/// كلها باسم واحد لا يطابق ملفاتها (عيب كشفه اختبار
+/// الثبات SOAK-01). الحجز يُحرَّر عند انتهاء التنزيل أو
+/// إلغائه عبر `onyx_release_download_name`.
+fn reserved_download_names() -> &'static Mutex<std::collections::HashSet<(String, String)>> {
+    static RESERVED: std::sync::OnceLock<Mutex<std::collections::HashSet<(String, String)>>> =
+        std::sync::OnceLock::new();
+    RESERVED.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn onyx_safe_download_name(
     suggested: *const c_char,
@@ -666,7 +988,7 @@ pub unsafe extern "C" fn onyx_safe_download_name(
     cap: c_int,
 ) -> c_int {
     let dir = unsafe { cstr(download_dir) };
-    let existing: Vec<String> = std::fs::read_dir(&dir)
+    let mut existing: Vec<String> = std::fs::read_dir(&dir)
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -675,8 +997,35 @@ pub unsafe extern "C" fn onyx_safe_download_name(
         .unwrap_or_default();
     let safe =
         crate::data_stage4::safe_file_name(&unsafe { cstr(suggested) }, &unsafe { cstr(url) });
-    let unique = crate::data_stage4::unique_file_name(&safe, &existing);
+    let unique = {
+        let mut reserved = reserved_download_names()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        existing.extend(
+            reserved
+                .iter()
+                .filter(|(d, _)| *d == dir)
+                .map(|(_, n)| n.clone()),
+        );
+        let unique = crate::data_stage4::unique_file_name(&safe, &existing);
+        reserved.insert((dir.clone(), unique.clone()));
+        unique
+    };
     unsafe { write_out(&unique, out, cap) }
+}
+
+/// تحرير حجز اسم تنزيل انتهى/أُلغي (SOAK-01). اسم غير
+/// محجوز لا أثر له.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_release_download_name(
+    download_dir: *const c_char,
+    name: *const c_char,
+) {
+    let dir = unsafe { cstr(download_dir) };
+    let name = unsafe { cstr(name) };
+    if let Ok(mut reserved) = reserved_download_names().lock() {
+        reserved.remove(&(dir, name));
+    }
 }
 
 #[no_mangle]
@@ -1010,11 +1359,10 @@ pub unsafe extern "C" fn onyx_group_color(group_id: c_int, out_rgb: *mut u8) -> 
 // داخل integration.rs (فلاتر المستخدم لا تضيع، وموقع
 // Shields مطفأة لا يُحقن فيه شيء).
 
-static INTEGRATION: Mutex<Option<crate::integration::Integration>> = Mutex::new(None);
+// TEAM9: الحالة العالمية في integration.rs حتى
+// تراها صفحة host-surfaces نفسها (مصدر واحد).
 fn with_integration<R>(f: impl FnOnce(&mut crate::integration::Integration) -> R) -> R {
-    let mut guard = INTEGRATION.lock().unwrap_or_else(|e| e.into_inner());
-    let integration = guard.get_or_insert_with(crate::integration::Integration::new);
-    f(integration)
+    crate::integration::with_global_integration(f)
 }
 
 /// تنقّل رئيسي عبر LinkRuntime: إعدادات موقع محسومة
@@ -1039,6 +1387,35 @@ pub unsafe extern "C" fn onyx_link_navigation(
     meta_out: *mut c_char,
     meta_cap: c_int,
 ) -> c_int {
+    let (js, meta) = navigation_outcome(
+        host,
+        url,
+        site_fields,
+        shields_default_enabled,
+        gpc_user_enabled,
+        gpc_policy,
+        custom_filters,
+    );
+    let meta_n = unsafe { write_out(&meta, meta_out, meta_cap) };
+    if meta_n < 0 {
+        return meta_n;
+    }
+    unsafe { write_out(&js, out, cap) }
+}
+
+/// حساب تنقّل واحد مشترك بين صيغة البفر وصيغة
+/// التخصيص الديناميكي: لا إعادة حساب عند تجاوز حجم،
+/// فلا أثر جانبي مكرر في LinkRuntime.
+#[allow(clippy::too_many_arguments)]
+fn navigation_outcome(
+    host: *const c_char,
+    url: *const c_char,
+    site_fields: *const c_char,
+    shields_default_enabled: c_int,
+    gpc_user_enabled: c_int,
+    gpc_policy: c_int,
+    custom_filters: *const c_char,
+) -> (String, String) {
     let host = unsafe { cstr(host) };
     let url = unsafe { cstr(url) };
     let site_fields = unsafe { cstr(site_fields) };
@@ -1065,11 +1442,52 @@ pub unsafe extern "C" fn onyx_link_navigation(
         outcome.gpc_header.is_some() as c_int,
         outcome.psst_rules.len()
     );
-    let meta_n = unsafe { write_out(&meta, meta_out, meta_cap) };
-    if meta_n < 0 {
-        return meta_n;
+    (outcome.injection_js, meta)
+}
+
+/// TF-05: تنقّل بخرج ديناميكي بدل بفر المضيف الثابت
+/// 64KiB الذي كان يفشل صامتًا مع فلاتر كبيرة. يعيد
+/// مؤشر JS يحرره المضيف بـ`onyx_link_free(ptr, len)`
+/// بعد نسخه، وطوله في `len_out` وحالته في
+/// `status_out` (0 نجاح، -2 فوق سقف 64MiB، -1 فشل
+/// تخصيص/بيانات). الفشل مؤشر فارغ صريح يسجله المضيف
+/// `INJECTION_FFI_FAILED`، لا غياب حقن بلا أثر.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_link_navigation_alloc(
+    host: *const c_char,
+    url: *const c_char,
+    site_fields: *const c_char,
+    shields_default_enabled: c_int,
+    gpc_user_enabled: c_int,
+    gpc_policy: c_int,
+    custom_filters: *const c_char,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let (js, meta) = navigation_outcome(
+        host,
+        url,
+        site_fields,
+        shields_default_enabled,
+        gpc_user_enabled,
+        gpc_policy,
+        custom_filters,
+    );
+    if unsafe { write_out(&meta, meta_out, meta_cap) } < 0 {
+        unsafe {
+            if !len_out.is_null() {
+                *len_out = 0;
+            }
+            if !status_out.is_null() {
+                *status_out = -1;
+            }
+        }
+        return std::ptr::null_mut();
     }
-    unsafe { write_out(&outcome.injection_js, out, cap) }
+    unsafe { alloc_out(&js, LINK_NAVIGATION_MAX_BYTES, len_out, status_out) }
 }
 
 /// تبويب جديد عبر نموذج عدّاد NTP المترجم
@@ -1153,12 +1571,48 @@ pub unsafe extern "C" fn onyx_link_history_prune(
     unsafe { write_out(&pruned_text, out, cap) }
 }
 
-/// صفوف خدماتنا الست عشرة TSV ببواباتها الصريحة مهيأة
-/// من وجهتي بروفايل المستخدم (ترجمة/مساعد في
-/// `stage7.txt`)؛ وجهة Brave مرفوضة فبوابتها
-/// NeedsOwnService لا نجاح كاذب. يستدعيه المضيفان عند
-/// الإقلاع لملخص بوابات معلن، وصفحة onyx://services
-/// تعرض الصفوف نفسها للمستخدم.
+/// TF-06: قصّ تاريخ بخرج ديناميكي بدل بفر المضيف
+/// `text.size()+1024` الذي لا يتسع لتمدد تطبيع أسطر
+/// الرابط-وحده الكثيرة، وبلا تحويل حجم إلى `int`.
+/// يعيد مؤشر النص المقصوص يحرره المضيف
+/// بـ`onyx_link_free(ptr, len)`، وطوله في `len_out`
+/// وعدد المقصوص في `pruned_out` وحالته في
+/// `status_out` (0 نجاح، -2 فوق سقف 256MiB، -1 فشل
+/// تخصيص). الفشل مؤشر فارغ صريح: المضيف يبقي أسطره
+/// ويسجل `HISTORY_PRUNE_FFI_FAILED` كما كان.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_link_history_prune_alloc(
+    text: *const c_char,
+    now_unix: i64,
+    retention_days_pref: c_int,
+    len_out: *mut i64,
+    pruned_out: *mut i64,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let text = unsafe { cstr(text) };
+    let (pruned_text, pruned) = with_integration(|integration| {
+        integration.prune_history_text(&text, now_unix, retention_days_pref)
+    });
+    if !pruned_out.is_null() {
+        unsafe { *pruned_out = pruned as i64 };
+    }
+    unsafe {
+        alloc_out(
+            &pruned_text,
+            LINK_HISTORY_PRUNE_MAX_BYTES,
+            len_out,
+            status_out,
+        )
+    }
+}
+
+/// صفوف خدماتنا الست عشرة TSV ببواباتها الصريحة من
+/// قرارات المستخدم في `stage7.txt` نفسها التي تقرأها
+/// صفحة onyx://services (TF-10 `rows_with_decisions`):
+/// وجهة بلا قرار DisabledByDecision، وتفعيل بلا
+/// موافقة NeedsConsent (تظهر NeedsOwnService في TSV
+/// بمعنى `shell_gate`)، ووجهة Brave مرفوضة. يستدعيه
+/// المضيفان عند الإقلاع لملخص بوابات معلن.
 #[no_mangle]
 pub unsafe extern "C" fn onyx_link_services_rows(
     profile_dir: *const c_char,
@@ -1171,6 +1625,439 @@ pub unsafe extern "C" fn onyx_link_services_rows(
         crate::integration::services_rows_tsv(&rows)
     });
     unsafe { write_out(&tsv, out, cap) }
+}
+
+/// TF-08 خطاف حد البروفايل عند FFI: عزل حالة التكامل
+/// العابرة (LinkRuntime/تنزيلات/تهيئة خدمات). يستدعيه
+/// المضيفان عند تدمير نافذة خاصة، فلا تحكم حالة
+/// الخاصة بروفايلًا لاحقًا في العملية نفسها. الحدث
+/// التالي يعيد مزامنة ما يحتاجه من المضيف/القرص.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_link_reset_transient_state() {
+    with_integration(|integration| integration.reset_transient_state());
+}
+
+// ---------- TEAM9: أسطح المضيف + VIS حية ----------
+//
+// حدث سطح مضيف واحد ببروتوكول TSV صريح: `event` اسم
+// ثابت و`fields` حقول مفصولة بتاب بحسب الحدث، والخرج
+// أسطر `key\tvalue` فيها دائمًا `action` و`gate`.
+// أحداث: drm(dir,origin) pdf(url,w,h)
+// threat(subject,safety_net_csv,sb_type) ack-threat(id)
+// wallet(origin,accounts_csv) permission-grant(origin,
+// perm_key,lifetime_idx) permission-sweep(dir)
+// page-close(origin) blocklist(dir,channel)
+// ack-extension(id) component-schedule(now,interval,
+// disabled,allow_switch,enable_updater)
+// component-tick(now,disabled,allow_switch,enable_updater)
+// private-pref(normal_dir,name,value) psst(dir,url)
+// ack-psst(url,rule,version) counts()
+// خطوات PSST الجديدة تخرج أسطرًا إضافية
+// `psst_step\trule\tversion` وسكربتاتها في خرج
+// منفصل؟ لا: السكربت قد يحوي تاب/سطر، فيخرج
+// بترميز طولي في حقل `psst_scripts` واحد بصيغة
+// `rule\tversion\tlen\n<script>` مكررة — يقرأها
+// المضيف وينفذها في الصفحة ثم يعترف لكل خطوة.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_host_surface_event(
+    event: *const c_char,
+    fields: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    use crate::host_surfaces::{
+        ComponentScheduleAction, ComponentTickAction, ComponentUpdateInputs, DrmAction,
+        PdfPreviewAction, PrivatePrefAction, PsstPageAction, WalletAction,
+    };
+    use crate::integration::host_gate_label;
+    let event = unsafe { cstr(event) };
+    let fields = unsafe { cstr(fields) };
+    let f: Vec<&str> = fields.split('\t').collect();
+    let get = |i: usize| f.get(i).copied().unwrap_or("");
+    let now_unix = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    };
+    let component_inputs = |base: usize| ComponentUpdateInputs {
+        is_component_update_disabled: get(base) == "1",
+        allow_switch_present: get(base + 1) == "1",
+        enable_updater: get(base + 2) != "0",
+        is_mac: cfg!(target_os = "macos"),
+    };
+    let text = with_integration(|integration| -> String {
+        match event.as_str() {
+            "drm" => {
+                let o = integration.host_drm_request(std::path::Path::new(get(0)), get(1));
+                let (action, id) = match o.action {
+                    DrmAction::PlayPendingCdmActivation => ("play-pending-cdm", 0),
+                    DrmAction::ShowOptInPrompt { prompt_id } => ("show-opt-in-prompt", prompt_id),
+                    DrmAction::Blocked => ("blocked", 0),
+                };
+                format!(
+                    "action\t{action}\ngate\t{}\nid\t{id}\n",
+                    host_gate_label(o.gate)
+                )
+            }
+            "pdf" => {
+                let w: f32 = get(1).parse().unwrap_or(0.0);
+                let h: f32 = get(2).parse().unwrap_or(0.0);
+                let o = integration.host_pdf_preview(get(0), w, h);
+                match o.action {
+                    PdfPreviewAction::RenderBitmapPendingHost { width, height } => format!(
+                        "action\trender-bitmap-pending-host\ngate\t{}\nwidth\t{width}\nheight\t{height}\n",
+                        host_gate_label(o.gate)
+                    ),
+                    PdfPreviewAction::RejectedInvalidInput => format!(
+                        "action\trejected-invalid-input\ngate\t{}\n",
+                        host_gate_label(o.gate)
+                    ),
+                }
+            }
+            "threat" => {
+                let safety: Vec<i32> = get(1)
+                    .split(',')
+                    .filter_map(|v| v.trim().parse().ok())
+                    .collect();
+                let sb: i32 = get(2).parse().unwrap_or(999);
+                let o = integration.host_threat_report(get(0), &safety, sb);
+                let action = match o.action {
+                    crate::link_bridges::ThreatAction::Allow => "allow",
+                    crate::link_bridges::ThreatAction::Block => "block",
+                    crate::link_bridges::ThreatAction::UnknownNeverSafe => "unknown-never-safe",
+                };
+                format!(
+                    "action\t{action}\ngate\t{}\nid\t{}\n",
+                    host_gate_label(o.gate),
+                    o.warning_id.unwrap_or(0)
+                )
+            }
+            "ack-threat" => {
+                let ok = integration.host_ack_threat(get(0).parse().unwrap_or(0));
+                format!("action\tack\ngate\tPendingHost\nok\t{}\n", ok as i32)
+            }
+            "wallet" => {
+                let accounts: Vec<String> =
+                    get(1).split(',').map(|a| a.trim().to_string()).collect();
+                let o = integration.host_wallet_request(get(0), &accounts);
+                let (action, id) = match o.action {
+                    WalletAction::ShowWalletPrompt { request_id } => {
+                        ("show-wallet-prompt", request_id)
+                    }
+                    WalletAction::RejectOrigin => ("reject-origin", 0),
+                };
+                format!(
+                    "action\t{action}\ngate\t{}\nid\t{id}\naccepted\t{}\naccounts\t{}\n",
+                    host_gate_label(o.gate),
+                    o.accepted as i32,
+                    o.sanitized_account_count
+                )
+            }
+            "permission-grant" => {
+                let idx: usize = get(2).parse().unwrap_or(usize::MAX);
+                match integration.host_permission_grant(get(0), get(1), idx, now_unix()) {
+                    Some(expiry) => {
+                        let label = match expiry {
+                            crate::data_stage4::LifetimeExpiry::PageClose => {
+                                "page-close".to_string()
+                            }
+                            crate::data_stage4::LifetimeExpiry::Forever => "forever".to_string(),
+                            crate::data_stage4::LifetimeExpiry::AtUnix(at) => format!("at:{at}"),
+                        };
+                        format!(
+                            "action\tgranted\ngate\tPendingHost\nexpiry\t{label}\npersistence\tInMemoryOnlyTsvColumnMissing\n"
+                        )
+                    }
+                    None => "action\trejected\ngate\tBlockedByDecision\n".to_string(),
+                }
+            }
+            "permission-sweep" => {
+                let removed =
+                    integration.host_permission_sweep(std::path::Path::new(get(0)), now_unix());
+                format!(
+                    "action\tswept\ngate\tPendingHost\nremoved\t{}\n",
+                    removed.len()
+                )
+            }
+            "page-close" => {
+                let n = integration.host_page_close(get(0));
+                format!("action\tpage-close\ngate\tPendingHost\nremoved\t{n}\n")
+            }
+            "blocklist" => {
+                let o = integration.host_extension_blocklist(std::path::Path::new(get(0)), get(1));
+                format!(
+                    "action\t{}\ngate\t{}\ndisabled\t{}\nnotices\t{}\n",
+                    if o.sweep_ran { "swept" } else { "no-sweep" },
+                    host_gate_label(o.gate),
+                    o.disabled_ids.join(","),
+                    o.notices.len()
+                )
+            }
+            "ack-extension" => {
+                let ok = integration.host_ack_extension_notice(get(0));
+                format!("action\tack\ngate\tPendingHost\nok\t{}\n", ok as i32)
+            }
+            "component-schedule" => {
+                let now: i64 = get(0).parse().unwrap_or_else(|_| now_unix());
+                let interval: i64 = get(1).parse().unwrap_or(0);
+                let o = integration.host_component_schedule(now, interval, component_inputs(2));
+                let action = match o.action {
+                    ComponentScheduleAction::Scheduled => "scheduled",
+                    ComponentScheduleAction::DisabledByDecision => "disabled-by-decision",
+                    ComponentScheduleAction::RejectedInvalidInterval => "rejected-invalid-interval",
+                };
+                format!(
+                    "action\t{action}\ngate\t{}\nnext_due\t{}\nmay_run\t{}\n",
+                    host_gate_label(o.gate),
+                    o.next_due_unix.unwrap_or(0),
+                    o.may_run as i32
+                )
+            }
+            "component-tick" => {
+                let now: i64 = get(0).parse().unwrap_or_else(|_| now_unix());
+                let o = integration.host_component_tick(now, component_inputs(1));
+                let (action, next) = match o.action {
+                    ComponentTickAction::DuePendingOwnServiceFetch => {
+                        ("due-pending-own-service-fetch", 0)
+                    }
+                    ComponentTickAction::NotDue { next_due_unix } => ("not-due", next_due_unix),
+                    ComponentTickAction::NotScheduled => ("not-scheduled", 0),
+                    ComponentTickAction::DisabledByDecision => ("disabled-by-decision", 0),
+                };
+                format!(
+                    "action\t{action}\ngate\t{}\nnext_due\t{next}\n",
+                    host_gate_label(o.gate)
+                )
+            }
+            "private-pref" => {
+                let (o, applied) = integration.host_private_pref_write(
+                    std::path::Path::new(get(0)),
+                    get(1),
+                    get(2),
+                );
+                let action = match o.action {
+                    PrivatePrefAction::PersistPendingHost => "persist-applied",
+                    PrivatePrefAction::SessionOnly => "session-only",
+                    PrivatePrefAction::RejectedEmptyName => "rejected-empty-name",
+                };
+                format!(
+                    "action\t{action}\ngate\t{}\npersists\t{}\napplied\t{applied}\n",
+                    host_gate_label(o.gate),
+                    o.persists_to_disk as i32
+                )
+            }
+            "psst" => {
+                let o = integration.host_psst_page(std::path::Path::new(get(0)), get(1));
+                let action = match o.action {
+                    PsstPageAction::ExecuteInPagePendingHost => "execute-in-page",
+                    PsstPageAction::AlreadyPending => "already-pending",
+                    PsstPageAction::MissingScriptsBlocked => "missing-scripts-blocked",
+                    PsstPageAction::NoMatchingRules => "no-matching-rules",
+                };
+                let mut text = format!(
+                    "action\t{action}\ngate\t{}\nsteps\t{}\nalready_pending\t{}\nmissing\t{}\n",
+                    host_gate_label(o.gate),
+                    o.new_steps.len(),
+                    o.already_pending,
+                    o.missing_script_rules.join(",")
+                );
+                for step in &o.new_steps {
+                    // سكربتا user/policy بترميز طولي صريح
+                    // حتى لا يكسر تاب/سطر داخل السكربت
+                    // بروتوكول TSV.
+                    text.push_str(&format!(
+                        "psst_step\t{}\t{}\t{}\t{}\n",
+                        step.rule_name.replace(['\t', '\n'], " "),
+                        step.version,
+                        step.user_script.len(),
+                        step.policy_script.len()
+                    ));
+                    text.push_str(&step.user_script);
+                    text.push_str(&step.policy_script);
+                    text.push('\n');
+                }
+                text
+            }
+            "ack-psst" => {
+                let ok = integration.host_ack_psst(get(0), get(1), get(2).parse().unwrap_or(0));
+                format!("action\tack\ngate\tPendingHost\nok\t{}\n", ok as i32)
+            }
+            "counts" => {
+                let c = integration.host_pending_counts();
+                format!(
+                    "action\tcounts\ngate\tPendingHost\ndrm\t{}\nthreat\t{}\nwallet\t{}\nextension\t{}\npsst\t{}\npref_writes\t{}\ncomponent_next_due\t{}\n",
+                    c.drm_prompts,
+                    c.threat_warnings,
+                    c.wallet_requests,
+                    c.extension_notices,
+                    c.psst_steps,
+                    c.persistent_pref_writes,
+                    c.component_next_due_unix.unwrap_or(0)
+                )
+            }
+            _ => "action\tunknown-event\ngate\tBlockedByDecision\n".to_string(),
+        }
+    });
+    unsafe { write_out(&text, out, cap) }
+}
+
+/// أسلوب حبة تبويب من `visual_parity`/`theme`/
+/// `brave_layout` (VIS-01): يكتب bg RGB ثم text RGB
+/// في `out_rgb[6]` ويعيد نصف القطر؛ المضيف يرسم
+/// الخلفية ممتلئة بهذه القيم لا مرآة ألوان عنده.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_tab_pill_style(
+    active: c_int,
+    hovered: c_int,
+    out_rgb: *mut u8,
+) -> c_int {
+    if out_rgb.is_null() {
+        return 0;
+    }
+    let style = crate::visual_parity::tab_pill_style(active != 0, hovered != 0);
+    unsafe {
+        *out_rgb = style.bg.0;
+        *out_rgb.add(1) = style.bg.1;
+        *out_rgb.add(2) = style.bg.2;
+        *out_rgb.add(3) = style.text.0;
+        *out_rgb.add(4) = style.text.1;
+        *out_rgb.add(5) = style.text.2;
+    }
+    style.radius
+}
+
+/// جلسة سحب تبويب بالماوس (VIS-02) عند حد FFI:
+/// ضغط/حركة/إفلات/إلغاء بمنطق `DragSession` النقي
+/// نفسه؛ المضيف يغذّي إحداثيات ماوس حقيقية ومراكز
+/// التبويبات، والإفلات يعيد ترتيبًا جديدًا TSV أو
+/// فارغًا لنقرة. جلسة واحدة (ماوس واحد).
+static DRAG_SESSION: Mutex<Option<crate::visual_parity::DragSession>> = Mutex::new(None);
+
+#[no_mangle]
+pub unsafe extern "C" fn onyx_tab_drag_press(from: c_int, x: c_int) {
+    if from < 0 {
+        return;
+    }
+    let mut guard = DRAG_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(crate::visual_parity::DragSession::press(from as usize, x));
+}
+
+/// حركة سحب: `centers_csv` مراكز التبويبات بترتيب
+/// العرض. يعيد 1 إن بدأ السحب فعلًا (تجاوز العتبة)
+/// وموضع الهبوط في `out_insert`، وإلا 0.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_tab_drag_move(
+    x: c_int,
+    centers_csv: *const c_char,
+    rtl: c_int,
+    out_insert: *mut c_int,
+) -> c_int {
+    let centers: Vec<i32> = unsafe { cstr(centers_csv) }
+        .split(',')
+        .filter_map(|v| v.trim().parse().ok())
+        .collect();
+    let mut guard = DRAG_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.as_mut() else {
+        return 0;
+    };
+    session.on_move(x, &centers, rtl != 0);
+    if !out_insert.is_null() {
+        unsafe { *out_insert = session.insert_index as c_int };
+    }
+    session.dragging as c_int
+}
+
+/// إفلات سحب: `order_csv` ترتيب فهارس التبويبات
+/// الحالي. خرج TSV بترتيب جديد إن كان سحبًا فعليًا،
+/// وفارغ لنقرة (المضيف يفعّل كالمعتاد).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_tab_drag_release(
+    order_csv: *const c_char,
+    pinned_count: c_int,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let order: Vec<usize> = unsafe { cstr(order_csv) }
+        .split(',')
+        .filter_map(|v| v.trim().parse().ok())
+        .collect();
+    let session = {
+        let mut guard = DRAG_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    };
+    let text = match session.and_then(|s| s.release(&order, pinned_count.max(0) as usize)) {
+        Some(new_order) => new_order
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        None => String::new(),
+    };
+    unsafe { write_out(&text, out, cap) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn onyx_tab_drag_cancel() {
+    let mut guard = DRAG_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(session) = guard.take() {
+        let _ = session.cancel();
+    }
+}
+
+/// ملاءمة قائمة/لوحة لارتفاع النافذة (VIS-05):
+/// يعيد الارتفاع المعروض ويكتب حاجة التمرير.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_menu_fit(
+    window_height: c_int,
+    top_offset: c_int,
+    content_height: c_int,
+    bottom_margin: c_int,
+    out_needs_scroll: *mut c_int,
+) -> c_int {
+    let (height, scroll) =
+        crate::brave_layout::menu_fit(window_height, top_offset, content_height, bottom_margin);
+    if !out_needs_scroll.is_null() {
+        unsafe { *out_needs_scroll = scroll as c_int };
+    }
+    height
+}
+
+/// عرض شريط العنوان وهامشه بمنطق Brave الحرفي
+/// (VIS-10): يعيد العرض ويكتب الهامش لكل جهة.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_location_bar_layout(
+    toolbar_width: c_int,
+    available: c_int,
+    min_width: c_int,
+    out_margin: *mut c_int,
+) -> c_int {
+    let (width, margin) =
+        crate::brave_layout::location_bar_layout(toolbar_width, available, min_width);
+    if !out_margin.is_null() {
+        unsafe { *out_margin = margin };
+    }
+    width
+}
+
+/// عرض رقاقة مجموعة وقصّ اسمها المعلن (VIS-09).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_group_chip_layout(
+    name_width_px: c_int,
+    max_width_px: c_int,
+    out_truncated: *mut c_int,
+) -> c_int {
+    let (width, truncated) = crate::visual_parity::group_chip_layout(name_width_px, max_width_px);
+    if !out_truncated.is_null() {
+        unsafe { *out_truncated = truncated as c_int };
+    }
+    width
+}
+
+/// حداثة كاش favicon ‏7 أيام (VIS-03/CLOSE-08).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_favicon_cache_fresh(fetched_unix: i64, now_unix: i64) -> c_int {
+    crate::visual_parity::favicon_cache_fresh(fetched_unix, now_unix) as c_int
 }
 
 #[cfg(test)]
@@ -1197,6 +2084,145 @@ mod tests {
     }
 
     #[test]
+    fn cname_uncloak_decides_after_cache_fill_only() {
+        // استعلام محقون (UDP loopback محظور في بيئة
+        // Muse): cdn.news.example ← tracker.vendor.example،
+        // وقاعدة مستخدم تحجب الكنسي وحده. أول قرار
+        // يُحجب بالانتظار المحدود لامتلاء الكاش؛ بلا
+        // CNAME (مسار المراحل الأقدم) يمر
+        // دائمًا، وAllow/مضيف الصفحة نفسه لا يستعلم.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let queries = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&queries);
+        let mut core = BoundaryCore {
+            cname_resolver: SystemCnameResolver::with_query_fn(move |host| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                if host == "cdn.news.example" {
+                    Ok(Some((
+                        "tracker.vendor.example".to_string(),
+                        Duration::from_secs(300),
+                    )))
+                } else {
+                    Ok(None)
+                }
+            }),
+            ..BoundaryCore::default()
+        };
+        core.set_custom_filters("||tracker.vendor.example^\n");
+        let req = EngineRequest {
+            tab: EngineTabId(1),
+            url: "https://cdn.news.example/pixel.js".into(),
+            first_party_url: "https://news.example/".into(),
+            resource_type: "script".into(),
+            is_navigation: false,
+            ads_mode: 1,
+        };
+        assert_eq!(core.decide_request(&req), RequestDecision::Continue);
+        assert_eq!(queries.load(Ordering::Relaxed), 0);
+        assert_eq!(core.decide_request_with_cname(&req), RequestDecision::Block);
+        assert!(queries.load(Ordering::Relaxed) > 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if core.decide_request_with_cname(&req) == RequestDecision::Block {
+                break;
+            }
+            assert!(Instant::now() < deadline, "cname cache never filled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // استقرار عدّاد الاستعلامات (قفزة السلسلة الثانية
+        // تُخزّن سلبًا) قبل قياس بوابات عدم الاستعلام.
+        let settle_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let seen = queries.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(core.decide_request_with_cname(&req), RequestDecision::Block);
+            if queries.load(Ordering::Relaxed) == seen {
+                break;
+            }
+            assert!(Instant::now() < settle_deadline, "queries never settled");
+        }
+        // Allow يغلبه ولا يستعلم من جديد.
+        let before = queries.load(Ordering::Relaxed);
+        let allow = EngineRequest {
+            ads_mode: 2,
+            ..req.clone()
+        };
+        assert_eq!(
+            core.decide_request_with_cname(&allow),
+            RequestDecision::Continue
+        );
+        // مضيف الصفحة نفسه لا يُستعلم.
+        let same_host = EngineRequest {
+            url: "https://news.example/app.js".into(),
+            ..req.clone()
+        };
+        assert_eq!(
+            core.decide_request_with_cname(&same_host),
+            RequestDecision::Continue
+        );
+        assert_eq!(queries.load(Ordering::Relaxed), before);
+    }
+
+    #[test]
+    fn shields_decide_full_ffi_redirect_rewrite_unknown() {
+        use std::ffi::CString;
+        let custom = CString::new(
+            "||ads.example^$redirect=noop.js\n||news.example^$removeparam=utm_*\n||odd.example^$redirect=no-such-thing.js\n",
+        )
+        .unwrap();
+        let fp = CString::new("https://news.example/article").unwrap();
+        let script = CString::new("script").unwrap();
+        let document = CString::new("document").unwrap();
+        let get = CString::new("GET").unwrap();
+        let call = |url: &str, rtype: &CString| {
+            let url = CString::new(url).unwrap();
+            let mut out = vec![0 as c_char; 8192];
+            let mut mime = vec![0 as c_char; 128];
+            let mut name = vec![0 as c_char; 256];
+            let mut out_len: c_int = -1;
+            let code = unsafe {
+                onyx_shields_decide_full(
+                    url.as_ptr(),
+                    fp.as_ptr(),
+                    rtype.as_ptr(),
+                    1,
+                    custom.as_ptr(),
+                    get.as_ptr(),
+                    0,
+                    out.as_mut_ptr(),
+                    out.len() as c_int,
+                    &mut out_len,
+                    mime.as_mut_ptr(),
+                    mime.len() as c_int,
+                    name.as_mut_ptr(),
+                    name.len() as c_int,
+                )
+            };
+            let text = |buf: &[c_char]| {
+                let bytes: Vec<u8> = buf
+                    .iter()
+                    .take_while(|b| **b != 0)
+                    .map(|b| *b as u8)
+                    .collect();
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            (code, out_len, text(&out), text(&mime), text(&name))
+        };
+        let (code, len, body, mime, name) = call("https://ads.example/x.js", &script);
+        assert_eq!(code, 2);
+        assert!(len > 0 && body.len() == len as usize, "{len} {body:?}");
+        assert_eq!(mime, "application/javascript");
+        assert_eq!(name, "noop.js");
+        let (code, _, rewritten, _, _) =
+            call("https://news.example/a?utm_source=x&id=7", &document);
+        assert_eq!(code, 3);
+        assert_eq!(rewritten, "https://news.example/a?id=7");
+        let (code, _, _, _, name) = call("https://odd.example/x.js", &script);
+        assert_eq!(code, 4);
+        assert_eq!(name, "no-such-thing.js");
+    }
+
+    #[test]
     fn write_out_never_truncates_silently() {
         // S7-15: ما يتسع مع صفر النهاية يمر، وما لا يتسع
         // يرجع -2 دون كتابة جزئية في البفر.
@@ -1208,6 +2234,107 @@ mod tests {
         let n = unsafe { write_out("12345678", buf.as_mut_ptr(), 8) };
         assert_eq!(n, -2);
         assert!(buf.iter().all(|b| *b == b'X' as c_char));
+    }
+
+    #[test]
+    fn alloc_out_dynamic_and_declared_cap_failure() {
+        // TF-05/TF-06: خرج أكبر من 64KiB يمر كاملًا
+        // بطوله، وفوق السقف مؤشر فارغ وحالة -2 صريحة
+        // لا قصّ صامت، والفارغ الصالح غير الفشل.
+        let big = "x".repeat(200_000);
+        let (mut len, mut status) = (0i64, 99 as c_int);
+        let ptr = unsafe { alloc_out(&big, LINK_NAVIGATION_MAX_BYTES, &mut len, &mut status) };
+        assert!(!ptr.is_null());
+        assert_eq!((len, status), (200_000, 0));
+        let got = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
+        assert!(got.iter().all(|b| *b == b'x'));
+        unsafe { onyx_link_free(ptr, len) };
+
+        let (mut len, mut status) = (7i64, 0 as c_int);
+        let ptr = unsafe { alloc_out("123456789", 8, &mut len, &mut status) };
+        assert!(ptr.is_null());
+        assert_eq!((len, status), (0, -2));
+
+        let (mut len, mut status) = (7i64, 99 as c_int);
+        let ptr = unsafe { alloc_out("", 8, &mut len, &mut status) };
+        assert!(!ptr.is_null());
+        assert_eq!((len, status), (0, 0));
+        unsafe { onyx_link_free(ptr, len) };
+        unsafe { onyx_link_free(std::ptr::null_mut(), 0) };
+    }
+
+    #[test]
+    fn link_alloc_ffi_large_filters_and_bare_history() {
+        // TF-05 من الطرف للطرف: فلاتر مستخدم تولّد حقنًا
+        // فوق بفر 64KiB القديم فيصل كاملًا بآخر محدد.
+        let mut custom = String::new();
+        for i in 0..4000 {
+            custom.push_str(&format!("example.com##.promo-{i:04}\n"));
+        }
+        let host = std::ffi::CString::new("example.com").unwrap();
+        let url = std::ffi::CString::new("https://example.com/").unwrap();
+        let site = std::ffi::CString::new("true;1;0;1;2;3;false;0;true").unwrap();
+        let custom_c = std::ffi::CString::new(custom).unwrap();
+        let (mut len, mut status) = (0i64, 99 as c_int);
+        let mut meta = [0 as c_char; 256];
+        let ptr = unsafe {
+            onyx_link_navigation_alloc(
+                host.as_ptr(),
+                url.as_ptr(),
+                site.as_ptr(),
+                1,
+                1,
+                -1,
+                custom_c.as_ptr(),
+                &mut len,
+                meta.as_mut_ptr(),
+                meta.len() as c_int,
+                &mut status,
+            )
+        };
+        assert!(!ptr.is_null(), "status={status}");
+        assert_eq!(status, 0);
+        assert!(len > 65_536, "len={len}");
+        let js = String::from_utf8(
+            unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) }.to_vec(),
+        )
+        .unwrap();
+        assert!(js.contains(".promo-3999"), "last selector missing");
+        unsafe { onyx_link_free(ptr, len) };
+
+        // TF-06 من الطرف للطرف: أسطر رابط-وحده كثيرة
+        // تتمدد عند التطبيع بأكثر من هامش 1024 القديم
+        // وتبقى كلها مع pref للأبد (-1).
+        let mut text = String::new();
+        for i in 0..500 {
+            text.push_str(&format!("https://bare-{i}.test/\n"));
+        }
+        let text_c = std::ffi::CString::new(text.clone()).unwrap();
+        let (mut len, mut pruned, mut status) = (0i64, -1i64, 99 as c_int);
+        let ptr = unsafe {
+            onyx_link_history_prune_alloc(
+                text_c.as_ptr(),
+                1_800_000_000,
+                -1,
+                &mut len,
+                &mut pruned,
+                &mut status,
+            )
+        };
+        assert!(!ptr.is_null(), "status={status}");
+        assert_eq!((pruned, status), (0, 0));
+        assert!(
+            len as usize > text.len() + 1024,
+            "len={len} input={}",
+            text.len()
+        );
+        let out = String::from_utf8(
+            unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) }.to_vec(),
+        )
+        .unwrap();
+        assert!(out.contains("bare-499.test"));
+        assert_eq!(out.lines().count(), 500);
+        unsafe { onyx_link_free(ptr, len) };
     }
 
     #[test]
@@ -1400,5 +2527,123 @@ mod tests {
         );
         assert_eq!(core.site_blocked_count("news.example"), 2);
         assert_eq!(core.site_blocked_count("other.example"), 0);
+    }
+
+    #[test]
+    fn concurrent_download_names_are_reserved_until_released() {
+        // SOAK-01: تنزيلان متزامنان بنفس الاسم المقترح قبل
+        // وجود أي ملف على القرص يجب أن يأخذا اسمين مختلفين،
+        // والتحرير يعيد الاسم للاستعمال.
+        let dir = std::env::temp_dir().join(format!("onyx-soak-dl-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_c = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        let name_c = std::ffi::CString::new("soak.bin").unwrap();
+        let url_c = std::ffi::CString::new("http://127.0.0.1/soak.bin").unwrap();
+        let call = || {
+            let mut buf = vec![0u8; 256];
+            let n = unsafe {
+                onyx_safe_download_name(
+                    name_c.as_ptr(),
+                    url_c.as_ptr(),
+                    dir_c.as_ptr(),
+                    buf.as_mut_ptr() as *mut c_char,
+                    buf.len() as c_int,
+                )
+            };
+            assert!(n > 0);
+            String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+        };
+        let first = call();
+        let second = call();
+        assert_eq!(first, "soak.bin");
+        assert_eq!(second, "soak (1).bin");
+        let first_c = std::ffi::CString::new(first.as_str()).unwrap();
+        unsafe { onyx_release_download_name(dir_c.as_ptr(), first_c.as_ptr()) };
+        assert_eq!(call(), "soak.bin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn team9_visual_and_host_event_ffi() {
+        // حبة نشط ممتلئة بيضاء/أسود بنصف قطر 16.
+        let mut rgb = [0u8; 6];
+        let radius = unsafe { onyx_tab_pill_style(1, 0, rgb.as_mut_ptr()) };
+        assert_eq!(radius, 8);
+        assert_eq!(rgb, [42, 42, 42, 255, 255, 255]);
+        // سحب: نقرة لا تنقل، سحب فعلي ينقل.
+        unsafe { onyx_tab_drag_press(0, 50) };
+        let centers = std::ffi::CString::new("50,150,250,350").unwrap();
+        let mut insert = -1;
+        let dragging = unsafe { onyx_tab_drag_move(52, centers.as_ptr(), 0, &mut insert) };
+        assert_eq!(dragging, 0);
+        let order = std::ffi::CString::new("0,1,2,3").unwrap();
+        let mut buf = vec![0u8; 256];
+        let n = unsafe {
+            onyx_tab_drag_release(
+                order.as_ptr(),
+                0,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as c_int,
+            )
+        };
+        assert_eq!(n, 0);
+        unsafe { onyx_tab_drag_press(0, 50) };
+        let dragging = unsafe { onyx_tab_drag_move(210, centers.as_ptr(), 0, &mut insert) };
+        assert_eq!(dragging, 1);
+        assert_eq!(insert, 2);
+        let n = unsafe {
+            onyx_tab_drag_release(
+                order.as_ptr(),
+                0,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as c_int,
+            )
+        };
+        assert_eq!(&buf[..n as usize], b"1,2,0,3");
+        // قائمة/عنوان/رقاقة/favicon من منطق Rust نفسه.
+        let mut scroll = 0;
+        assert_eq!(unsafe { onyx_menu_fit(800, 80, 900, 8, &mut scroll) }, 712);
+        assert_eq!(scroll, 1);
+        let mut margin = 0;
+        assert_eq!(
+            unsafe { onyx_location_bar_layout(1920, 1600, 200, &mut margin) },
+            1080
+        );
+        let mut truncated = 0;
+        assert_eq!(
+            unsafe { onyx_group_chip_layout(200, 120, &mut truncated) },
+            120
+        );
+        assert_eq!(truncated, 1);
+        assert_eq!(unsafe { onyx_favicon_cache_fresh(1_000, 2_000) }, 1);
+        // اقتراحات خاصة: لا سجل في التوقيع، بحث/مكتوب فقط.
+        let query = std::ffi::CString::new("git").unwrap();
+        let tabs = std::ffi::CString::new("").unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = unsafe {
+            onyx_omnibox_suggestions_private(
+                query.as_ptr(),
+                tabs.as_ptr(),
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as c_int,
+            )
+        };
+        let text = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+        assert!(!text.contains("history"), "{text}");
+        assert!(!text.contains("bookmark"), "{text}");
+        // حدث سطح: عدّادات ببوابة صريحة.
+        let event = std::ffi::CString::new("counts").unwrap();
+        let fields = std::ffi::CString::new("").unwrap();
+        let n = unsafe {
+            onyx_host_surface_event(
+                event.as_ptr(),
+                fields.as_ptr(),
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as c_int,
+            )
+        };
+        let text = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+        assert!(text.contains("action\tcounts"), "{text}");
+        assert!(text.contains("gate\tPendingHost"), "{text}");
     }
 }

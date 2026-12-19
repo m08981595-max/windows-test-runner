@@ -8,8 +8,11 @@
 //! (حالة وبروتوكول وقرارات) مختبر، وواجهة تهيئة صريحة
 //! لوجهة خدمتنا نحن. ما ليس هنا ولا يُدّعى: أي خادم منشور
 //! أو نطاق محجوز أو حساب مزود أو شبكة حية. لا طلب شبكة
-//! يخرج من هذا الكريت أصلًا: النقل [`Transport`] يحقنه
-//! المضيف، وافتراضيًا [`NoTransport`] يفشل مغلقًا. حتى
+//! يخرج افتراضيًا: النقل [`Transport`] يحقنه المضيف،
+//! وافتراضيًا [`NoTransport`] يفشل مغلقًا. الاستثناء
+//! الوحيد المعلن [`loopback`]: خادم/عميل اختباري صريح
+//! الاستدعاء يرتبط بـ127.0.0.1 فقط ويرفض غير المحلي،
+//! لإثبات البروتوكول محليًا لا لخدمة منشورة. حتى
 //! تُهيَّأ وجهة صالحة صراحة، كل فعل خادمي يرجع بوابة
 //! [`Gate::NotConfigured`] — لا نجاح كاذب ولا رجوع صامت
 //! لأي خدمة خارجية.
@@ -30,8 +33,10 @@ pub mod ads;
 pub mod crypto;
 pub mod email_aliases;
 pub mod leo;
+pub mod loopback;
 pub mod news;
 pub mod p3a;
+pub mod protocol;
 pub mod psst;
 pub mod rewards;
 pub mod search;
@@ -108,6 +113,36 @@ impl ServiceId {
         }
     }
 
+    /// رمز سلكي ثابت لبروتوكولنا (لا يتغير بإعادة ترتيب).
+    pub const fn code(self) -> u8 {
+        match self {
+            ServiceId::Sync => 1,
+            ServiceId::Translate => 2,
+            ServiceId::Leo => 3,
+            ServiceId::News => 4,
+            ServiceId::Search => 5,
+            ServiceId::Account => 6,
+            ServiceId::Talk => 7,
+            ServiceId::Updates => 8,
+            ServiceId::P3a => 9,
+            ServiceId::WebDiscovery => 10,
+            ServiceId::Psst => 11,
+            ServiceId::EmailAliases => 12,
+            ServiceId::Vpn => 13,
+            ServiceId::Tor => 14,
+            ServiceId::Rewards => 15,
+            ServiceId::Ads => 16,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.iter().copied().find(|id| id.code() == code)
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|id| id.key() == key)
+    }
+
     /// هل تحتاج الخدمة خادمًا حقيقيًا لقدرتها الكاملة؟
     /// Tor وحده شبه محلي (شبكة عامة + عميل محلي).
     pub const fn needs_server(self) -> bool {
@@ -146,6 +181,7 @@ pub enum Gate {
 pub struct Endpoint {
     origin: String,
     host: String,
+    port: Option<u16>,
     local: bool,
 }
 
@@ -159,6 +195,61 @@ pub enum EndpointError {
     /// بيانات اعتماد/استعلام/جزء في الوجهة.
     CredentialsOrQuery,
     MalformedHost,
+    /// مسار غير جذري في الوجهة: الوجهة أصل فقط، والمسار
+    /// يأتي من طلب الخدمة لا من التهيئة صامتًا.
+    PathNotAllowed,
+}
+
+/// تحقق مضيف عارٍ (بلا مخطط/منفذ) بنفس قواعد الوجهة:
+/// وسوم DNS صالحة أو IP صالح، ولا نطاق Brave. يرجع
+/// الصورة المطبعة صغيرة الحروف. يستعمله نطاق الأسماء
+/// المستعارة وغيره بدل نسخ القواعد.
+pub fn validate_host(host: &str) -> Result<String, EndpointError> {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 {
+        return Err(EndpointError::MalformedHost);
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    // شكل IP رقمي فاسد (999.1.1.1 / 127.1) لا يمرّ كاسم.
+    if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Err(EndpointError::MalformedHost);
+    }
+    for label in host.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(EndpointError::MalformedHost);
+        }
+    }
+    // حارس بند 25: لا وجهة Brave بأي نطاقها المعروف.
+    // هذا رفض لا استعمال؛ القائمة للمنع فقط.
+    for suffix in [
+        "brave.com",
+        "brave.app",
+        "brave.software",
+        "bravesoftware.com",
+    ] {
+        if host == suffix || host.ends_with(&format!(".{suffix}")) {
+            return Err(EndpointError::ForbiddenHost);
+        }
+    }
+    Ok(host)
+}
+
+fn host_is_local(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
 }
 
 impl Endpoint {
@@ -167,52 +258,76 @@ impl Endpoint {
         if url.is_empty() {
             return Err(EndpointError::Empty);
         }
-        let (scheme, rest) = url.split_once("://").ok_or(EndpointError::Scheme)?;
+        if url.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'\\') {
+            return Err(EndpointError::MalformedHost);
+        }
+        let (scheme_raw, rest) = url.split_once("://").ok_or(EndpointError::Scheme)?;
+        let scheme = scheme_raw.to_ascii_lowercase();
         if scheme != "https" && scheme != "http" {
             return Err(EndpointError::Scheme);
         }
         if rest.contains('@') || rest.contains('?') || rest.contains('#') {
             return Err(EndpointError::CredentialsOrQuery);
         }
-        let authority = rest.split('/').next().unwrap_or("");
-        let host = authority
-            .rsplit_once(':')
-            .map(|(h, p)| {
-                if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-                    ""
-                } else {
-                    h
-                }
-            })
-            .unwrap_or(authority)
-            .to_ascii_lowercase();
-        if host.is_empty()
-            || host.starts_with('.')
-            || host.ends_with('.')
-            || host.contains("..")
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        {
-            return Err(EndpointError::MalformedHost);
+        let (authority, path) = match rest.split_once('/') {
+            Some((a, p)) => (a, p),
+            None => (rest, ""),
+        };
+        if !path.is_empty() {
+            return Err(EndpointError::PathNotAllowed);
         }
-        // حارس بند 25: لا وجهة Brave بأي نطاقها المعروف.
-        // هذا رفض لا استعمال؛ القائمة للمنع فقط.
-        for suffix in ["brave.com", "brave.software", "bravesoftware.com"] {
-            if host == suffix || host.ends_with(&format!(".{suffix}")) {
-                return Err(EndpointError::ForbiddenHost);
+        // سلطة: مضيف[:منفذ] أو [IPv6][:منفذ]، منفذ 1..=65535.
+        let (host_raw, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+            let (inside, tail) = after_bracket
+                .split_once(']')
+                .ok_or(EndpointError::MalformedHost)?;
+            let port = match tail {
+                "" => None,
+                _ => Some(tail.strip_prefix(':').ok_or(EndpointError::MalformedHost)?),
+            };
+            (inside.to_string(), port)
+        } else if let Some((h, p)) = authority.rsplit_once(':') {
+            if h.contains(':') {
+                return Err(EndpointError::MalformedHost);
             }
-        }
-        let local = host == "localhost" || host == "127.0.0.1";
+            (h.to_string(), Some(p))
+        } else {
+            (authority.to_string(), None)
+        };
+        let port = match port {
+            None => None,
+            Some(p) => {
+                if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(EndpointError::MalformedHost);
+                }
+                let value: u32 = p.parse().map_err(|_| EndpointError::MalformedHost)?;
+                if value == 0 || value > 65535 {
+                    return Err(EndpointError::MalformedHost);
+                }
+                Some(value as u16)
+            }
+        };
+        let host = validate_host(&host_raw)?;
+        let local = host_is_local(&host);
         if scheme == "http" && !local {
             return Err(EndpointError::Scheme);
         }
-        if !local && !host.contains('.') {
+        if !local && !host.contains('.') && host.parse::<std::net::IpAddr>().is_err() {
             return Err(EndpointError::MalformedHost);
         }
+        let authority_out = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.clone()
+        };
+        let origin = match port {
+            Some(p) => format!("{scheme}://{authority_out}:{p}"),
+            None => format!("{scheme}://{authority_out}"),
+        };
         Ok(Self {
-            origin: format!("{scheme}://{authority}"),
+            origin,
             host,
+            port,
             local,
         })
     }
@@ -223,10 +338,14 @@ impl Endpoint {
     pub fn host(&self) -> &str {
         &self.host
     }
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
     pub fn is_local(&self) -> bool {
         self.local
     }
-    /// مسار على خدمتنا نحن فقط.
+    /// مسار على خدمتنا نحن فقط. التحقق الصارم من المسار
+    /// عند [`Registry::call`] قبل أي نقل.
     pub fn url(&self, path: &str) -> String {
         format!("{}/{}", self.origin, path.trim_start_matches('/'))
     }
@@ -290,11 +409,55 @@ pub enum TransportError {
     NoTransport,
     /// البوابة منعت المحاولة قبل النقل.
     Gated(Gate),
+    /// طريقة/مسار/جسم طلب فاسد الشكل: رُفض قبل النقل
+    /// (حقن ترويسات أو هروب مسار أو حجم فوق الحد).
+    InvalidRequest,
     Failed,
 }
 
-/// نقل يحقنه المضيف (CEF/شبكة). هذا الكريت لا يفتح
-/// مقبسًا ولا يعرف وجهة إلا من التهيئة.
+/// حد جسم طلب/رد خدمي واحد في بروتوكولنا المحلي.
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+/// تحقق طريقة ومسار طلب قبل أي نقل: طرق معروفة فقط،
+/// ومسار نسبي بلا هروب (`..`) ولا مخطط ولا تحكم/مسافات
+/// ولا جزء (`#`). الاستعلام مسموح بلا تحكم.
+pub fn validate_request(method: &str, path: &str, body_len: usize) -> Result<(), TransportError> {
+    if !matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD") {
+        return Err(TransportError::InvalidRequest);
+    }
+    if body_len > MAX_BODY_BYTES || path.is_empty() || path.len() > 2048 {
+        return Err(TransportError::InvalidRequest);
+    }
+    if path.contains("://")
+        || path.starts_with("//")
+        || path.contains('#')
+        || path.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'\\')
+    {
+        return Err(TransportError::InvalidRequest);
+    }
+    let path_only = path.split('?').next().unwrap_or("");
+    if path_only
+        .split('/')
+        .any(|segment| segment == ".." || segment == ".")
+    {
+        return Err(TransportError::InvalidRequest);
+    }
+    // هروب مشفر (%2e%2e / %2f / %5c) أو ترميز مزدوج
+    // (%252e) قد يفكّه خادم لاحق إلى هروب مسار؛ يُرفض
+    // قبل النقل بدل الاعتماد على فكّ كل خادم.
+    let lower = path_only.to_ascii_lowercase();
+    if ["%2e", "%2f", "%5c", "%252e", "%252f", "%255c"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return Err(TransportError::InvalidRequest);
+    }
+    Ok(())
+}
+
+/// نقل يحقنه المضيف (CEF/شبكة). افتراضيًا لا مقبس يُفتح
+/// ولا وجهة إلا من التهيئة؛ [`loopback`] وحده الاستثناء
+/// المحلي الصريح.
 pub trait Transport {
     fn send(&mut self, request: &Request) -> Result<Response, TransportError>;
 }
@@ -371,14 +534,105 @@ impl Registry {
         if !cfg.may_call_server(id) {
             return Err(TransportError::Gated(cfg.gate(id)));
         }
+        validate_request(method, path, body.len())?;
         let endpoint = cfg.endpoint.as_ref().unwrap();
-        transport.send(&Request {
+        let response = transport.send(&Request {
             service: id,
             method,
             url: endpoint.url(path),
             body,
-        })
+        })?;
+        // رد فوق حد البروتوكول لا يمرّ للمستهلك مهما كان
+        // النقل المحقون (دفاع ضد خادم/نقل مخترق يغرق الذاكرة).
+        if response.body.len() > MAX_BODY_BYTES {
+            return Err(TransportError::Failed);
+        }
+        Ok(response)
     }
+}
+
+/// رابط محتوى ويب صالح للعرض/الفتح (مقال/نتيجة/خلاصة):
+/// http/https فقط، مضيف صالح الشكل، بلا بيانات اعتماد
+/// ولا تحكم/مسافات. هذا رابط محتوى لا وجهة خدمة، فلا
+/// حارس نطاقات هنا؛ وجهات خدمتنا تمرّ بـ[`Endpoint`]
+/// وحدها. يمنع `javascript:`/`data:`/`file:` من الوصول
+/// لصفحات shell كروابط قابلة للنقر.
+pub fn valid_web_url(url: &str) -> bool {
+    if url.is_empty() || url.len() > 4096 {
+        return false;
+    }
+    if url
+        .bytes()
+        .any(|b| b <= b' ' || b == 0x7f || b == b'\\' || b == b'"' || b == b'<' || b == b'>')
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(after) = authority.strip_prefix('[') {
+        match after.split_once(']') {
+            Some((inside, tail)) => {
+                if !tail.is_empty()
+                    && !tail.strip_prefix(':').is_some_and(|p| {
+                        !p.is_empty()
+                            && p.bytes().all(|b| b.is_ascii_digit())
+                            && p.parse::<u32>().is_ok_and(|v| (1..=65535).contains(&v))
+                    })
+                {
+                    return false;
+                }
+                inside.to_string()
+            }
+            None => return false,
+        }
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':')
+            || p.is_empty()
+            || !p.bytes().all(|b| b.is_ascii_digit())
+            || !p.parse::<u32>().is_ok_and(|v| (1..=65535).contains(&v))
+        {
+            return false;
+        }
+        h.to_string()
+    } else {
+        authority.to_string()
+    };
+    // validate_host يرفض نطاقات Brave كوجهات؛ لرابط محتوى
+    // نتحقق من الشكل فقط، فنمرّ المضيف بعد استبدال أي
+    // لاحقة محظورة بفحص شكلي مكافئ عبر فحص الوسوم هنا.
+    let host_l = host.to_ascii_lowercase();
+    if let Ok(ip) = host_l.parse::<std::net::IpAddr>() {
+        return !ip.is_unspecified();
+    }
+    if host_l.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return false;
+    }
+    host_l.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) && host_l.len() <= 253
+}
+
+/// نص حر محدود الطول وخالٍ من محارف التحكم (عدا سطر
+/// جديد/تاب عند السماح): حدّ مدخلات الواجهة المشترك.
+pub fn bounded_text(text: &str, max_chars: usize, allow_newline: bool) -> bool {
+    text.chars().count() <= max_chars
+        && text
+            .chars()
+            .all(|c| !c.is_control() || (allow_newline && matches!(c, '\n' | '\t')))
 }
 
 /// هروب JSON نصي بسيط لتصدير المحادثات/الخلاصات محليًا.
@@ -413,6 +667,19 @@ mod tests {
             Endpoint::parse("https://account.brave.software"),
             Err(EndpointError::ForbiddenHost)
         );
+        // TF-01: brave.app نطاق Brave أيضًا (وجهة المساعد
+        // leo-ai.brave.app كانت تمرّ قبل هذا الإصلاح).
+        assert_eq!(
+            Endpoint::parse("https://leo-ai.brave.app"),
+            Err(EndpointError::ForbiddenHost)
+        );
+        assert_eq!(
+            Endpoint::parse("https://brave.app"),
+            Err(EndpointError::ForbiddenHost)
+        );
+        // لا رفض زائد: نطاق يشبهه دون أن يكونه يمرّ.
+        assert!(Endpoint::parse("https://notbrave.app").is_ok());
+        assert!(Endpoint::parse("https://brave.app.example.com").is_ok());
         assert_eq!(
             Endpoint::parse("http://services.example.com"),
             Err(EndpointError::Scheme)
@@ -474,6 +741,94 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_hardening_ports_ipv6_canonical_and_path() {
+        // منفذ فوق الحد/صفر كان يمرّ قبل TEAM8.
+        assert_eq!(
+            Endpoint::parse("https://services.example.com:99999"),
+            Err(EndpointError::MalformedHost)
+        );
+        assert_eq!(
+            Endpoint::parse("http://localhost:0"),
+            Err(EndpointError::MalformedHost)
+        );
+        // مسار غير جذري كان يُبتلع صامتًا.
+        assert_eq!(
+            Endpoint::parse("https://services.example.com/v1"),
+            Err(EndpointError::PathNotAllowed)
+        );
+        assert!(Endpoint::parse("https://services.example.com/").is_ok());
+        // تطبيع حالة المخطط/المضيف ووسوم فاسدة وIP رقمي فاسد.
+        let ep = Endpoint::parse("HTTPS://Services.Example.COM:8443").unwrap();
+        assert_eq!(ep.origin(), "https://services.example.com:8443");
+        assert_eq!(ep.port(), Some(8443));
+        assert_eq!(
+            Endpoint::parse("https://-bad.example.com"),
+            Err(EndpointError::MalformedHost)
+        );
+        assert_eq!(
+            Endpoint::parse("https://999.1.1.1"),
+            Err(EndpointError::MalformedHost)
+        );
+        // loopback كامل: 127/8 و::1 و*.localhost.
+        assert!(Endpoint::parse("http://127.0.0.2:9000").unwrap().is_local());
+        assert!(Endpoint::parse("http://[::1]:9000").unwrap().is_local());
+        assert_eq!(
+            Endpoint::parse("http://[::1]:9000").unwrap().origin(),
+            "http://[::1]:9000"
+        );
+        assert!(Endpoint::parse("http://sync.localhost:9000")
+            .unwrap()
+            .is_local());
+        assert_eq!(
+            Endpoint::parse("http://192.168.1.1:9000"),
+            Err(EndpointError::Scheme)
+        );
+    }
+
+    #[test]
+    fn registry_rejects_injected_method_path_and_oversize() {
+        let mut reg = Registry::new();
+        reg.configure(ServiceId::Sync, Some("http://localhost:8443"), true, true)
+            .unwrap();
+        let mut no = NoTransport;
+        for (method, path) in [
+            ("POST\r\nInjected: x", "v1/commit"),
+            ("POST", "../admin"),
+            ("POST", "v1/../admin"),
+            ("POST", "https://evil.example.com/x"),
+            ("POST", "//evil.example.com/x"),
+            ("POST", "v1/commit#frag"),
+            ("FETCH", "v1/commit"),
+            ("POST", "v1/%2e%2e/admin"),
+            ("POST", "v1/%252e%252e/admin"),
+            ("POST", "v1/..%2fadmin"),
+        ] {
+            assert_eq!(
+                reg.call(&mut no, ServiceId::Sync, method, path, vec![]),
+                Err(TransportError::InvalidRequest),
+                "{method} {path}"
+            );
+        }
+        assert_eq!(
+            reg.call(
+                &mut no,
+                ServiceId::Sync,
+                "POST",
+                "v1/commit",
+                vec![0u8; MAX_BODY_BYTES + 1]
+            ),
+            Err(TransportError::InvalidRequest)
+        );
+        // رموز الخدمات ثابتة ومتقابلة.
+        for id in ServiceId::ALL {
+            assert_eq!(ServiceId::from_code(id.code()), Some(id));
+            assert_eq!(ServiceId::from_key(id.key()), Some(id));
+        }
+        assert_eq!(ServiceId::from_code(0), None);
+        assert_eq!(ServiceId::from_code(17), None);
+    }
+
+    #[test]
     fn updates_need_no_consent_but_still_need_endpoint() {
         let mut reg = Registry::new();
         assert_eq!(
@@ -486,5 +841,26 @@ mod tests {
             .unwrap(),
             Gate::ReadyConfiguredUnverified
         );
+    }
+    #[test]
+    fn web_url_validator_blocks_script_and_credential_urls() {
+        assert!(valid_web_url("https://example.com/a?b=1#frag"));
+        assert!(valid_web_url("http://127.0.0.1:8080/feed"));
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,<script>1</script>",
+            "file:///etc/passwd",
+            "https://user:pw@example.com/",
+            "https://example.com:99999/",
+            "https://999.1.1.1/",
+            "https://exa mple.com/",
+            "//example.com/path",
+            "https://0.0.0.0/",
+        ] {
+            assert!(!valid_web_url(bad), "{bad}");
+        }
+        assert!(bounded_text("أهلًا", 10, false));
+        assert!(!bounded_text("a\u{0}b", 10, true));
+        assert!(!bounded_text("طويل جدًا هنا", 3, false));
     }
 }

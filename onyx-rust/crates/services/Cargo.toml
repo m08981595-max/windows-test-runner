@@ -17,7 +17,8 @@ onyx-rust-news = { path = "../news" }
 onyx-rust-search = { path = "../search" }
 onyx-rust-account = { path = "../account" }
 onyx-rust-talk = { path = "../talk" }
-onyx-rust-updater = { path = "../updater" }
+# MERGE-08: لا اعتماد updater هنا؛ لا استعمال له في
+# مصدر services وكان تحذير manifest قائمًا.
 onyx-rust-p3a = { path = "../p3a" }
 onyx-rust-web-discovery = { path = "../web-discovery" }
 onyx-rust-psst = { path = "../psst" }

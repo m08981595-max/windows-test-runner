@@ -1879,7 +1879,6 @@ dependencies = [
  "onyx-rust-talk",
  "onyx-rust-tor",
  "onyx-rust-translate",
- "onyx-rust-updater",
  "onyx-rust-vpn",
  "onyx-rust-web-discovery",
 ]
@@ -1896,6 +1895,7 @@ dependencies = [
  "eframe",
  "hmac",
  "onyx-rust-account",
+ "onyx-rust-adblock",
  "onyx-rust-ads",
  "onyx-rust-ai-chat",
  "onyx-rust-browser-data",

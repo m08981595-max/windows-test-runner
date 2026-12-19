@@ -10,7 +10,9 @@
 //! رمز الانضمام هنا hex مجمّع بنفس انتهاء الصلاحية حتى
 //! تُجلب القائمة بقرار تبعية منفصل.
 
-use crate::crypto::{ct_eq, derive_key, hex, hmac_sha256, open, seal, unhex};
+use crate::crypto::{
+    ct_eq, derive_key, framed_material, hex, hmac_sha256, open_aad, seal_aad, unhex,
+};
 use std::collections::BTreeMap;
 
 pub const SEED_LEN: usize = 32;
@@ -51,6 +53,7 @@ pub enum SyncError {
     JoinCodeExpired,
     JoinCodeInvalid,
     UnknownChain,
+    ChainExists,
     UnknownDevice,
     EntityTooLarge,
     BadSignature,
@@ -100,10 +103,46 @@ impl ChainIdentity {
         Self::from_seed(&seed)
     }
     /// رمز انضمام محدود الوقت يُعرض للمستخدم وينتهي.
+    /// لا يحمل أي بايت من البذرة (كان يسرّب أول 8 قبل
+    /// TEAM8): معرّف سلسلة مختصر + انتهاء + وسم.
     pub fn join_code(&self, now: i64) -> String {
         let expiry = now + JOIN_CODE_TTL_SECS;
-        let mac = hmac_sha256(&self.sign_key(), format!("join:{expiry}").as_bytes());
-        format!("{}-{expiry}-{}", hex(&self.seed[..8]), hex(&mac[..8]))
+        let mac = hmac_sha256(
+            &self.sign_key(),
+            &framed_material(
+                "onyx-sync/join-code/v1",
+                &[self.chain_id().as_bytes(), &expiry.to_be_bytes()],
+            ),
+        );
+        format!("{}-{expiry}-{}", &self.chain_id()[..16], hex(&mac[..16]))
+    }
+
+    /// تحقق رمز انضمام: شكل وانتهاء ووسم ثابت الزمن،
+    /// قبل أي استعمال له.
+    pub fn verify_join_code(&self, code: &str, now: i64) -> bool {
+        let mut parts = code.split('-');
+        let (Some(prefix), Some(expiry), Some(mac), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        if prefix != &self.chain_id()[..16] {
+            return false;
+        }
+        let Ok(expiry) = expiry.parse::<i64>() else {
+            return false;
+        };
+        if now > expiry || expiry.saturating_sub(now) > JOIN_CODE_TTL_SECS {
+            return false;
+        }
+        let expected = hmac_sha256(
+            &self.sign_key(),
+            &framed_material(
+                "onyx-sync/join-code/v1",
+                &[self.chain_id().as_bytes(), &expiry.to_be_bytes()],
+            ),
+        );
+        ct_eq(hex(&expected[..16]).as_bytes(), mac.as_bytes())
     }
     pub fn seal_entity(
         &self,
@@ -120,13 +159,34 @@ impl ChainIdentity {
             data_type,
             id: id.to_string(),
             version,
-            sealed: seal(&self.data_key(), nonce, plaintext),
+            sealed: seal_aad(
+                &self.data_key(),
+                nonce,
+                &entity_aad(data_type, id, version),
+                plaintext,
+            ),
             deleted: false,
         })
     }
     pub fn open_entity(&self, entity: &StoredEntity) -> Result<Vec<u8>, SyncError> {
-        open(&self.data_key(), &entity.sealed).ok_or(SyncError::DecryptFailed)
+        open_aad(
+            &self.data_key(),
+            &entity_aad(entity.data_type, &entity.id, entity.version),
+            &entity.sealed,
+        )
+        .ok_or(SyncError::DecryptFailed)
     }
+}
+
+fn entity_aad(data_type: DataType, id: &str, version: u64) -> Vec<u8> {
+    framed_material(
+        "onyx-sync/entity/v1",
+        &[
+            format!("{data_type:?}").as_bytes(),
+            id.as_bytes(),
+            &version.to_be_bytes(),
+        ],
+    )
 }
 
 /// خادم المزامنة المقابل (محلي): يخزن مشفرًا فقط، يتحقق
@@ -155,7 +215,7 @@ impl SyncServer {
         now: i64,
     ) -> Result<(), SyncError> {
         let state = self.chains.get(chain_id).ok_or(SyncError::UnknownChain)?;
-        if (now - timestamp).abs() > 300 {
+        if (now as i128 - timestamp as i128).abs() > 300 {
             return Err(SyncError::BadSignature);
         }
         let expected = hex(&hmac_sha256(
@@ -171,17 +231,28 @@ impl SyncServer {
     /// إنشاء سلسلة: العميل يسجل مفتاح توقيعه المشتق فقط
     /// (في النشر الحقيقي زوج Ed25519؛ هنا مفتاح HMAC
     /// المشتق للمقابل المحلي، والبذرة لا تصل أبدًا).
+    /// إنشاء غير مدمّر: سلسلة موجودة لا تُمسح أجهزتها
+    /// وكياناتها بإعادة إنشاء (عيب TEAM8). الصارم
+    /// [`SyncServer::try_create_chain`].
     pub fn create_chain(&mut self, identity: &ChainIdentity, device: Device) -> String {
         let id = identity.chain_id();
-        self.chains.insert(
-            id.clone(),
-            ChainState {
-                sign_key: identity.sign_key(),
-                devices: vec![device],
-                entities: BTreeMap::new(),
-            },
-        );
+        self.chains.entry(id.clone()).or_insert_with(|| ChainState {
+            sign_key: identity.sign_key(),
+            devices: vec![device],
+            entities: BTreeMap::new(),
+        });
         id
+    }
+
+    pub fn try_create_chain(
+        &mut self,
+        identity: &ChainIdentity,
+        device: Device,
+    ) -> Result<String, SyncError> {
+        if self.chains.contains_key(&identity.chain_id()) {
+            return Err(SyncError::ChainExists);
+        }
+        Ok(self.create_chain(identity, device))
     }
 
     pub fn join_chain(
@@ -231,8 +302,13 @@ impl SyncServer {
         now: i64,
     ) -> Result<(), SyncError> {
         self.verify(&identity.chain_id(), now, &identity.auth_token(now), now)?;
-        if !entity.deleted && entity.sealed.len() < 48 {
+        if entity.id.is_empty() || entity.id.len() > 256 {
             return Err(SyncError::DecryptFailed);
+        }
+        if !entity.deleted
+            && (entity.sealed.len() < 48 || entity.sealed.len() > MAX_ENTITY_BYTES + 48)
+        {
+            return Err(SyncError::EntityTooLarge);
         }
         let state = self.chains.get_mut(&identity.chain_id()).unwrap();
         let key = (entity.data_type, entity.id.clone());
@@ -339,6 +415,59 @@ mod tests {
         assert_eq!(server.devices(&identity.chain_id()).len(), 1);
         server.delete_chain(&identity, 1000).unwrap();
         assert!(server.devices(&identity.chain_id()).is_empty());
+    }
+
+    #[test]
+    fn recreate_preserves_and_ciphertext_transplant_rejected() {
+        let identity = ChainIdentity::from_seed(&[9u8; 32]).unwrap();
+        let mut server = SyncServer::new();
+        server.create_chain(&identity, device("phone"));
+        let entity = identity
+            .seal_entity(DataType::Bookmarks, "b1", 1, b"secret", &[3u8; 16])
+            .unwrap();
+        server.commit(&identity, entity.clone(), 1000).unwrap();
+        // إعادة الإنشاء لا تمسح، والصارم يرفض.
+        server.create_chain(&identity, device("other"));
+        assert_eq!(server.devices(&identity.chain_id()).len(), 1);
+        assert_eq!(
+            server.try_create_chain(&identity, device("x")),
+            Err(SyncError::ChainExists)
+        );
+        assert_eq!(
+            server
+                .get_updates(&identity, &[DataType::Bookmarks], 1000)
+                .unwrap()
+                .len(),
+            1
+        );
+        // نقل المشفر لمعرّف/نوع/إصدار آخر يفشل (AAD):
+        // ثلاث نسخ مستقلة، كل واحدة بطفرة واحدة فقط.
+        let mut moved_id = entity.clone();
+        moved_id.id = "b2".into();
+        assert_eq!(
+            identity.open_entity(&moved_id),
+            Err(SyncError::DecryptFailed)
+        );
+        let mut moved_type = entity.clone();
+        moved_type.data_type = DataType::History;
+        assert_eq!(
+            identity.open_entity(&moved_type),
+            Err(SyncError::DecryptFailed)
+        );
+        let mut moved_version = entity.clone();
+        moved_version.version = 2;
+        assert_eq!(
+            identity.open_entity(&moved_version),
+            Err(SyncError::DecryptFailed)
+        );
+        // رمز الانضمام: تحقق وسم وانتهاء، وبلا بايتات بذرة.
+        let code = identity.join_code(1000);
+        assert!(identity.verify_join_code(&code, 1000));
+        assert!(!identity.verify_join_code(&code, 1000 + JOIN_CODE_TTL_SECS + 1));
+        let mut forged = code.clone();
+        forged.push('0');
+        assert!(!identity.verify_join_code(&forged, 1000));
+        assert!(!code.contains(&hex(&[9u8; 8])));
     }
 
     #[test]

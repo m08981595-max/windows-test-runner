@@ -96,7 +96,18 @@ impl WebDiscoveryService {
     /// مجمّع مقابلنا (محلي): لا يُستعمل مضيف قبل عتبة
     /// مساهمات مستقلة (quorum).
     pub fn submit(&mut self, contribution: &Contribution) -> Vec<String> {
+        if !self.opted_in || !self.config.may_call_server(ServiceId::WebDiscovery) {
+            return Vec::new();
+        }
+        // مضيف واحد مرة واحدة لكل مساهمة (لا quorum ذاتي
+        // بتكرار نفس المضيف)، وبشكل مضيف صالح فقط.
+        let mut unique: Vec<&String> = Vec::new();
         for host in &contribution.result_hosts {
+            if crate::validate_host(host).is_ok() && !unique.contains(&host) {
+                unique.push(host);
+            }
+        }
+        for host in unique {
             *self.collector.entry(host.clone()).or_default() += 1;
         }
         self.collector
@@ -147,5 +158,11 @@ mod tests {
             assert!(s.submit(&preview).is_empty());
         }
         assert_eq!(s.submit(&preview), vec!["a.com".to_string()]);
+        // تكرار المضيف داخل مساهمة واحدة لا يصنع quorum.
+        let dup = Contribution {
+            engine_host: "search.example.com".into(),
+            result_hosts: vec!["b.com".into(); 10],
+        };
+        assert!(!s.submit(&dup).contains(&"b.com".to_string()));
     }
 }

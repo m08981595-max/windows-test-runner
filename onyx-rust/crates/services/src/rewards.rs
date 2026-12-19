@@ -72,7 +72,15 @@ impl RewardsService {
         if !self.opted_in {
             return Err(RewardsError::NotOptedIn);
         }
-        if points <= 0 || self.earned_today + points > self.daily_earn_cap {
+        if points <= 0
+            || self.daily_earn_cap < 0
+            || self
+                .earned_today
+                .checked_add(points)
+                .map(|total| total > self.daily_earn_cap)
+                .unwrap_or(true)
+            || self.balance.checked_add(points).is_none()
+        {
             return Err(RewardsError::DailyCapReached);
         }
         self.earned_today += points;
@@ -136,6 +144,7 @@ mod tests {
         assert_eq!(r.earn(10, 0), Err(RewardsError::NotOptedIn));
         r.opted_in = true;
         r.earn(50, 1000).unwrap();
+        assert_eq!(r.earn(i64::MAX, 1000), Err(RewardsError::DailyCapReached));
         assert_eq!(r.earn(60, 1000), Err(RewardsError::DailyCapReached));
         r.register_publisher("example.com", true);
         // بلد غير مدعوم عند قرار الكريت الحالي يُرفض.

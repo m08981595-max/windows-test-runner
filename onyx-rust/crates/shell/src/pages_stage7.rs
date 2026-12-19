@@ -154,7 +154,7 @@ button{background:#fff;color:#000;border:0;border-radius:8px;padding:8px 16px;cu
 border-radius:10px}.warn{color:#ffb340}code{direction:ltr;unicode-bidi:embed}\
 .bubble{border-radius:14px;padding:12px 16px;margin:10px 0;max-width:82%;white-space:pre-wrap}\
 .user{background:#26262e;margin-inline-start:auto}.assistant{background:#17171c;border:1px solid #333}\
-.system{background:#2a2113;border:1px solid #6b5518}</style>";
+.system{background:#2a2113;border:1px solid #6b5518}.gate{display:inline-block;padding:2px 10px;border-radius:999px;border:1px solid #444;font-size:13px}.gate-ready{border-color:#2f5d2f;color:#9fe8a9}.gate-blocked{border-color:#6b5518;color:#ffb340}.chip{display:inline-block;padding:1px 8px;border-radius:999px;background:#26262e;color:#ffd60a;font-size:12px}</style>";
 
 fn shell(dir: &Path, title: &str, private: bool, body: &str) -> String {
     let notice = take_notice(dir);
@@ -414,7 +414,8 @@ pub fn render_page(page: &str, dir: &Path, query: &str) -> String {
         "tor" => tor_page(dir, private),
         "vpn" => vpn_page(dir, private),
         "rewards" => rewards_page(dir, private),
-        "services" => services_page(dir, private),
+        "services" => services_page(dir, private, query),
+        "host-surfaces" => host_surfaces_page(dir, private),
         "search" => search_page(dir, private, query),
         _ => shell(dir, "مرحلة 7", private, "<p>صفحة غير معروفة.</p>"),
     }
@@ -499,7 +500,15 @@ fn search_page(dir: &Path, private: bool, query: &str) -> String {
          <p class=muted>غيّر المحرك الافتراضي من <a href=\"onyx://settings\">الإعدادات</a>.</p></div>",
         esc(&q)
     );
-    shell(dir, "بحث ONYX", private, &body)
+    shell(
+        dir,
+        "بحث ONYX",
+        private,
+        &format!(
+            "{}{body}",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Search, private)
+        ),
+    )
 }
 
 fn reader_page(dir: &Path, private: bool) -> String {
@@ -582,51 +591,714 @@ fn reader_page(dir: &Path, private: bool) -> String {
     )
 }
 
-/// صفحة خدمات ONYX (TEAM7-INTEGRATION/SVC-HOST-01):
-/// صفوف `OwnServices::rows()` الستة عشر ببواباتها
-/// الصريحة مهيأة من وجهتي الترجمة/المساعد في بروفايل
-/// المستخدم. لا خادم منشور ولا وجهة Brave: غير المهيأ
-/// يقال غير مهيأ، والمهيأ محليًا/بوجهة صالحة الشكل لا
-/// يُدّعى أنه منشور أو متحقق حيًا (بندا 25/26).
-fn services_page(dir: &Path, private: bool) -> String {
-    let mut integration = crate::integration::Integration::new();
-    let rows = integration.services_rows_for_dir(dir);
+/// قرارات الخدمات المحفوظة في بروفايل هذا المجلد
+/// (TF-10): `service_<key>_enabled/consent` في
+/// `stage7.txt`، وقيمة `"1"` وحدها نعم. غياب القرار =
+/// مطفأة، ووجود وجهة لا يصنع تفعيلًا ولا موافقة.
+fn service_decision(
+    dir: &Path,
+    id: onyx_rust_services::ServiceId,
+) -> onyx_rust_services::shell_bridge::ServiceDecision {
+    use onyx_rust_services::shell_bridge::decision_config_key;
+    onyx_rust_services::shell_bridge::ServiceDecision {
+        enabled: config_get(dir, &decision_config_key(id, false)) == "1",
+        consent: config_get(dir, &decision_config_key(id, true)) == "1",
+    }
+}
+
+/// نماذج صفحات الخدمات لبروفايل على القرص
+/// (TEAM10-PAGEMODEL): التهيئة نفسها التي يقرأها
+/// ملخص إقلاع المضيفين في `integration` (وجهات الست
+/// عشرة + قرارات صريحة)، فبوابة الصفحة هي بوابة
+/// الملخص لا مسارًا موازيًا.
+fn page_models_for_dir(dir: &Path) -> Vec<onyx_rust_services::shell_bridge::PageModel> {
+    crate::integration::page_models_for_dir(dir)
+}
+
+fn page_model_for(
+    dir: &Path,
+    id: onyx_rust_services::ServiceId,
+) -> Option<onyx_rust_services::shell_bridge::PageModel> {
+    page_models_for_dir(dir)
+        .into_iter()
+        .find(|m| m.service == id)
+}
+
+fn surface_ar(surface: onyx_rust_services::shell_bridge::Surface) -> &'static str {
+    use onyx_rust_services::shell_bridge::Surface;
+    match surface {
+        Surface::Settings => "الإعدادات",
+        Surface::Sidebar => "الشريط الجانبي",
+        Surface::NewTab => "صفحة التبويب الجديد",
+        Surface::Toolbar => "شريط الأدوات",
+        Surface::AddressBar => "شريط العنوان",
+    }
+}
+
+/// وجهة محفوظة صالحة الشكل للعرض: قيمة فاسدة أو
+/// وجهة Brave مزروعة في الملف لا تُعاد طباعتها في
+/// الصفحة (قد تحمل اعتمادًا) بل تُعلن مرفوضة.
+fn display_endpoint(dir: &Path, id: onyx_rust_services::ServiceId) -> Option<String> {
+    let raw = crate::integration::service_endpoint_for_dir(dir, id)?;
+    onyx_rust_services::Endpoint::parse(&raw)
+        .ok()
+        .map(|ep| ep.origin().to_string())
+}
+
+fn has_rejected_endpoint(dir: &Path, id: onyx_rust_services::ServiceId) -> bool {
+    match crate::integration::service_endpoint_for_dir(dir, id) {
+        Some(raw) => onyx_rust_services::Endpoint::parse(&raw).is_err(),
+        None => false,
+    }
+}
+
+/// نماذج قرار التفعيل/الموافقة لخدمة (TF-10): كل
+/// قرار وحده وبزر صريح، والخاصة عرض فقط.
+fn decision_forms(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) -> String {
+    if private {
+        return String::new();
+    }
+    let decision = service_decision(dir, id);
+    let key = id.key();
+    let toggle = if decision.enabled {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=disable>\
+             <input type=hidden name=service value={key}>\
+             <button>تعطيل</button></form>"
+        )
+    } else {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=enable>\
+             <input type=hidden name=service value={key}>\
+             <input type=hidden name=confirm value=1>\
+             <button>تفعيل بقراري</button></form>"
+        )
+    };
+    let consent = if decision.consent {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=revoke-consent>\
+             <input type=hidden name=service value={key}>\
+             <button>سحب الموافقة</button></form>"
+        )
+    } else {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=consent>\
+             <input type=hidden name=service value={key}>\
+             <input type=hidden name=confirm value=1>\
+             <button>أوافق صراحة على الإرسال لخدمتي المضبوطة</button></form>"
+        )
+    };
+    format!("{toggle}{consent}")
+}
+
+/// نموذج ضبط وجهة خدمة (TEAM10): أصل فقط
+/// (`https://…` أو `http://localhost:…`) بلا مسار
+/// ولا اعتماد ولا استعلام، ويُحفظ بعد تحقق
+/// `Endpoint::parse` نفسه (وجهة Brave مرفوضة).
+/// ضبط الوجهة لا يفعّل الخدمة ولا يمنح موافقة.
+fn endpoint_form(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) -> String {
+    if private {
+        return "<p class=muted>ضبط الوجهة من نافذة عادية لا خاصة.</p>".into();
+    }
+    let key = id.key();
+    let current = display_endpoint(dir, id).unwrap_or_default();
+    let rejected = if has_rejected_endpoint(dir, id) {
+        "<p class=warn>قيمة وجهة محفوظة مرفوضة الشكل/الوجهة؛ لا تُستعمل ولا تُعرض. اضبط وجهة صالحة أو امسحها.</p>"
+    } else {
+        ""
+    };
+    let clear = if crate::integration::service_endpoint_for_dir(dir, id).is_some() {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=clear-endpoint>\
+             <input type=hidden name=service value={key}>\
+             <input type=hidden name=confirm value=1>\
+             <button>مسح الوجهة المضبوطة</button></form>"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{rejected}<form method=get action=\"onyx://services\">\
+         <input type=hidden name=action value=set-endpoint>\
+         <input type=hidden name=service value={key}>\
+         <input type=hidden name=confirm value=1>\
+         <label>وجهة خدمتنا (أصل فقط) <input name=endpoint dir=ltr value=\"{}\" \
+         placeholder=\"https://… أو http://127.0.0.1:8443\"></label> \
+         <button>حفظ الوجهة بقراري</button></form>{clear}\
+         <p class=muted>حفظ الوجهة وحده لا يفعّل الخدمة ولا يمنح موافقة إرسال؛ \
+         التفعيل والموافقة قراران منفصلان أعلاه. لا وجهة Brave ولا مفتاح هنا.</p>",
+        esc(&current)
+    )
+}
+
+/// بطاقة نموذج خدمة واحدة كما يرسمها `PageModel`
+/// حرفيًا (TEAM10): بوابة وجاهزية خادم/محلي ووضع
+/// محلي وعائق وفعل أساسي مفعّل فقط حين
+/// `primary_enabled`، ورابط صفحة تفصيل الخدمة
+/// الحية دائمًا. تستعملها قائمة الخدمات وصفحة
+/// التفصيل وصفحات الخدمات المخصصة القائمة.
+fn service_model_card(
+    dir: &Path,
+    model: &onyx_rust_services::shell_bridge::PageModel,
+    private: bool,
+    detail: bool,
+) -> String {
+    let decision = service_decision(dir, model.service);
+    let key = model.service.key();
+    let primary = match (model.primary_target, model.primary_enabled) {
+        (Some(target), true) => format!(
+            "<a href=\"{target}\"><button type=button>{}</button></a>",
+            esc(model.primary_action)
+        ),
+        _ => {
+            let reason = model.blocker_ar.unwrap_or(model.gate_label_ar);
+            format!(
+                "<button type=button disabled title=\"{}\">{}</button> \
+                 <span class=muted>السبب: {}</span>",
+                esc(reason),
+                esc(model.primary_action),
+                esc(reason)
+            )
+        }
+    };
+    let local_mode = model
+        .local_mode_ar
+        .map(|m| format!("<p>الوضع المحلي: {}</p>", esc(m)))
+        .unwrap_or_default();
+    let blocker = model
+        .blocker_ar
+        .map(|b| format!("<p class=warn>العائق الحالي: {}</p>", esc(b)))
+        .unwrap_or_default();
+    let endpoint_line = match display_endpoint(dir, model.service) {
+        Some(ep) => format!("<p>الوجهة المضبوطة: <code>{}</code></p>", esc(&ep)),
+        None if has_rejected_endpoint(dir, model.service) => {
+            "<p class=warn>الوجهة المحفوظة مرفوضة ولا تُستعمل.</p>".into()
+        }
+        None => "<p class=muted>لا وجهة مضبوطة بعد.</p>".into(),
+    };
+    let detail_link = if detail {
+        "<p><a href=\"onyx://services\">كل خدمات ONYX</a></p>".to_string()
+    } else {
+        format!("<p><a href=\"onyx://services?service={key}\">صفحة الخدمة وضبط وجهتها</a></p>")
+    };
+    let endpoint_section = if detail {
+        endpoint_form(dir, model.service, private)
+    } else {
+        String::new()
+    };
+    format!(
+        "<div class=card><h2>{}</h2><p>{}</p>\
+         <p class=muted>موضع الظهور: {} · قرارك: التفعيل {}، الموافقة {}</p>\
+         <p>البوابة: <span class='gate {}'>{}</span> <code>{}</code> <span class=chip>{key}</span></p>\
+         <p>جاهزية الخادم: {} · الجاهزية المحلية: {}</p>\
+         {local_mode}{blocker}{endpoint_line}\
+         <p>{primary}</p>{}{endpoint_section}{detail_link}</div>",
+        esc(model.title),
+        esc(model.subtitle),
+        surface_ar(model.surface),
+        if decision.enabled {
+            "مفعّل"
+        } else {
+            "مطفأ"
+        },
+        if decision.consent {
+            "ممنوحة"
+        } else {
+            "غير ممنوحة"
+        },
+        if model.server_ready || model.local_ready {
+            "gate-ready"
+        } else {
+            "gate-blocked"
+        },
+        esc(model.gate_label_ar),
+        crate::integration::gate_label(model.gate),
+        if model.server_ready {
+            "يجوز محاولة فعل خادمي عبر وجهتك المضبوطة"
+        } else {
+            "غير جاهز — لا خدمة منشورة ولا محاولة إرسال"
+        },
+        if model.local_ready {
+            "وضع محلي يعمل الآن"
+        } else {
+            "الوضع المحلي غير جاهز بعد"
+        },
+        decision_forms(dir, model.service, private),
+    )
+}
+
+/// بطاقة نموذج الخدمة لصفحتها المخصصة القائمة
+/// (مزامنة/ترجمة/مساعد/أخبار/بحث/Tor/VPN/مكافآت):
+/// مستدعٍ حي لـ`PageModel` في كل صفحة، فلا تعرض
+/// الصفحة حالة تخالف بوابة الخدمات.
+fn dedicated_service_card(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) -> String {
+    match page_model_for(dir, id) {
+        Some(model) => service_model_card(dir, &model, private, false),
+        None => String::new(),
+    }
+}
+
+/// فعل قرار خدمة من صفحة الخدمات (TF-10): تفعيل/
+/// تعطيل/موافقة صريحة/سحب موافقة، كلٌّ وحده. التفعيل
+/// والموافقة يشترطان `confirm=1` من زر الصفحة الصريح،
+/// والخاصة لا تكتب قرارات بروفايل، ومفتاح خدمة غريب
+/// يُرفض. يعيد سطر حالة ببوابة الخدمة بعد القرار.
+fn services_decision_action(
+    dir: &Path,
+    p: &std::collections::HashMap<String, String>,
+    private: bool,
+    action: &str,
+) -> String {
+    use onyx_rust_services::shell_bridge::{decision_config_key, service_from_key};
+    if private {
+        set_notice(dir, "قرارات الخدمات تُضبط من نافذة عادية لا خاصة.");
+        return "SERVICES_PRIVATE_BLOCKED".into();
+    }
+    let Some(id) = p.get("service").and_then(|k| service_from_key(k)) else {
+        set_notice(dir, "خدمة غير معروفة؛ لم يتغير شيء.");
+        return "SERVICES_UNKNOWN_SERVICE".into();
+    };
+    if matches!(action, "enable" | "consent") && p.get("confirm").map(String::as_str) != Some("1") {
+        set_notice(dir, "التفعيل والموافقة يحتاجان تأكيدك الصريح من زر الصفحة.");
+        return "SERVICES_NEEDS_CONFIRM".into();
+    }
+    match action {
+        "enable" => config_set(dir, &decision_config_key(id, false), "1"),
+        "disable" => config_set(dir, &decision_config_key(id, false), "0"),
+        "consent" => config_set(dir, &decision_config_key(id, true), "1"),
+        "revoke-consent" => config_set(dir, &decision_config_key(id, true), "0"),
+        _ => return "SERVICES_UNKNOWN_ACTION".into(),
+    }
+    let decision = service_decision(dir, id);
+    let gate = page_model_for(dir, id)
+        .map(|m| crate::integration::gate_label(m.gate))
+        .unwrap_or("NeedsOwnService");
+    set_notice(
+        dir,
+        format!(
+            "حُفظ قرارك: التفعيل {}، الموافقة {}. البوابة الآن {gate}.",
+            if decision.enabled {
+                "مفعّل"
+            } else {
+                "مطفأ"
+            },
+            if decision.consent {
+                "ممنوحة"
+            } else {
+                "غير ممنوحة"
+            },
+        ),
+    );
+    format!(
+        "SERVICES_DECISION service={} enabled={} consent={} gate={gate}",
+        id.key(),
+        u8::from(decision.enabled),
+        u8::from(decision.consent),
+    )
+}
+
+/// أفعال تهيئة خدمة من صفحتها الحية (TEAM10):
+/// ضبط/مسح وجهة أي خدمة من الست عشرة، واشتراك
+/// أخبار محلي واتفاق مساعد صريحان يحسمان عائق
+/// `PageModel` المحلي. كلها بتأكيد صريح، والخاصة
+/// محظورة، ووجهة Brave/فاسدة/بمسار/باعتماد تُرفض
+/// بلا كتابة فوق القيمة القائمة وبلا طباعة القيمة
+/// في السجل. ضبط الوجهة لا يمس التفعيل/الموافقة.
+fn services_config_action(
+    dir: &Path,
+    p: &std::collections::HashMap<String, String>,
+    private: bool,
+    action: &str,
+) -> String {
+    use onyx_rust_services::shell_bridge::{endpoint_config_key, service_from_key};
+    use onyx_rust_services::ServiceId;
+    if private {
+        set_notice(dir, "تهيئة الخدمات تُضبط من نافذة عادية لا خاصة.");
+        return "SERVICES_PRIVATE_BLOCKED".into();
+    }
+    let Some(id) = p.get("service").and_then(|k| service_from_key(k)) else {
+        set_notice(dir, "خدمة غير معروفة؛ لم يتغير شيء.");
+        return "SERVICES_UNKNOWN_SERVICE".into();
+    };
+    if p.get("confirm").map(String::as_str) != Some("1") {
+        set_notice(dir, "تهيئة الخدمة تحتاج تأكيدك الصريح من زر الصفحة.");
+        return "SERVICES_NEEDS_CONFIRM".into();
+    }
+    match action {
+        "set-endpoint" => {
+            let raw = p.get("endpoint").map(|v| v.trim()).unwrap_or("");
+            let Ok(endpoint) = onyx_rust_services::Endpoint::parse(raw) else {
+                set_notice(
+                    dir,
+                    "وجهة مرفوضة: أصل https فقط (أو http لمحلي على جهازك) بلا مسار ولا اعتماد ولا استعلام، ولا وجهة Brave. لم يتغير شيء.",
+                );
+                return format!("SERVICES_ENDPOINT_REJECTED service={}", id.key());
+            };
+            config_set(dir, &endpoint_config_key(id), endpoint.origin());
+        }
+        "clear-endpoint" => {
+            config_set(dir, &endpoint_config_key(id), "");
+            // وجهة الجلب القديمة للترجمة/المساعد هي
+            // السقوط نفسه؛ مسح الوجهة يمسحها حتى لا
+            // تعود البوابة مهيأة من خلف المسح.
+            match id {
+                ServiceId::Translate => config_set(dir, "translate_endpoint", ""),
+                ServiceId::Leo => config_set(dir, "leo_endpoint", ""),
+                _ => {}
+            }
+        }
+        "local-opt-in" if id == ServiceId::News => {
+            config_set(dir, "service_news_local_opt_in", "1");
+        }
+        "local-opt-out" if id == ServiceId::News => {
+            config_set(dir, "service_news_local_opt_in", "0");
+        }
+        "accept-agreement" if id == ServiceId::Leo => {
+            config_set(dir, "service_assistant_agreement", "1");
+        }
+        "revoke-agreement" if id == ServiceId::Leo => {
+            config_set(dir, "service_assistant_agreement", "0");
+        }
+        _ => return "SERVICES_UNKNOWN_ACTION".into(),
+    }
+    let model = page_model_for(dir, id);
+    let gate = model
+        .as_ref()
+        .map(|m| crate::integration::gate_label(m.gate))
+        .unwrap_or("NeedsOwnService");
+    let decision = service_decision(dir, id);
+    set_notice(
+        dir,
+        format!(
+            "حُفظت التهيئة. البوابة الآن {gate}؛ التفعيل {} والموافقة {} كما هما — التهيئة وحدها لا تفعّل ولا توافق.",
+            if decision.enabled { "مفعّل" } else { "مطفأ" },
+            if decision.consent {
+                "ممنوحة"
+            } else {
+                "غير ممنوحة"
+            },
+        ),
+    );
+    format!(
+        "SERVICES_CONFIG service={} action={action} gate={gate} enabled={} consent={}",
+        id.key(),
+        u8::from(decision.enabled),
+        u8::from(decision.consent),
+    )
+}
+
+/// نطاق إعدادات الخدمة كما استعمال الأصل (SPEC
+/// بند 32: الوظائف والإعدادات مثل Brave أولًا،
+/// والواجهة بهويتنا قريبة لا نسخ حرفي): ما هو
+/// قابل للضبط هنا فعلًا الآن، وما يبقى خلف بوابة
+/// خدمتنا/المضيف صراحة بلا إعداد وهمي.
+fn service_settings_note(id: onyx_rust_services::ServiceId) -> &'static str {
+    use onyx_rust_services::ServiceId;
+    match id {
+        ServiceId::Sync => "إعدادات المزامنة: بدء سلسلة، أنواع البيانات المزامنة، حذف الحساب — السلسلة والخادم الأعمى محليان الآن، والنشر قرار تشغيل.",
+        ServiceId::Translate => "إعدادات الترجمة: اللغة الهدف، الترجمة التلقائية، لغات لا تُترجم — المسرد المحلي وضبط خدمتك يعملان الآن، والمحرك الكامل خلف وجهتنا.",
+        ServiceId::Leo => "إعدادات المساعد: النموذج، سياق الصفحة، السجل، اختصارات — نموذجك الخاص والتلخيص المحلي الآن، وبوابة نماذجنا قرار تشغيل.",
+        ServiceId::News => "إعدادات الأخبار: المصادر والقنوات والتخصيص — خلاصة محلية وRSS مباشر باشتراكك الصريح الآن، وكتالوج قنواتنا قرار تشغيل.",
+        ServiceId::Search => "إعدادات البحث: المحرك الافتراضي والاقتراحات — فهرس واقتراحات محلية الآن، ومحرك بحثنا الشبكي غير منشور.",
+        ServiceId::Account => "إعدادات الحساب: تسجيل الدخول والبريد والدفع — حساب محلي مختبر، والتهيئة تحتاج إنتروبيا مضيف والبريد/الدفع قرار تشغيل.",
+        ServiceId::Talk => "إعدادات المكالمات: الغرف والكاميرا والميكروفون — غرف وإشارات محلية، وSFU/TURN قرار تشغيل.",
+        ServiceId::Updates => "إعدادات التحديثات: الفحص والتراجع والمكونات — بيان موقع وتثبيت ذري محليان، والاستضافة قرار تشغيل.",
+        ServiceId::P3a => "إعدادات الإحصاء المجهول: الموافقة والأسئلة المعلنة — تدلاء محلي مطفأ افتراضيًا، والمجمّع قرار عبد الله.",
+        ServiceId::WebDiscovery => "إعدادات اكتشاف الويب: المساهمة ومعاينتها الحرفية — معاينة محلية الآن، والغرض والمجمّع قرار عبد الله.",
+        ServiceId::Psst => "إعدادات ضبط خصوصية المواقع: مراجعة الاقتراحات وقبولها — قواعد موقعة محليًا بموافقتك، ومفتاح المكونات عند المضيف.",
+        ServiceId::EmailAliases => "إعدادات الأسماء المستعارة: إنشاء وحذف وتوجيه — توليد على نطاق مهيأ، والبريد الفعلي ونطاقه قرار تشغيل.",
+        ServiceId::Vpn => "إعدادات VPN: المنطقة والاتصال وقاطع التسرب — آلة حالة واعتماد محليان، والمناطق والنفق قرار كلفة.",
+        ServiceId::Tor => "إعدادات Tor: الجسور والأمان والهوية — خطة إطلاق محلية معزولة، وعميل Tor عند المضيف بعد.",
+        ServiceId::Rewards => "إعدادات المكافآت: النقاط والمساهمة التلقائية — نقاط داخلية بلا قيمة معلنة، والتمويل قرار عبد الله.",
+        ServiceId::Ads => "إعدادات الإعلانات الاختيارية: الاشتراك والفئات والحد اليومي — استهداف محلي فقط، والمعلنون والتمويل قرار عبد الله.",
+    }
+}
+
+/// صفحة خدمات ONYX الحية (TEAM10): قائمة الست
+/// عشرة بنماذج `PageModel` حرفيًا، وصفحة تفصيل
+/// لكل خدمة عبر `?service=<key>` داخل الصفحة
+/// الداخلية نفسها التي يوجّهها المضيف أصلًا
+/// (لا أسماء صفحات جديدة عند المضيف في هذه
+/// الجولة) فيها ضبط وجهتها وقراراتها. لا خادم
+/// منشور ولا وجهة Brave ولا موافقة مستنتجة من
+/// وجهة (بندا 25/26).
+fn services_page(dir: &Path, private: bool, query: &str) -> String {
+    use onyx_rust_services::shell_bridge::service_from_key;
+    use onyx_rust_services::ServiceId;
+    let params = parse_query(query);
+    if let Some(key) = params.get("service") {
+        let Some(id) = service_from_key(key) else {
+            return shell(
+                dir,
+                "خدمات ONYX",
+                private,
+                "<div class=card><p class=warn>خدمة غير معروفة؛ لم يتغير شيء.</p>\
+                 <p><a href=\"onyx://services\">كل خدمات ONYX</a></p></div>",
+            );
+        };
+        let Some(model) = page_model_for(dir, id) else {
+            return shell(dir, "خدمات ONYX", private, "<p>خدمة غير معروفة.</p>");
+        };
+        let mut body = service_model_card(dir, &model, private, true);
+        body += &format!(
+            "<div class=card><h2>إعدادات الخدمة</h2><p>{}</p>             <p class=muted>الوظائف والإعدادات كما استعمال الأصل أولًا؛              الشكل بهوية ONYX RUST قريب وجميل لا نسخ حرفي (SPEC بند 32).              الجوهر والإعدادات والخدمات وكل قدرة هي هي بالحرف؛ اختلاف الواجهة المحسنة لا يخفف خدمة أو قدرة، وأي نقص وظيفي أو خدمي عيب مطابقة صريح حتى يُغلق بدليل ومراجعة (SPEC بند 33). ما لا يعمل بعد مكتوب ببوابته أعلاه بلا إعداد وهمي.</p></div>",
+            esc(service_settings_note(id))
+        );
+        // أسطح مرتبطة قائمة فعلًا لخدمات بلا صفحة
+        // مخصصة بعد؛ ما لا سطح له يُقال صراحة.
+        let related = match id {
+            ServiceId::Updates => {
+                "<p>سطح مرتبط: <a href=\"onyx://update\">صفحة التحديث</a> (فحص/تراجع محليان؛ الاستضافة قرار تشغيل).</p>"
+            }
+            ServiceId::Psst => {
+                "<p>سطح مرتبط: <a href=\"onyx://host-surfaces\">أسطح المضيف</a> (خطوات PSST المعلّقة وحسمها).</p>"
+            }
+            ServiceId::Account
+            | ServiceId::Talk
+            | ServiceId::P3a
+            | ServiceId::WebDiscovery
+            | ServiceId::EmailAliases
+            | ServiceId::Ads => {
+                "<p class=muted>لا صفحة مخصصة لهذه الخدمة بعد؛ صفحة التفصيل هذه هي سطحها الحي الآن، والفعل الأساسي معطّل بسببه الصريح أعلاه حتى يقوم مقابلها/يُحسم عائقها.</p>"
+            }
+            _ => "",
+        };
+        if !related.is_empty() {
+            body += &format!("<div class=card>{related}</div>");
+        }
+        // عائقان محليان يحسمهما المستخدم صراحة هنا.
+        if !private && id == ServiceId::News {
+            let opted = config_get(dir, "service_news_local_opt_in") == "1";
+            body += &if opted {
+                "<div class=card><p>اشتراك الأخبار المحلي مفعّل بقرارك.</p>\
+                 <form method=get action=\"onyx://services\">\
+                 <input type=hidden name=action value=local-opt-out>\
+                 <input type=hidden name=service value=news>\
+                 <input type=hidden name=confirm value=1>\
+                 <button>إيقاف اشتراك الأخبار المحلي</button></form></div>"
+                    .to_string()
+            } else {
+                "<div class=card><p>الخلاصة المحلية وRSS المباشر يحتاجان اشتراكك الصريح؛ لا قنوات افتراضية ولا خادم ترتيب.</p>\
+                 <form method=get action=\"onyx://services\">\
+                 <input type=hidden name=action value=local-opt-in>\
+                 <input type=hidden name=service value=news>\
+                 <input type=hidden name=confirm value=1>\
+                 <button>أشترك صراحة في الأخبار المحلية</button></form></div>"
+                    .to_string()
+            };
+        }
+        if !private && id == ServiceId::Leo {
+            let accepted = config_get(dir, "service_assistant_agreement") == "1";
+            body += &if accepted {
+                "<div class=card><p>اتفاق أول استعمال للمساعد مقبول بقرارك.</p>\
+                 <form method=get action=\"onyx://services\">\
+                 <input type=hidden name=action value=revoke-agreement>\
+                 <input type=hidden name=service value=assistant>\
+                 <input type=hidden name=confirm value=1>\
+                 <button>سحب قبول الاتفاق</button></form></div>"
+                    .to_string()
+            } else {
+                "<div class=card><p>المساعد المحلي/بنموذجك يحتاج قبول اتفاق أول استعمال صراحة؛ القبول لا يرسل شيئًا ولا يمنح موافقة خادمية.</p>\
+                 <form method=get action=\"onyx://services\">\
+                 <input type=hidden name=action value=accept-agreement>\
+                 <input type=hidden name=service value=assistant>\
+                 <input type=hidden name=confirm value=1>\
+                 <button>أقبل اتفاق أول استعمال</button></form></div>"
+                    .to_string()
+            };
+        }
+        return shell(dir, model.title, private, &body);
+    }
+    let models = page_models_for_dir(dir);
     let mut body = String::from(
         "<div class=card><p>خدمات ONYX بشكل Brave واستعمالها وقدراتها، \
          بخدماتنا المقابلة الخاصة حيث الخدمة خادمية. لا خادم منشور \
          بعد لأي خدمة هنا، فالبوابة الصريحة لكل صف هي الحقيقة: \
-         غير المهيأة لا تعمل خادميًا ولا تُخفى خلف نجاح كاذب.</p></div>",
+         غير المهيأة لا تعمل خادميًا ولا تُخفى خلف نجاح كاذب، \
+         والوضع المحلي العامل ظاهر كما هو. التفعيل والموافقة \
+         وضبط الوجهة قرارات صريحة منفصلة منك؛ أيٌّ منها وحده \
+         لا يصنع الآخرين.</p></div>",
     );
-    for row in &rows {
-        let gate_ar = match row.gate {
-            onyx_rust_services::Gate::DisabledByDecision => "مطفأة بقرار",
-            onyx_rust_services::Gate::NotConfigured => "غير مهيأة بعد — لا خدمة منشورة",
-            onyx_rust_services::Gate::NeedsConsent => "تحتاج موافقتك الصريحة",
-            onyx_rust_services::Gate::ReadyLocal => "جاهزة محليًا بوجهتك المحلية",
-            onyx_rust_services::Gate::ReadyConfiguredUnverified => {
-                "وجهة مهيأة صالحة الشكل — لم تُتحقق حيًا ولا يُدّعى نشرها"
-            }
-        };
-        let surface_ar = match row.surface {
-            onyx_rust_services::shell_bridge::Surface::Settings => "الإعدادات",
-            onyx_rust_services::shell_bridge::Surface::Sidebar => "الشريط الجانبي",
-            onyx_rust_services::shell_bridge::Surface::NewTab => "صفحة التبويب الجديد",
-            onyx_rust_services::shell_bridge::Surface::Toolbar => "شريط الأدوات",
-            onyx_rust_services::shell_bridge::Surface::AddressBar => "شريط العنوان",
-        };
-        body += &format!(
-            "<div class=card><h2>{}</h2><p>{}</p>\
-             <p class=muted>موضع الظهور: {} · الفعل الأساسي: {}</p>\
-             <p>البوابة: {} <code>{}</code></p></div>",
-            esc(row.title),
-            esc(row.subtitle),
-            surface_ar,
-            esc(row.primary_action),
-            gate_ar,
-            crate::integration::gate_label(row.gate),
-        );
+    if private {
+        body += "<div class=card><p class=warn>أنت في نافذة خاصة: \
+                 قرارات الخدمات وتهيئتها تُضبط من نافذة عادية، وهذه الصفحة \
+                 للعرض فقط هنا.</p></div>";
+    }
+    for model in &models {
+        body += &service_model_card(dir, model, private, false);
     }
     shell(dir, "خدمات ONYX", private, &body)
+}
+
+/// صفحة أسطح المضيف التسعة (TEAM9): المعلّق الحي من
+/// وحدة التكامل العالمية نفسها التي يغذّيها المضيف
+/// عبر FFI، وحسمه من هنا (DRM/محفظة/تهديد/إضافات)،
+/// وبوابة صريحة لكل سطح — ما يحتاج خدمة مقابلنا
+/// مكتوب كما هو بلا محاكاة نجاح.
+fn host_surfaces_page(dir: &Path, private: bool) -> String {
+    let snap = crate::integration::with_global_integration(|i| i.host_snapshot());
+    let c = snap.counts;
+    let mut body = String::from(
+        "<div class=card><p>أسطح مضيف حية موصّلة بأحداث المتصفح وصفحة داخلية واحدة. \
+         البوابة الصريحة لكل سطح هي الحقيقة: ما يحتاج خدمة مقابلنا لا يعمل خادميًا بعد \
+         ولا يُخفى خلف نجاح كاذب.</p></div>",
+    );
+    // DRM
+    body += "<div class=card><h2>DRM / Widevine</h2>";
+    if snap.drm_prompts.is_empty() {
+        body += "<p class=muted>لا طلب موافقة معلّق. طلب صفحة لـWidevine يظهر هنا.</p>";
+    }
+    for (id, origin) in &snap.drm_prompts {
+        body += &format!(
+            "<div class=row><p>طلب تفعيل Widevine من <code>{}</code></p>\
+             <form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=drm-accept>\
+             <input type=hidden name=id value={id}><button>أوافق على التفعيل</button></form>\
+             <form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=drm-decline>\
+             <input type=hidden name=id value={id}><button>رفض</button></form>\
+             <form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=drm-decline-never>\
+             <input type=hidden name=id value={id}><button>رفض ولا تسأل مجددًا</button></form></div>",
+            esc(origin)
+        );
+    }
+    body += "<p>البوابة: تفعيل CDM عند مقابلنا <code>NeedsOwnService</code>؛ الموافقة تُحفظ في البروفايل فعلًا.</p></div>";
+    // PDF
+    body += "<div class=card><h2>معاينة PDF</h2>";
+    if snap.pdf_previews.is_empty() {
+        body += "<p class=muted>لا معاينة مطلوبة بعد. فتح ملف PDF أو «معاينة PDF» من القائمة يطلبها.</p>";
+    }
+    for (url, (w, h)) in &snap.pdf_previews {
+        body += &format!(
+            "<div class=row><code>{}</code> — حجم bitmap محسوب {w}×{h}</div>",
+            esc(url)
+        );
+    }
+    body += "<p>البوابة: الرسم النقطي عند المضيف <code>PendingHost</code>؛ الحجم بحساب media المترجم.</p></div>";
+    // تهديد
+    body += "<div class=card><h2>حكم التهديد</h2>";
+    if snap.threat_warnings.is_empty() {
+        body += "<p class=muted>لا تحذير معلّق.</p>";
+    }
+    for (id, subject, action) in &snap.threat_warnings {
+        let label = match action {
+            crate::link_bridges::ThreatAction::Block => "محجوب بحكم تهديد",
+            crate::link_bridges::ThreatAction::UnknownNeverSafe => "مجهول الحكم — لا يُعرض آمنًا أبدًا",
+            crate::link_bridges::ThreatAction::Allow => "مسموح",
+        };
+        body += &format!(
+            "<div class=row><p>{label}: <code>{}</code></p>\
+             <form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=ack-threat>\
+             <input type=hidden name=id value={id}><button>رأيت التحذير</button></form></div>",
+            esc(subject)
+        );
+    }
+    body += "<p>البوابة: مصدر الحكم خدمة مقابلنا <code>NeedsOwnService</code>؛ الاعتراف يزيل التحذير ولا يسمح بالمحجوب.</p></div>";
+    // محفظة
+    body += "<div class=card><h2>طلبات المحفظة من المواقع</h2>";
+    if snap.wallet_requests.is_empty() {
+        body += "<p class=muted>لا طلب معلّق.</p>";
+    }
+    for (id, origin) in &snap.wallet_requests {
+        body += &format!(
+            "<div class=row><p>طلب اتصال محفظة من <code>{}</code></p>\
+             <form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=wallet-approve>\
+             <input type=hidden name=id value={id}><button>موافقة</button></form>\
+             <form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=wallet-reject>\
+             <input type=hidden name=id value={id}><button>رفض</button></form></div>",
+            esc(origin)
+        );
+    }
+    body += "<form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=wallet-request>\
+             <label>أصل موقع يطلب الاتصال <input name=origin placeholder=\"https://example.com\"></label>\
+             <label>حسابات مقبولة (نطاقات مفصولة بفاصلة) <input name=accounts placeholder=\"example.com\"></label>\
+             <button>إرسال طلب اتصال</button></form>\
+             <p>البوابة: مزوّد <code>window.ethereum</code> غير محقون في الصفحات بعد \
+             <code>NeedsOwnService</code>؛ قرار قبول الأصل وحسم الطلب يعملان هنا فعليًا.</p></div>";
+    // أذونات
+    body += "<div class=card><h2>عمر أذونات المواقع</h2>";
+    if snap.permissions.is_empty() {
+        body += "<p class=muted>لا إذن بعمر مسجل في هذه الجلسة. «سماح هذه المرة» من نافذة الإذن يسجّله حتى إغلاق الصفحة.</p>";
+    }
+    for (origin, perm, expiry) in &snap.permissions {
+        let label = match expiry {
+            crate::data_stage4::LifetimeExpiry::PageClose => "حتى إغلاق الصفحة".to_string(),
+            crate::data_stage4::LifetimeExpiry::Forever => "للأبد".to_string(),
+            crate::data_stage4::LifetimeExpiry::AtUnix(at) => format!("ينتهي عند {at}"),
+        };
+        body += &format!(
+            "<div class=row><code>{}</code> — {} — {label}</div>",
+            esc(origin),
+            perm.key()
+        );
+    }
+    body += "<p>البوابة: انتهاءات مؤقتة ذاكرية <code>InMemoryOnlyTsvColumnMissing</code> حتى عمود تخزين رابع؛ المسح يزيل القاعدة المنتهية من ملف الأذونات فعلًا.</p></div>";
+    // إضافات خبيثة
+    body += "<div class=card><h2>الإضافات الخبيثة</h2>";
+    if snap.extension_notices.is_empty() {
+        body += "<p class=muted>لا إشعار تعطيل معلّق.</p>";
+    }
+    for notice in &snap.extension_notices {
+        body += &format!(
+            "<div class=row><p>عُطّلت إضافة مدرجة خبيثة: <code>{}</code></p>\
+             <form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=ack-extension>\
+             <input type=hidden name=id value=\"{}\"><button>رأيت الإشعار</button></form></div>",
+            esc(&notice.extension_id),
+            esc(&notice.extension_id)
+        );
+    }
+    body += "<form method=get action=\"onyx://host-surfaces\">\
+             <input type=hidden name=action value=blocklist-check>\
+             <button>فحص القائمة المحلية الآن</button></form>\
+             <p>البوابة: جلب القائمة خدمة مقابلنا <code>NeedsOwnService</code>؛ قائمة محلية \
+             <code>extension-blocklist.txt</code> في البروفايل تُمسح فوق الإضافات فعلًا ويُكتب التعطيل.</p></div>";
+    // مكوّنات
+    let due = c
+        .component_next_due_unix
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| "غير مجدول بعد".to_string());
+    body += &format!(
+        "<div class=card><h2>مجدول تحديث المكوّنات</h2>\
+         <p>الفحص التالي: {due} (Unix). مؤقّت المضيف ينبض كل دقيقة.</p>\
+         <p>البوابة: الجلب عند الاستحقاق خدمة مقابلنا <code>NeedsOwnService</code>.</p></div>"
+    );
+    // prefs خاصة
+    body += "<div class=card><h2>ثبات تفضيلات الوضع الخاص</h2>";
+    if snap.session_pref_names.is_empty() {
+        body += "<p class=muted>لا قيم جلسة خاصة حالية.</p>";
+    } else {
+        body += &format!(
+            "<p>قيم جلسة ذاكرية (أسماء فقط، لا قيم): {}</p>",
+            esc(&snap.session_pref_names.join("، "))
+        );
+    }
+    body += "<p>الثابت بقائمة الكريت يُكتب في البروفايل العادية فعلًا؛ غيره يموت بإغلاق الخاصة. البوابة: <code>PendingHost</code> مطبقة عند الكتابة.</p></div>";
+    // PSST
+    body += "<div class=card><h2>تنفيذ PSST في الصفحة</h2>";
+    if snap.psst_pending.is_empty() {
+        body += "<p class=muted>لا خطوات معلّقة؛ خطوات مطابقة تُنفَّذ في الصفحة عند تحميلها ثم يُعترف بها.</p>";
+    }
+    for (url, rule, version) in &snap.psst_pending {
+        body += &format!(
+            "<div class=row><code>{}</code> — قاعدة {} إصدار {version} معلّقة</div>",
+            esc(url),
+            esc(rule)
+        );
+    }
+    body += "<p>البوابة: قواعد/سكربتات مكوّن محلي في البروفايل تُنفَّذ فعلًا؛ غيابها تحديث مكوّن مقابلنا <code>NeedsOwnService</code>.</p></div>";
+    let _ = dir;
+    shell(dir, "أسطح المضيف", private, &body)
 }
 
 fn translate_page(dir: &Path, private: bool) -> String {
@@ -668,7 +1340,7 @@ fn translate_page(dir: &Path, private: bool) -> String {
         dir, "ترجمة الصفحة",
         private,
         &format!(
-            "<div class=card><p><strong>ترجمة ONYX RUST:</strong> نفس شكل ترجمة \
+            "{}<div class=card><p><strong>ترجمة ONYX RUST:</strong> نفس شكل ترجمة \
              الصفحات واستعمالها، بخدمتنا الخاصة حين تقوم على نطاقنا — لا وجهة \
              Brave ولا مفتاحها أبدًا. حتى تقوم، الترجمة الكاملة بخدمة تضبطها \
              أنت (صيغة LibreTranslate: <code>POST {{q, source, target}}</code>)، \
@@ -691,6 +1363,7 @@ fn translate_page(dir: &Path, private: bool) -> String {
              <p class=muted>حد الإدخال اليدوي في الخانة 12000 محرف؛ نص صفحة مستخرج حتى 20000 محرف يُرسل كاملًا بقطع متسلسلة ولو عرضت الخانة أوله فقط.</p>\\
              <p class=muted>لترجمة صفحة كاملة: افتحها واختر «ترجمة الصفحة» من القائمة؛ يُستخرج نصها هنا أولًا، ولا يُرسل من نفسه أبدًا (الترجمة التلقائية بافتراضيات الأصل: {auto_state}).</p>\
              <p><a href=\"onyx://translate?action=cancel-service\">إلغاء ترجمة جارية (تُرفض قطعها المتأخرة)</a></p></div>{result_html}",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Translate, private),
             esc(&endpoint),
             esc(&target),
             if has_key { "محفوظ — اتركه فارغًا للإبقاء" } else { "غير محفوظ" },
@@ -769,7 +1442,7 @@ fn news_page(dir: &Path, private: bool) -> String {
         dir, "الأخبار",
         private,
         &format!(
-            "{pending_html}{locale_note}<div class=card><p>أخبار محلية من مصادر RSS/Atom تختارها أنت فقط؛ \
+            "{}{pending_html}{locale_note}<div class=card><p>أخبار محلية من مصادر RSS/Atom تختارها أنت فقط؛ \
              لا قنوات Brave ولا خادم ترتيب ولا تتبع قراءة. لاكتشاف خلاصة موقع: \
              افتحه واختر «اكتشاف خلاصات الصفحة» من القائمة.</p>\
              <form method=get action=\"onyx://news\"><input type=hidden name=action value=add-feed>\
@@ -778,7 +1451,8 @@ fn news_page(dir: &Path, private: bool) -> String {
              <form method=get action=\"onyx://news\"><input type=hidden name=action value=import-file>\
              <label>أو استيراد ملف خلاصة محلي <input name=path dir=ltr></label> \
              <button>استيراد</button></form>\
-             <table>{feed_rows}</table></div>{cards}"
+             <table>{feed_rows}</table></div>{cards}",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::News, private)
         ),
     )
 }
@@ -897,7 +1571,7 @@ fn leo_page(dir: &Path, private: bool) -> String {
         dir, "مساعد ONYX RUST",
         private,
         &format!(
-            "<div class=card><p><strong>مساعد ONYX RUST:</strong> نفس شكل مساعد \
+            "{}<div class=card><p><strong>مساعد ONYX RUST:</strong> نفس شكل مساعد \
              المتصفح واستعماله وقدراته، بهويتنا وخدمتنا الخاصة حين تقوم بوابتنا \
              على نطاقنا — لا خدمة Brave ولا مفتاحها ولا اشتراكها أبدًا. الآن \
              يعمل بنموذج تضبطه أنت (BYOM: endpoint متوافق مع OpenAI \
@@ -916,6 +1590,7 @@ fn leo_page(dir: &Path, private: bool) -> String {
              <label><input type=checkbox name=use_context value=1 style=\"min-width:auto\"> إرفاق سياق الصفحة المحفوظ</label> \
              <button name=action value=send>إرسال</button></form>\
              <p><a href=\"onyx://leo?action=clear&amp;confirm=1\">مسح المحادثة</a></p></div>",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Leo, private),
             esc(&endpoint),
             esc(&model),
             if has_key { "محفوظ — اتركه فارغًا للإبقاء" } else { "غير محفوظ" },
@@ -929,7 +1604,7 @@ fn sync_page(dir: &Path, private: bool) -> String {
         dir, "المزامنة المحلية المشفرة",
         private,
         &format!(
-            "<div class=card><p>مزامنة بملف مشفر تنقله بنفسك بين أجهزتك (USB/ملف): \
+            "{}<div class=card><p>مزامنة بملف مشفر تنقله بنفسك بين أجهزتك (USB/ملف): \
          إشارات وسجل وقائمة تشغيل ومصادر أخبار، مشفرة بكلمة سرك \
          ‏(PBKDF2 + ChaCha20-Poly1305). <strong>لا خادم مزامنة عندنا</strong> \
          ولا نستعمل خادم Brave؛ الخزنة والمحفظة ومفاتيح الخدمات خارج الحزمة دائمًا. \
@@ -948,7 +1623,8 @@ fn sync_page(dir: &Path, private: bool) -> String {
          <form method=get action=\"onyx://sync\"><input type=hidden name=action value=validate-qr>\
          <label>تحقق محلي من ملف بيانات QR سلسلة مزامنة (إصدار {SYNC_QR_CURRENT_VERSION}؛ \
          تحقق صيغة/انتهاء فقط بمحقق الأصل، بلا انضمام وبلا خادم، والبذرة لا تُحفظ ولا تُعرض) \
-         <input name=path dir=ltr></label> <button>تحقق</button></form></div>"
+         <input name=path dir=ltr></label> <button>تحقق</button></form></div>",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Sync, private)
         ),
     )
 }
@@ -957,7 +1633,7 @@ fn tor_page(dir: &Path, private: bool) -> String {
     shell(
         dir, "Tor",
         private,
-        "<div class=card><p><strong>غير متاح كمتصفح Tor في هذه الشريحة، ولا نحاكيه.</strong> \
+        &format!("{}<div class=card><p><strong>غير متاح كمتصفح Tor في هذه الشريحة، ولا نحاكيه.</strong> \
          Brave Tor يحتاج عميل Tor نفسه (مكوّن يُنزَّل ويُحدَّث بتوقيع)، ونافذة ببروفايل \
          معزول ووكيل SOCKS وسياسات بصمة/تسريب DNS بعمق المحرك — وCEF Alloy عندنا لا يعرض \
          وكيلًا لكل سياق طلب. فتح نافذة عادية وتسميتها Tor كذبٌ على المستخدم فلا نفعل.</p>\
@@ -965,7 +1641,7 @@ fn tor_page(dir: &Path, private: bool) -> String {
          معنا، و(2) مسار المحرك الذي يسمح بوكيل لكل نافذة (WebView2/ويندوز أو عملية \
          منفصلة بوكيل)، و(3) قبول حدود البصمة مقارنة بمتصفح Tor الرسمي.</p>\
          <p><a href=\"onyx://tor?action=check-local\">فحص تشخيصي: هل Tor محلي يستمع على 9050/9150؟</a> \
-         (تشخيص فقط، لا يفعّل تصفح Tor).</p></div>",
+         (تشخيص فقط، لا يفعّل تصفح Tor).</p></div>", dedicated_service_card(dir, onyx_rust_services::ServiceId::Tor, private))
     )
 }
 
@@ -974,12 +1650,15 @@ fn vpn_page(dir: &Path, private: bool) -> String {
         dir,
         "VPN",
         private,
-        "<div class=card><p><strong>غير متاح، ولا زر وهمي.</strong> Brave VPN اشتراك \
+        &format!(
+            "{}<div class=card><p><strong>غير متاح، ولا زر وهمي.</strong> Brave VPN اشتراك \
          وخوادم Guardian وبيانات اعتماد SKU ونفق نظام (WireGuard/IKEv2) بصلاحيات \
          نظام تشغيل — لا شيء منها في السورس ولا عندنا خوادم.</p>\
          <p>القرار المطلوب من عبد الله: (1) خادم WireGuard يملكه (نستورد ضبطه ونبني \
          عميلًا بصلاحيات نظام صريحة)، أو (2) مزود اشتراك خارجي بعقد ومفاتيح، أو \
          (3) ترك VPN خارج المنتج. حتى القرار لا تُعرض حالة اتصال مخترعة.</p></div>",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Vpn, private)
+        ),
     )
 }
 
@@ -988,12 +1667,15 @@ fn rewards_page(dir: &Path, private: bool) -> String {
         dir,
         "Rewards",
         private,
-        "<div class=card><p><strong>غير متاح، ولا رصيد مخترع.</strong> Brave Rewards \
+        &format!(
+            "{}<div class=card><p><strong>غير متاح، ولا رصيد مخترع.</strong> Brave Rewards \
          منظومة منتج كاملة: خادم إعلانات وقياس انتباه، رمز BAT، محافظ وصاية \
          ‏(Uphold/Gemini وغيرهما)، مكافحة احتيال، واعتبارات قانونية/ضريبية حسب البلد.</p>\
          <p>القرار المطلوب من عبد الله قرار منتج لا كود: هل نبني منظومة مكافآت خاصة \
          بنا أصلًا (خادم وتمويل وشركاء دفع وامتثال) أم تبقى خارج ONYX RUST؟ \
          حتى القرار لا إعلانات مدفوعة ولا نقاط وهمية.</p></div>",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Rewards, private)
+        ),
     )
 }
 
@@ -1198,7 +1880,7 @@ fn has_ambiguous_duplicate(raw: &str) -> bool {
     let mut seen: Vec<String> = Vec::new();
     for pair in raw.split('&').filter(|p| !p.is_empty()) {
         let key = normalized_param_key(pair);
-        if matches!(key.as_str(), "action" | "private" | "confirm")
+        if matches!(key.as_str(), "action" | "private" | "confirm" | "service")
             || SECRET_PARAM_NAMES.contains(&key.as_str())
         {
             // عارٍ بلا `=` أو بتنكر حالة (`Private`/`MASTER`)
@@ -1252,6 +1934,86 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
     }
     let private = query_is_private(query);
     match (page, action) {
+        // TEAM9: حسم أسطح المضيف من صفحتها الحية.
+        (
+            "host-surfaces",
+            "drm-accept" | "drm-decline" | "drm-decline-never" | "ack-threat" | "wallet-approve"
+            | "wallet-reject" | "wallet-request" | "ack-extension" | "blocklist-check",
+        ) => {
+            use crate::host_surfaces::DrmPromptAnswer;
+            let id: u64 = p.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let result = crate::integration::with_global_integration(|integration| match action {
+                "drm-accept" | "drm-decline" | "drm-decline-never" => {
+                    let answer = match action {
+                        "drm-accept" => DrmPromptAnswer::Accept,
+                        "drm-decline-never" => DrmPromptAnswer::DeclineDontAskAgain,
+                        _ => DrmPromptAnswer::Decline,
+                    };
+                    match integration.host_resolve_drm(dir, id, answer) {
+                        Some((origin, gate, applied)) => format!(
+                            "HOST_DRM_RESOLVED origin={origin} gate={} pref_writes={applied}",
+                            crate::integration::host_gate_label(gate)
+                        ),
+                        None => "HOST_DRM_UNKNOWN_PROMPT".to_string(),
+                    }
+                }
+                "ack-threat" => format!("HOST_THREAT_ACK ok={}", integration.host_ack_threat(id)),
+                "wallet-approve" | "wallet-reject" => {
+                    match integration.host_resolve_wallet(id, action == "wallet-approve") {
+                        Some((origin, approved)) => {
+                            format!("HOST_WALLET_RESOLVED origin={origin} approved={approved}")
+                        }
+                        None => "HOST_WALLET_UNKNOWN_REQUEST".to_string(),
+                    }
+                }
+                "wallet-request" => {
+                    let origin = p.get("origin").cloned().unwrap_or_default();
+                    let accounts: Vec<String> = p
+                        .get("accounts")
+                        .cloned()
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(|a| a.trim().to_string())
+                        .collect();
+                    let o = integration.host_wallet_request(origin.trim(), &accounts);
+                    format!(
+                        "HOST_WALLET_REQUEST accepted={} gate={}",
+                        o.accepted,
+                        crate::integration::host_gate_label(o.gate)
+                    )
+                }
+                "ack-extension" => {
+                    let ext = p.get("id").cloned().unwrap_or_default();
+                    format!(
+                        "HOST_EXTENSION_ACK ok={}",
+                        integration.host_ack_extension_notice(&ext)
+                    )
+                }
+                "blocklist-check" => {
+                    let o = integration.host_extension_blocklist(dir, "stable");
+                    format!(
+                        "HOST_BLOCKLIST sweep_ran={} disabled={} gate={}",
+                        o.sweep_ran,
+                        o.disabled_ids.len(),
+                        crate::integration::host_gate_label(o.gate)
+                    )
+                }
+                _ => "HOST_UNKNOWN_ACTION".to_string(),
+            });
+            set_notice(dir, result.clone());
+            result
+        }
+        // TF-10: قرارات خدمات صريحة من صفحة الخدمات.
+        ("services", "enable" | "disable" | "consent" | "revoke-consent") => {
+            services_decision_action(dir, &p, private, action)
+        }
+        // TEAM10: تهيئة وجهات الست عشرة وعائقا
+        // الأخبار/المساعد المحليان من صفحة التفصيل.
+        (
+            "services",
+            "set-endpoint" | "clear-endpoint" | "local-opt-in" | "local-opt-out"
+            | "accept-agreement" | "revoke-agreement",
+        ) => services_config_action(dir, &p, private, action),
         ("reader", "set-prefs") => {
             if let Some(v) = p.get("font") {
                 config_set(dir, READER_PREF_FONT_SIZE, v);
@@ -1284,6 +2046,16 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
                 }
             }
             config_set(dir, "translate_endpoint", endpoint.trim());
+            // TEAM10: مرآة أصل وجهة الجلب في مفتاح وجهة
+            // الخدمة حتى تتفق صفحة الخدمات مع هذه
+            // الصفحة؛ مسح الجلب يمسح المرآة.
+            config_set(
+                dir,
+                &onyx_rust_services::shell_bridge::endpoint_config_key(
+                    onyx_rust_services::ServiceId::Translate,
+                ),
+                &crate::integration::endpoint_origin(endpoint.trim()).unwrap_or_default(),
+            );
             if let Some(t) = p.get("target") {
                 config_set(dir, "translate_target", t.trim());
             }
@@ -1607,6 +2379,13 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
                 return "LEO_CONFIG_REJECTED".into();
             }
             config_set(dir, "leo_endpoint", endpoint.trim());
+            config_set(
+                dir,
+                &onyx_rust_services::shell_bridge::endpoint_config_key(
+                    onyx_rust_services::ServiceId::Leo,
+                ),
+                &crate::integration::endpoint_origin(endpoint.trim()).unwrap_or_default(),
+            );
             if let Some(m) = p.get("model") {
                 config_set(dir, "leo_model", m.trim());
             }
@@ -2482,22 +3261,270 @@ mod tests {
 
     #[test]
     fn services_page_shows_sixteen_explicit_gates() {
-        // TEAM7-INTEGRATION/SVC-HOST-01: صفحة الخدمات
-        // تعرض OwnServices::rows() الستة عشر ببوابات
-        // صريحة؛ وجهة Brave في البروفايل مرفوضة فلا
-        // نجاح كاذب، ووجهة محلية جاهزة محليًا فقط.
+        // TF-10: بلا قرارات صريحة الكل مطفأ بقرار ولو
+        // ضُبطت وجهة؛ التفعيل وحده بلا موافقة =
+        // NeedsConsent؛ والموافقة الصريحة فوقهما =
+        // ReadyLocal لوجهة محلية. وجهة Brave مرفوضة.
         let dir = tmpdir("services");
         let html = render_page("services", &dir, "");
         assert_eq!(html.matches("البوابة:").count(), 16);
-        assert!(html.contains("غير مهيأة بعد"));
+        assert!(html.contains("مطفأة بقرار"));
         assert!(html.contains("لا خادم منشور"));
+        assert!(html.contains("تفعيل بقراري"));
+        assert!(html.contains("أوافق صراحة"));
         assert!(!html.contains("ReadyLocal"));
         config_set(&dir, "translate_endpoint", "https://translate.brave.com");
         config_set(&dir, "leo_endpoint", "http://localhost:9");
+        // وجهة وحدها لا تفعّل ولا توافق.
+        let html = render_page("services", &dir, "");
+        assert!(!html.contains("ReadyLocal"), "{html}");
+        assert_eq!(
+            handle_action("services", &dir, "action=enable&service=assistant"),
+            "SERVICES_NEEDS_CONFIRM"
+        );
+        assert_eq!(
+            handle_action(
+                "services",
+                &dir,
+                "action=enable&service=assistant&confirm=1"
+            ),
+            "SERVICES_DECISION service=assistant enabled=1 consent=0 gate=NeedsOwnService"
+        );
+        let html = render_page("services", &dir, "");
+        assert!(html.contains("تحتاج موافقتك الصريحة"), "{html}");
+        assert!(!html.contains("ReadyLocal"));
+        assert_eq!(
+            handle_action(
+                "services",
+                &dir,
+                "action=consent&service=assistant&confirm=1"
+            ),
+            "SERVICES_DECISION service=assistant enabled=1 consent=1 gate=ReadyLocal"
+        );
+        let html = render_page("services", &dir, "");
+        assert!(html.contains("ReadyLocal"));
+        assert!(html.contains("سحب الموافقة"));
+        // سحب الموافقة يرجع NeedsConsent، والتعطيل يطفئ.
+        assert!(
+            handle_action("services", &dir, "action=revoke-consent&service=assistant")
+                .contains("consent=0")
+        );
+        assert!(render_page("services", &dir, "").contains("تحتاج موافقتك الصريحة"));
+        assert!(
+            handle_action("services", &dir, "action=disable&service=assistant")
+                .contains("enabled=0")
+        );
+        assert!(!render_page("services", &dir, "").contains("ReadyLocal"));
+        // مفتاح غريب وخاصة مرفوضان بلا كتابة قرار.
+        assert_eq!(
+            handle_action("services", &dir, "action=enable&service=nope&confirm=1"),
+            "SERVICES_UNKNOWN_SERVICE"
+        );
+        assert_eq!(
+            handle_action(
+                "services",
+                &dir,
+                "action=enable&service=sync&confirm=1&private=1"
+            ),
+            "SERVICES_PRIVATE_BLOCKED"
+        );
+        assert_eq!(config_get(&dir, "service_sync_enabled"), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn team10_page_model_and_sixteen_endpoints_live_pages() {
+        // TEAM10: PageModel ووجهات الست عشرة موصلة
+        // بصفحات shell الحية: قائمة + تفصيل لكل خدمة
+        // داخل onyx://services + بطاقة نموذج في كل
+        // صفحة مخصصة قائمة. ضبط وجهة لا يفعّل ولا
+        // يوافق، وBrave/فاسد/خاصة/مجهول مرفوضة.
+        let dir = tmpdir("team10-pagemodel");
+        let keys = [
+            "sync",
+            "translate",
+            "assistant",
+            "news",
+            "search",
+            "account",
+            "talk",
+            "updates",
+            "p3a",
+            "web-discovery",
+            "psst",
+            "email-aliases",
+            "vpn",
+            "tor",
+            "rewards",
+            "ads",
+        ];
         let html = render_page("services", &dir, "");
         assert_eq!(html.matches("البوابة:").count(), 16);
-        assert!(html.contains("ReadyLocal"));
-        assert!(html.contains("NeedsOwnService"));
+        for key in keys {
+            assert!(
+                html.contains(&format!("onyx://services?service={key}")),
+                "detail link {key}"
+            );
+            let detail = render_page("services", &dir, &format!("service={key}"));
+            assert!(
+                detail.contains("name=endpoint"),
+                "endpoint form {key}: {detail}"
+            );
+            assert!(detail.contains("حفظ الوجهة بقراري"), "{key}");
+            assert!(detail.contains("جاهزية الخادم:"), "{key}");
+            assert!(detail.contains("الوضع المحلي:"), "{key}");
+            assert!(detail.contains("إعدادات الخدمة"), "{key}");
+            assert!(detail.contains("class='gate "), "{key}");
+            // ضبط وجهة محلية لكل خدمة بتأكيد صريح:
+            // تُحفظ ولا تصنع تفعيلًا ولا موافقة.
+            let log = handle_action(
+                "services",
+                &dir,
+                &format!(
+                    "action=set-endpoint&service={key}&confirm=1&endpoint=http%3A%2F%2F127.0.0.1%3A8443"
+                ),
+            );
+            assert!(
+                log.contains("gate=DisabledByDecision") && log.contains("enabled=0 consent=0"),
+                "{key}: {log}"
+            );
+            assert_eq!(
+                config_get(
+                    &dir,
+                    &onyx_rust_services::shell_bridge::endpoint_config_key(
+                        onyx_rust_services::shell_bridge::service_from_key(key).unwrap()
+                    )
+                ),
+                "http://127.0.0.1:8443",
+                "{key}"
+            );
+        }
+        // تفعيل+موافقة صريحان فوق الوجهة = ReadyLocal
+        // في التفصيل والقائمة وملخص التكامل معًا.
+        for key in keys {
+            handle_action(
+                "services",
+                &dir,
+                &format!("action=enable&service={key}&confirm=1"),
+            );
+            let log = handle_action(
+                "services",
+                &dir,
+                &format!("action=consent&service={key}&confirm=1"),
+            );
+            assert!(log.contains("gate=ReadyLocal"), "{key}: {log}");
+        }
+        let models = crate::integration::page_models_for_dir(&dir);
+        assert_eq!(models.len(), 16);
+        assert!(models.iter().all(|m| m.server_ready));
+        // فعل أساسي مفعّل فقط حيث هدف + جاهزية:
+        // البحث له صفحة، والحساب بلا هدف يبقى معطّلًا
+        // بسببه رغم جاهزية الخادم.
+        let search = models
+            .iter()
+            .find(|m| m.service == onyx_rust_services::ServiceId::Search)
+            .unwrap();
+        assert!(search.primary_enabled);
+        let account = models
+            .iter()
+            .find(|m| m.service == onyx_rust_services::ServiceId::Account)
+            .unwrap();
+        assert!(!account.primary_enabled && account.blocker_ar.is_some());
+        let detail = render_page("services", &dir, "service=account");
+        assert!(detail.contains("لا صفحة مخصصة لهذه الخدمة بعد"), "{detail}");
+        // وجهة Brave/بمسار/باعتماد/بلا تأكيد/خاصة/
+        // مجهولة: رفض بلا كتابة فوق القائمة.
+        for (query, want) in [
+            (
+                "action=set-endpoint&service=sync&confirm=1&endpoint=https%3A%2F%2Fsync.brave.com",
+                "SERVICES_ENDPOINT_REJECTED",
+            ),
+            (
+                "action=set-endpoint&service=sync&confirm=1&endpoint=https%3A%2F%2Fexample.com%2Fpath",
+                "SERVICES_ENDPOINT_REJECTED",
+            ),
+            (
+                "action=set-endpoint&service=sync&confirm=1&endpoint=https%3A%2F%2Fuser%3Apass%40example.com",
+                "SERVICES_ENDPOINT_REJECTED",
+            ),
+            (
+                "action=set-endpoint&service=sync&endpoint=https%3A%2F%2Fexample.com",
+                "SERVICES_NEEDS_CONFIRM",
+            ),
+            (
+                "action=set-endpoint&service=sync&confirm=1&private=1&endpoint=https%3A%2F%2Fexample.com",
+                "SERVICES_PRIVATE_BLOCKED",
+            ),
+            (
+                "action=set-endpoint&service=nope&confirm=1&endpoint=https%3A%2F%2Fexample.com",
+                "SERVICES_UNKNOWN_SERVICE",
+            ),
+        ] {
+            assert!(handle_action("services", &dir, query).contains(want), "{query}");
+            assert_eq!(config_get(&dir, "service_sync_endpoint"), "http://127.0.0.1:8443");
+        }
+        // قيمة مزروعة فاسدة لا تُعاد طباعتها في الصفحة.
+        config_set(
+            &dir,
+            "service_ads_endpoint",
+            "https://user:planted-secret@example.com",
+        );
+        let detail = render_page("services", &dir, "service=ads");
+        assert!(!detail.contains("planted-secret"), "{detail}");
+        assert!(detail.contains("مرفوضة"), "{detail}");
+        // مسح الوجهة يرجع غير مهيأة ولو القراران قائمان.
+        let log = handle_action(
+            "services",
+            &dir,
+            "action=clear-endpoint&service=ads&confirm=1",
+        );
+        assert!(log.contains("gate=NeedsOwnService"), "{log}");
+        assert_eq!(config_get(&dir, "service_ads_endpoint"), "");
+        // عائقا الأخبار/المساعد المحليان يُحسمان
+        // بقرار صريح من صفحة التفصيل لا بالاستنتاج.
+        let news = page_model_for(&dir, onyx_rust_services::ServiceId::News).unwrap();
+        assert!(!news.local_ready && news.blocker_ar.is_some());
+        assert!(handle_action(
+            "services",
+            &dir,
+            "action=local-opt-in&service=news&confirm=1"
+        )
+        .starts_with("SERVICES_CONFIG"));
+        assert!(
+            page_model_for(&dir, onyx_rust_services::ServiceId::News)
+                .unwrap()
+                .local_ready
+        );
+        let leo = page_model_for(&dir, onyx_rust_services::ServiceId::Leo).unwrap();
+        assert!(!leo.local_ready && leo.blocker_ar.is_some());
+        handle_action(
+            "services",
+            &dir,
+            "action=accept-agreement&service=assistant&confirm=1",
+        );
+        assert!(
+            page_model_for(&dir, onyx_rust_services::ServiceId::Leo)
+                .unwrap()
+                .local_ready
+        );
+        // بطاقة النموذج حية في الصفحات المخصصة الثماني.
+        for page in [
+            "sync",
+            "translate",
+            "leo",
+            "news",
+            "search",
+            "tor",
+            "vpn",
+            "rewards",
+        ] {
+            let html = render_page(page, &dir, "");
+            assert!(html.contains("البوابة:"), "{page}");
+            assert!(html.contains("onyx://services?service="), "{page}: {html}");
+        }
+        // مجهول التفصيل صريح بلا نموذج تهيئة.
+        let html = render_page("services", &dir, "service=nope");
+        assert!(html.contains("خدمة غير معروفة") && !html.contains("name=endpoint"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3072,7 +4099,20 @@ mod tests {
         assert!(html.contains("<form method=post action=\"onyx://leo\">"));
         let html = render_page("sync", &dir, "");
         assert_eq!(html.matches("method=post").count(), 2, "{html}");
-        assert_eq!(html.matches("method=get").count(), 1, "{html}");
+        // SOAKR-08: ثلاثة GET بلا سر: تفعيل خدمة وموافقة
+        // إرسال (قراران صريحان) وتحقق QR؛ أي نموذج GET
+        // يحمل حقل سر (passphrase/key) فشل أمني.
+        assert_eq!(html.matches("method=get").count(), 3, "{html}");
+        for form in html.split("<form").skip(1) {
+            if form.contains("method=get") {
+                let body = form.split("</form>").next().unwrap_or("");
+                assert!(
+                    !body.contains("name=passphrase")
+                        && !body.contains("name=key"),
+                    "GET form carries secret field: {body}"
+                );
+            }
+        }
         // GET بكل التنكرات: مفتاح/فعل مرمّز، ازدواج فعل،
         // سر مع فعل آخر، وضبط بلا مفتاح أصلًا — رفض مغلق
         // ولا مفتاح يُحفظ ولا ضبط يُكتب ولا حزمة تُصدَّر.
@@ -3366,5 +4406,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
         let _ = std::fs::remove_dir_all(&third);
+    }
+    #[test]
+    fn team9_host_surfaces_page_gates_and_resolve() {
+        let dir = tmpdir("team9-host-surfaces");
+        crate::integration::with_global_integration(|i| {
+            i.reset_transient_state();
+            i.host_drm_request(&dir, "https://video.test");
+            i.host_threat_report("https://a.test/x.exe", &[], 999);
+        });
+        let html = render_page("host-surfaces", &dir, "");
+        for needle in [
+            "DRM / Widevine",
+            "معاينة PDF",
+            "حكم التهديد",
+            "طلبات المحفظة",
+            "عمر أذونات المواقع",
+            "الإضافات الخبيثة",
+            "مجدول تحديث المكوّنات",
+            "ثبات تفضيلات الوضع الخاص",
+            "تنفيذ PSST",
+            "NeedsOwnService",
+            "video.test",
+            "لا يُعرض آمنًا أبدًا",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        // حسم DRM من فعل الصفحة يكتب pref في البروفايل.
+        let id =
+            crate::integration::with_global_integration(|i| i.host_snapshot().drm_prompts[0].0);
+        let log = handle_action(
+            "host-surfaces",
+            &dir,
+            &format!("action=drm-decline-never&id={id}"),
+        );
+        assert!(log.contains("HOST_DRM_RESOLVED"), "{log}");
+        let profile = read_file(&dir, "profile.txt");
+        assert!(
+            profile.contains("brave.ask_widevine_install=false"),
+            "{profile}"
+        );
+        // طلب محفظة من نموذج الصفحة يعلّق ثم يُرفض.
+        let log = handle_action(
+            "host-surfaces",
+            &dir,
+            "action=wallet-request&origin=https%3A%2F%2Fexample.com&accounts=example.com",
+        );
+        assert!(log.contains("accepted=true"), "{log}");
+        let wid =
+            crate::integration::with_global_integration(|i| i.host_snapshot().wallet_requests[0].0);
+        let log = handle_action(
+            "host-surfaces",
+            &dir,
+            &format!("action=wallet-reject&id={wid}"),
+        );
+        assert!(log.contains("approved=false"), "{log}");
+        crate::integration::with_global_integration(|i| i.reset_transient_state());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
