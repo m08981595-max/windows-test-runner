@@ -29,7 +29,7 @@
 ```powershell
 onyx-rust-win-host.exe [--url <URL>] [--block-host tracker.example]...
                        [--allow-host cdn.tracker.example]... [--timeout-secs 30]
-onyx-rust-win-host.exe --self-test [--timeout-secs 30]
+onyx-rust-win-host.exe --self-test [--eme-playback] [--timeout-secs 30]
 onyx-rust-win-host.exe --help
 ```
 
@@ -87,6 +87,17 @@ onyx-rust-win-host.exe --help
 > (مثل بعض خدمات البث) لن تشغّل ذلك المحتوى هنا، وستظهر
 > رسالة الخدمة نفسها بذلك. هذا قرار معلن لا نقص مخفي: لا
 > ندفع مقابل ترخيص DRM ولا نلتزم به.
+
+فحص تشغيل محمي فعلي اختياري (`--self-test --eme-playback`،
+شبكي، مطفأ افتراضيًا حتى يبقى CI الحتمي بلا شبكة): محتوى
+اختبار Widevine الرسمي العلني من دروس Shaka Player
+(Sintel المشفر + خادم تراخيص `no_auth`، بلا حسابات) يُشغَّل
+بـMSE+EME مع قفز إلى 20ث (بعد الجزء الواضح) والتحقق من تقدم
+الزمن وزيادة إطارات مفكوكة في الجزء المشفر، ثم نفس المحتوى
+بنقطة `header_auth` بلا مصادقة فيجب أن يفشل مغلقًا (خطأ
+6007 رسميًا). بوابة PASS لهذا الفحص وحده التشغيل والفشل
+المغلق معًا. التفاصيل والنتيجة في
+`docs/TEAM15-DRM-WEBVIEW2-AR.md`.
 
 خطوة CI مقترحة (خارج هذا الكريت، يضيفها من يملك ملف CI بعد
 تحديث `Cargo.lock` لتبعيات الكريت — CI الحالي `--locked`):

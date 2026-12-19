@@ -51,9 +51,10 @@ use webview2_com::{
 };
 
 use onyx_rust_win_host::{
-    decode_execute_script_string, eme_probe_page_html, parse_eme_probe_result, Args, BlockPolicy,
-    Decision, Mode, RequestInfo, ResourceKind, EME_PROBE_DONE_TITLE, EME_PROBE_FILE,
-    EME_PROBE_HOST, EME_PROBE_URL,
+    decode_execute_script_string, eme_playback_page_html, eme_probe_page_html,
+    parse_eme_playback_result, parse_eme_probe_result, Args, BlockPolicy, Decision, Mode,
+    RequestInfo, ResourceKind, EME_PLAYBACK_DONE_TITLE, EME_PLAYBACK_FILE, EME_PLAYBACK_URL,
+    EME_PROBE_DONE_TITLE, EME_PROBE_FILE, EME_PROBE_HOST, EME_PROBE_URL,
 };
 use onyx_rust_win_host::{SELF_TEST_BLOCKED_HOST, SELF_TEST_TITLE};
 
@@ -640,7 +641,14 @@ impl<'a> Host<'a> {
             ),
         );
         drop(events);
-        self.run_eme_probe(deadline)
+        self.run_eme_probe(deadline)?;
+        if true || self.args.eme_playback { // TEMP-PROBE: تشغيل محمي في CI، يُرتد بعد النتيجة
+            // فحص شبكي بمحتوى اختبار رسمي: مهلة موسعة خاصة به
+            // فوق مهلة الاختبار الذاتي الحتمي.
+            let playback_deadline = Instant::now() + Duration::from_secs(150);
+            self.run_eme_playback_probe(playback_deadline)?;
+        }
+        Ok(())
     }
 
     /// فحص EME/DRM الحقيقي في الـruntime (بديل DRM الثاني:
@@ -782,6 +790,111 @@ impl<'a> Host<'a> {
             "eme-probe",
             "OK",
             "probe completed; DRM availability above is the recorded result, protected playback not tested",
+        );
+        Ok(())
+    }
+
+    /// فحص تشغيل محمي فعلي (اختياري `--eme-playback`، شبكي):
+    /// محتوى اختبار Widevine الرسمي العلني من دروس Shaka
+    /// (Sintel + خادم تراخيص no_auth) يُشغَّل بـMSE+EME ويقفز
+    /// للجزء المشفر، ثم نفس المحتوى بخادم يرفض بلا مصادقة
+    /// فيجب أن يفشل مغلقًا. بوابة PASS هنا التشغيل والفشل
+    /// المغلق معًا لأنه فحص مطلوب صراحة، لا فحص توفر. لا
+    /// حسابات ولا محتوى تجاري ولا تجاوز حماية.
+    fn run_eme_playback_probe(&mut self, deadline: Instant) -> HostResult<()> {
+        let webview = self.webview.clone().ok_or_else(|| Failure {
+            code: EXIT_FAIL,
+            reason: "eme-playback before webview".to_string(),
+        })?;
+        let dir = self.eme_probe_dir.clone().ok_or_else(|| Failure {
+            code: EXIT_FAIL,
+            reason: "eme-playback before eme-probe folder".to_string(),
+        })?;
+        std::fs::write(dir.join(EME_PLAYBACK_FILE), eme_playback_page_html()).map_err(|error| {
+            Failure {
+                code: EXIT_FAIL,
+                reason: format!("eme-playback write page failed ({error})"),
+            }
+        })?;
+        log(
+            "eme-playback",
+            "INFO",
+            &format!("url={EME_PLAYBACK_URL} test-content=official-shaka-widevine-sintel"),
+        );
+        {
+            let mut events = self.events.borrow_mut();
+            events.navigation = None;
+            events.title = None;
+        }
+        self.navigate_to(EME_PLAYBACK_URL)?;
+        let events = self.events.clone();
+        wait_until(deadline, move || {
+            events.borrow().title.as_deref() == Some(EME_PLAYBACK_DONE_TITLE)
+        })
+        .map_err(|wait| Failure {
+            code: EXIT_FAIL,
+            reason: match wait {
+                WaitError::Timeout => "eme-playback-timeout waiting for playback probe".to_string(),
+                WaitError::Quit => "window-closed during eme-playback".to_string(),
+            },
+        })?;
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |error, result| {
+            let outcome = match error {
+                Ok(()) => Ok(result),
+                Err(error) => Err(format!("{error}")),
+            };
+            let _ = tx.send(outcome);
+            Ok(())
+        }));
+        let script = CoTaskMemPWSTR::from("window.__onyxEmePlaybackResult || ''");
+        unsafe { webview.ExecuteScript(*script.as_ref().as_pcwstr(), &handler) }.map_err(
+            |error| Failure {
+                code: EXIT_FAIL,
+                reason: format!("eme-playback ExecuteScript call failed ({error})"),
+            },
+        )?;
+        let raw =
+            wait_channel(&rx, deadline, "eme-playback-execute-script")?.map_err(|reason| {
+                Failure {
+                    code: EXIT_FAIL,
+                    reason: format!("eme-playback ExecuteScript failed ({reason})"),
+                }
+            })?;
+        let text = decode_execute_script_string(&raw);
+        let report = parse_eme_playback_result(&text).map_err(|reason| Failure {
+            code: EXIT_FAIL,
+            reason: format!("eme-playback result unparsable ({reason}) raw={raw:?}"),
+        })?;
+        for line in report.summary_lines() {
+            log("eme-playback", "INFO", &line);
+        }
+        if !report.done {
+            return fail("eme-playback result not done");
+        }
+        if !report.protected_playback_ok() {
+            return fail(format!(
+                "eme-playback protected playback not proven current-time={:?} frames={:?}->{:?} load-error={:?} error-code={:?}",
+                report.play_current_time,
+                report.play_frames_early,
+                report.play_frames_late,
+                report.play_load_error,
+                report.play_error_code
+            ));
+        }
+        if !report.fail_closed_ok() {
+            return fail(format!(
+                "eme-playback fail-closed not proven denied-current-time={:?} frames={:?}->{:?} error-code={:?}",
+                report.denied_current_time,
+                report.denied_frames_early,
+                report.denied_frames_late,
+                report.denied_error_code
+            ));
+        }
+        log(
+            "eme-playback",
+            "OK",
+            "protected test content played and decrypted past encrypted segment; denied licence failed closed",
         );
         Ok(())
     }

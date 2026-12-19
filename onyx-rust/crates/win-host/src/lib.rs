@@ -29,10 +29,12 @@ pub mod policy;
 
 pub use args::{parse_args, Args, Mode, USAGE};
 pub use eme::{
-    decode_execute_script_string, eme_probe_page_html, is_drm_key_system, parse_eme_probe_result,
-    EmeProbeReport, KeySystemResult, KeySystemStatus, EME_KEY_SYSTEMS, EME_PROBE_DONE_TITLE,
-    EME_PROBE_FILE, EME_PROBE_HOST, EME_PROBE_URL, NO_DRM_SHIP_DECLARATION_AR,
-    NO_DRM_SHIP_DECLARATION_EN,
+    decode_execute_script_string, eme_playback_page_html, eme_probe_page_html, is_drm_key_system,
+    parse_eme_playback_result, parse_eme_probe_result, EmePlaybackReport, EmeProbeReport,
+    KeySystemResult, KeySystemStatus, EME_KEY_SYSTEMS, EME_PLAYBACK_DONE_TITLE, EME_PLAYBACK_FILE,
+    EME_PLAYBACK_URL, EME_PROBE_DONE_TITLE, EME_PROBE_FILE, EME_PROBE_HOST, EME_PROBE_URL,
+    EME_TEST_LICENSE_DENIED_URL, EME_TEST_LICENSE_URL, EME_TEST_MANIFEST_URL,
+    NO_DRM_SHIP_DECLARATION_AR, NO_DRM_SHIP_DECLARATION_EN, SHAKA_PLAYER_CDN_URL,
 };
 pub use policy::{parse_host, BlockPolicy, Decision, RequestInfo, ResourceKind};
 

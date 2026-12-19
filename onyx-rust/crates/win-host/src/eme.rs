@@ -433,6 +433,264 @@ pub fn parse_eme_probe_result(text: &str) -> Result<EmeProbeReport, String> {
     Ok(report)
 }
 
+/// ملف صفحة فحص التشغيل المحمي داخل مجلد الـvirtual host.
+pub const EME_PLAYBACK_FILE: &str = "eme-playback.html";
+
+/// عنوان صفحة فحص التشغيل المحمي (نفس الأصل الافتراضي الآمن).
+pub const EME_PLAYBACK_URL: &str = "https://onyx-selftest.invalid/eme-playback.html";
+
+/// عنوان مستند صفحة التشغيل عند اكتمالها (إشارة المضيف).
+pub const EME_PLAYBACK_DONE_TITLE: &str = "ONYX-EME-PLAYBACK-DONE";
+
+/// محتوى اختبار Widevine الرسمي العلني من دروس Shaka Player
+/// (مشروع Google): manifest ‏Sintel المشفر بـWidevine وخادم
+/// تراخيص تجريبي بلا مصادقة، ونقطة `header_auth` نفسها بلا
+/// ترويسة المصادقة للفشل المغلق (خطأ 6007 رسميًا في الدرس).
+/// لا حسابات ولا محتوى تجاري ولا تجاوز حماية: ترخيص اختبار
+/// يصدره خادم الدرس نفسه لمن يطلب، كما صُمم الدرس.
+/// المصدر: https://shaka-project.github.io/shaka-player-release/docs/api/tutorial-license-server-auth.html
+pub const EME_TEST_MANIFEST_URL: &str =
+    "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd";
+pub const EME_TEST_LICENSE_URL: &str = "https://cwip-shaka-proxy.appspot.com/no_auth";
+pub const EME_TEST_LICENSE_DENIED_URL: &str = "https://cwip-shaka-proxy.appspot.com/header_auth";
+
+/// مكتبة Shaka Player (Apache-2.0) من Google Hosted Libraries،
+/// نسخة مثبتة. تُجلب شبكيًا وقت الفحص الاختياري فقط؛ الفحص
+/// الافتراضي بلا شبكة لا يمسها.
+pub const SHAKA_PLAYER_CDN_URL: &str =
+    "https://ajax.googleapis.com/ajax/libs/shaka-player/4.7.0/shaka-player.compiled.js";
+
+/// صفحة تشغيل محمي فعلي (اختيارية، شبكية): تشغّل محتوى
+/// الاختبار الرسمي أعلاه بـMSE+EME، تقفز إلى 20ث (بعد الجزء
+/// الواضح الذي يذكره الدرس: التشفير يبدأ بعد ~10ث) وتتحقق أن
+/// الزمن يتقدم وإطارات مفكوكة تزيد هناك — أي فك تشفير فعلي
+/// لا مجرد قبول نظام مفاتيح. ثم نفس المحتوى بخادم تراخيص
+/// يرفض بلا مصادقة: يجب أن يفشل مغلقًا (خطأ ترخيص/لا تقدم/
+/// لا إطارات جديدة في الجزء المشفر). النتيجة أسطر key=value
+/// في `window.__onyxEmePlaybackResult` والعنوان يصبح
+/// [`EME_PLAYBACK_DONE_TITLE`] دائمًا.
+pub fn eme_playback_page_html() -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ONYX-EME-PLAYBACK</title>
+<script src="{SHAKA_PLAYER_CDN_URL}"></script></head>
+<body>
+<h1>ONYX RUST win-host EME protected-playback probe</h1>
+<p>Official Shaka/Widevine test content only (Sintel, no_auth licence),
+then the same content with a licence endpoint that denies without auth.</p>
+<video id="v1" muted autoplay playsinline width="640" height="360"></video>
+<video id="v2" muted autoplay playsinline width="640" height="360"></video>
+<script>
+(function () {{
+  var lines = ['onyx-eme-playback-v1'];
+  function put(key, value) {{ lines.push(key + '=' + encodeURIComponent(String(value))); }}
+  function finish() {{
+    put('done', 'true');
+    window.__onyxEmePlaybackResult = lines.join('\n');
+    document.title = '{EME_PLAYBACK_DONE_TITLE}';
+  }}
+  function sleep(ms) {{ return new Promise(function (r) {{ setTimeout(r, ms); }}); }}
+  function frames(video) {{
+    try {{
+      var q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+      if (q && typeof q.totalVideoFrames === 'number') return q.totalVideoFrames;
+    }} catch (e) {{}}
+    return video.webkitDecodedFrameCount || 0;
+  }}
+  async function attempt(videoId, licenseUrl, seekTo, waitMs, prefix) {{
+    var video = document.getElementById(videoId);
+    video.muted = true;
+    var player = new shaka.Player();
+    var errorCode = '';
+    player.addEventListener('error', function (event) {{
+      if (event && event.detail && event.detail.code) errorCode = String(event.detail.code);
+    }});
+    player.configure({{
+      drm: {{
+        servers: {{ 'com.widevine.alpha': licenseUrl }},
+        retryParameters: {{ maxAttempts: 2, timeout: 15000 }}
+      }},
+      streaming: {{ retryParameters: {{ maxAttempts: 2, timeout: 15000 }} }},
+      abr: {{ defaultBandwidthEstimate: 400000, restrictions: {{ maxHeight: 360 }} }}
+    }});
+    var loadError = '';
+    try {{
+      await player.attach(video);
+      await player.load('{EME_TEST_MANIFEST_URL}');
+    }} catch (e) {{
+      loadError = String(e && e.code ? e.code : (e && e.name ? e.name : 'load-error'));
+      if (!errorCode && e && e.code) errorCode = String(e.code);
+    }}
+    put(prefix + '-load-error', loadError);
+    var playError = '';
+    if (!loadError) {{
+      try {{ video.currentTime = seekTo; }} catch (e) {{}}
+      try {{ await video.play(); }} catch (e) {{ playError = String(e && e.name ? e.name : 'play-error'); }}
+    }}
+    put(prefix + '-play-error', playError);
+    var framesEarly = -1;
+    var start = Date.now();
+    while (Date.now() - start < waitMs) {{
+      if (framesEarly < 0 && video.currentTime >= seekTo + 1) framesEarly = frames(video);
+      if (video.currentTime >= seekTo + 4) break;
+      if (errorCode && prefix === 'denied') break;
+      await sleep(500);
+    }}
+    if (framesEarly < 0) framesEarly = frames(video);
+    put(prefix + '-current-time', video.currentTime.toFixed(2));
+    put(prefix + '-frames-early', framesEarly);
+    put(prefix + '-frames-late', frames(video));
+    put(prefix + '-paused', video.paused ? 'true' : 'false');
+    put(prefix + '-ready-state', video.readyState);
+    put(prefix + '-video-width', video.videoWidth);
+    put(prefix + '-error-code', errorCode);
+    try {{ video.pause(); }} catch (e) {{}}
+    try {{ await player.destroy(); }} catch (e) {{}}
+  }}
+  (async function () {{
+    try {{
+      put('secure-context', window.isSecureContext ? 'true' : 'false');
+      put('shaka-loaded', (typeof shaka !== 'undefined' && shaka.Player) ? 'true' : 'false');
+      if (typeof shaka === 'undefined' || !shaka.Player) {{ finish(); return; }}
+      shaka.polyfill.installAll();
+      put('shaka-version', shaka.Player.version || '');
+      put('browser-supported', shaka.Player.isBrowserSupported() ? 'true' : 'false');
+      await attempt('v1', '{EME_TEST_LICENSE_URL}', 20, 30000, 'play');
+      await attempt('v2', '{EME_TEST_LICENSE_DENIED_URL}', 20, 20000, 'denied');
+    }} catch (e) {{
+      put('probe-error', (e ? e.name : 'unknown') + ':' + String(e && e.message ? e.message : '').slice(0, 200));
+    }}
+    finish();
+  }})();
+}})();
+</script>
+</body>
+</html>
+"#
+    )
+}
+
+/// تقرير فحص التشغيل المحمي المحلَّل من نص الصفحة.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmePlaybackReport {
+    pub secure_context: Option<bool>,
+    pub shaka_loaded: Option<bool>,
+    pub shaka_version: Option<String>,
+    pub play_current_time: Option<f64>,
+    pub play_frames_early: Option<u64>,
+    pub play_frames_late: Option<u64>,
+    pub play_error_code: Option<String>,
+    pub play_load_error: Option<String>,
+    pub denied_current_time: Option<f64>,
+    pub denied_frames_early: Option<u64>,
+    pub denied_frames_late: Option<u64>,
+    pub denied_error_code: Option<String>,
+    pub probe_error: Option<String>,
+    pub done: bool,
+    /// كل الأسطر الخام كما هي للسجل.
+    pub raw_lines: Vec<String>,
+}
+
+impl EmePlaybackReport {
+    /// تشغيل محمي مثبت: تقدم بعد القفز إلى الجزء المشفر (20ث)
+    /// بأربع ثوانٍ على الأقل وإطارات مفكوكة زادت هناك.
+    pub fn protected_playback_ok(&self) -> bool {
+        match (
+            self.play_current_time,
+            self.play_frames_early,
+            self.play_frames_late,
+        ) {
+            (Some(time), Some(early), Some(late)) => time >= 24.0 && late > early && early > 0,
+            _ => false,
+        }
+    }
+
+    /// فشل مغلق مثبت: خطأ ترخيص مبلغ (6007 في درس Shaka) أو
+    /// لا تقدم ولا إطارات جديدة في الجزء المشفر بلا ترخيص.
+    pub fn fail_closed_ok(&self) -> bool {
+        if self.denied_error_code.as_deref() == Some("6007") {
+            return true;
+        }
+        match (
+            self.denied_current_time,
+            self.denied_frames_early,
+            self.denied_frames_late,
+        ) {
+            (Some(time), Some(early), Some(late)) => time < 24.0 && late <= early,
+            _ => false,
+        }
+    }
+
+    pub fn summary_lines(&self) -> Vec<String> {
+        let mut lines = self.raw_lines.clone();
+        lines.push(format!(
+            "protected-playback-ok={} fail-closed-ok={} test-content=official-shaka-widevine-sintel",
+            self.protected_playback_ok(),
+            self.fail_closed_ok()
+        ));
+        lines
+    }
+}
+
+/// تحليل نص نتيجة صفحة التشغيل. غياب الترويسة خطأ صريح.
+pub fn parse_eme_playback_result(text: &str) -> Result<EmePlaybackReport, String> {
+    let mut report = EmePlaybackReport {
+        secure_context: None,
+        shaka_loaded: None,
+        shaka_version: None,
+        play_current_time: None,
+        play_frames_early: None,
+        play_frames_late: None,
+        play_error_code: None,
+        play_load_error: None,
+        denied_current_time: None,
+        denied_frames_early: None,
+        denied_frames_late: None,
+        denied_error_code: None,
+        probe_error: None,
+        done: false,
+        raw_lines: Vec::new(),
+    };
+    let mut header_seen = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "onyx-eme-playback-v1" {
+            header_seen = true;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = percent_decode(value);
+        report.raw_lines.push(format!("{key}={value}"));
+        match key {
+            "secure-context" => report.secure_context = Some(value == "true"),
+            "shaka-loaded" => report.shaka_loaded = Some(value == "true"),
+            "shaka-version" => report.shaka_version = Some(value),
+            "play-current-time" => report.play_current_time = value.parse().ok(),
+            "play-frames-early" => report.play_frames_early = value.parse().ok(),
+            "play-frames-late" => report.play_frames_late = value.parse().ok(),
+            "play-error-code" => report.play_error_code = Some(value),
+            "play-load-error" => report.play_load_error = Some(value),
+            "denied-current-time" => report.denied_current_time = value.parse().ok(),
+            "denied-frames-early" => report.denied_frames_early = value.parse().ok(),
+            "denied-frames-late" => report.denied_frames_late = value.parse().ok(),
+            "denied-error-code" => report.denied_error_code = Some(value),
+            "probe-error" => report.probe_error = Some(value),
+            "done" => report.done = value == "true",
+            _ => {}
+        }
+    }
+    if !header_seen {
+        return Err("eme playback result missing onyx-eme-playback-v1 header".to_string());
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,5 +790,33 @@ mod tests {
         assert!(is_drm_key_system("com.widevine.alpha"));
         assert!(is_drm_key_system("com.microsoft.playready"));
         assert!(!is_drm_key_system("org.w3.clearkey"));
+    }
+    #[test]
+    fn playback_page_uses_official_test_content_and_denied_endpoint() {
+        let page = eme_playback_page_html();
+        assert!(page.contains(EME_TEST_MANIFEST_URL));
+        assert!(page.contains(EME_TEST_LICENSE_URL));
+        assert!(page.contains(EME_TEST_LICENSE_DENIED_URL));
+        assert!(page.contains(SHAKA_PLAYER_CDN_URL));
+        assert!(page.contains(EME_PLAYBACK_DONE_TITLE));
+        assert!(EME_PLAYBACK_URL.starts_with("https://"));
+    }
+
+    #[test]
+    fn parses_playback_and_fail_closed() {
+        let text = "onyx-eme-playback-v1\nsecure-context=true\nshaka-loaded=true\n\
+            play-current-time=24.50\nplay-frames-early=100\nplay-frames-late=220\n\
+            denied-current-time=20.00\ndenied-frames-early=0\ndenied-frames-late=0\n\
+            denied-error-code=6007\ndone=true";
+        let report = parse_eme_playback_result(text).unwrap();
+        assert!(report.protected_playback_ok());
+        assert!(report.fail_closed_ok());
+        // تقدم بلا إطارات جديدة لا يثبت فك تشفير.
+        let stalled = parse_eme_playback_result(
+            "onyx-eme-playback-v1\nplay-current-time=24.50\nplay-frames-early=100\nplay-frames-late=100\ndone=true",
+        )
+        .unwrap();
+        assert!(!stalled.protected_playback_ok());
+        assert!(parse_eme_playback_result("done=true").is_err());
     }
 }

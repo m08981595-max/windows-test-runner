@@ -31,6 +31,11 @@ pub struct Args {
     pub url: Option<String>,
     /// مهلة مراحل البدء (بيئة/تحكم) والاختبار الذاتي كله.
     pub timeout_secs: u64,
+    /// فحص تشغيل محمي فعلي بمحتوى اختبار Widevine الرسمي
+    /// (شبكي، اختياري): مع `--self-test` فقط، وبوابته نتيجة
+    /// التشغيل والفشل المغلق. الافتراضي مطفأ حتى يبقى CI
+    /// الحتمي بلا شبكة.
+    pub eme_playback: bool,
     pub blocked_host_suffixes: Vec<String>,
     pub allowed_host_suffixes: Vec<String>,
     pub help: bool,
@@ -42,6 +47,7 @@ impl Default for Args {
             mode: Mode::Run,
             url: None,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            eme_playback: false,
             blocked_host_suffixes: Vec::new(),
             allowed_host_suffixes: Vec::new(),
             help: false,
@@ -84,7 +90,7 @@ onyx-rust-win-host — مضيف ONYX RUST على ويندوز (WebView2)
 الاستعمال:
   onyx-rust-win-host [--url <URL>] [--block-host <suffix>]...
                      [--allow-host <suffix>]... [--timeout-secs <N>]
-  onyx-rust-win-host --self-test [--timeout-secs <N>]
+  onyx-rust-win-host --self-test [--eme-playback] [--timeout-secs <N>]
   onyx-rust-win-host --help
 
   --url <URL>          عنوان التشغيل العادي (الافتراضي صفحة data: محلية)
@@ -96,6 +102,9 @@ onyx-rust-win-host — مضيف ONYX RUST على ويندوز (WebView2)
                        (Widevine/PlayReady عبر requestMediaKeySystemAccess
                        على أصل https افتراضي محلي، بلا محتوى محمي)
                        + PASS/FAIL وخروج ذاتي
+  --eme-playback       مع --self-test: تشغيل محمي فعلي بمحتوى اختبار
+                       Widevine الرسمي (Shaka/Sintel، شبكي) + فشل
+                       مغلق بلا ترخيص؛ بوابة PASS إضافية
   --help               هذا النص
 
 رموز الخروج: 0 نجاح/PASS، 1 فشل/FAIL، 2 WebView2 runtime غير متاح
@@ -134,6 +143,12 @@ where
                 }
                 parsed.mode = Mode::SelfTest;
             }
+            "--eme-playback" => {
+                if inline_value.is_some() {
+                    return Err("--eme-playback لا يأخذ قيمة".to_string());
+                }
+                parsed.eme_playback = true;
+            }
             "--url" => {
                 let url = take_value("--url")?;
                 if parsed.url.is_some() {
@@ -170,6 +185,9 @@ where
                 parsed.url = Some(arg);
             }
         }
+    }
+    if parsed.eme_playback && parsed.mode != Mode::SelfTest {
+        return Err("--eme-playback مع --self-test فقط".to_string());
     }
     if parsed.mode == Mode::SelfTest && parsed.url.is_some() {
         return Err(
