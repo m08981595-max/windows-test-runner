@@ -320,6 +320,12 @@ fn save_playlist_file(dir: &Path, name: &str, items: &[PlaylistItem]) {
 }
 
 fn load_chat(dir: &Path) -> Vec<(String, String)> {
+    // TEAM12: إعداد تخزين السجل مطفأ = قاعدة السجل لا
+    // تُفتح كما الأصل (`kBraveChatStorageEnabled`)؛
+    // الملف القائم لا يُحذف ولا يُعرض.
+    if config_get(dir, "onyx.ai_chat.storage_enabled") == "0" {
+        return Vec::new();
+    }
     read_file(dir, "leo-chat.txt")
         .lines()
         .filter_map(|l| {
@@ -333,6 +339,14 @@ fn save_chat(dir: &Path, chat: &[(String, String)]) {
     // إن عُطّل السجل لا تُحفظ المحادثة على القرص.
     if !assistant_history_enabled_by_default() {
         write_file(dir, "leo-chat.txt", "");
+        return;
+    }
+    // TEAM12: إعداد المستخدم لتخزين السجل مطفأ = لا
+    // كتابة جديدة، والملف القائم يبقى كما هو (الأصل
+    // لا يفتح القاعدة ولا يحذفها بإطفاء الإعداد)؛
+    // الحذف الصريح بزر مسح المحادثة وحده. مسح صريح
+    // بمحادثة فارغة يمرّ دائمًا.
+    if !chat.is_empty() && config_get(dir, "onyx.ai_chat.storage_enabled") == "0" {
         return;
     }
     let start = chat.len().saturating_sub(200);
@@ -412,7 +426,6 @@ pub fn render_page(page: &str, dir: &Path, query: &str) -> String {
         "leo" => leo_page(dir, private),
         "sync" => sync_page(dir, private),
         "tor" => tor_page(dir, private),
-        "vpn" => vpn_page(dir, private),
         "rewards" => rewards_page(dir, private),
         "services" => services_page(dir, private, query),
         "host-surfaces" => host_surfaces_page(dir, private),
@@ -595,15 +608,20 @@ fn reader_page(dir: &Path, private: bool) -> String {
 /// (TF-10): `service_<key>_enabled/consent` في
 /// `stage7.txt`، وقيمة `"1"` وحدها نعم. غياب القرار =
 /// مطفأة، ووجود وجهة لا يصنع تفعيلًا ولا موافقة.
+/// استثناءا الأصل (TEAM12): P3A مفعّل افتراضيًا كما
+/// Brave Browser فغيابه تفعيل و`"0"` وحدها إطفاء،
+/// وSync/P3A بلا موافقة ثانية — مفتاح P3A وبدء
+/// سلسلة Sync هما التحكم الوحيد كما الأصل.
 fn service_decision(
     dir: &Path,
     id: onyx_rust_services::ServiceId,
 ) -> onyx_rust_services::shell_bridge::ServiceDecision {
-    use onyx_rust_services::shell_bridge::decision_config_key;
-    onyx_rust_services::shell_bridge::ServiceDecision {
-        enabled: config_get(dir, &decision_config_key(id, false)) == "1",
-        consent: config_get(dir, &decision_config_key(id, true)) == "1",
-    }
+    use onyx_rust_services::shell_bridge::{decision_config_key, decision_from_config_values_for};
+    decision_from_config_values_for(
+        id,
+        &config_get(dir, &decision_config_key(id, false)),
+        &config_get(dir, &decision_config_key(id, true)),
+    )
 }
 
 /// نماذج صفحات الخدمات لبروفايل على القرص
@@ -660,6 +678,11 @@ fn decision_forms(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) 
     }
     let decision = service_decision(dir, id);
     let key = id.key();
+    // Sync/P3A: تحكم واحد كما الأصل، بلا نموذج موافقة ثانية.
+    let single_control = matches!(
+        id,
+        onyx_rust_services::ServiceId::Sync | onyx_rust_services::ServiceId::P3a
+    );
     let toggle = if decision.enabled {
         format!(
             "<form method=get action=\"onyx://services\">\
@@ -676,7 +699,9 @@ fn decision_forms(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) 
              <button>تفعيل بقراري</button></form>"
         )
     };
-    let consent = if decision.consent {
+    let consent = if single_control {
+        String::new()
+    } else if decision.consent {
         format!(
             "<form method=get action=\"onyx://services\">\
              <input type=hidden name=action value=revoke-consent>\
@@ -833,7 +858,7 @@ fn service_model_card(
 }
 
 /// بطاقة نموذج الخدمة لصفحتها المخصصة القائمة
-/// (مزامنة/ترجمة/مساعد/أخبار/بحث/Tor/VPN/مكافآت):
+/// (مزامنة/ترجمة/مساعد/أخبار/بحث/Tor/مكافآت):
 /// مستدعٍ حي لـ`PageModel` في كل صفحة، فلا تعرض
 /// الصفحة حالة تخالف بوابة الخدمات.
 fn dedicated_service_card(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) -> String {
@@ -841,6 +866,533 @@ fn dedicated_service_card(dir: &Path, id: onyx_rust_services::ServiceId, private
         Some(model) => service_model_card(dir, &model, private, false),
         None => String::new(),
     }
+}
+
+/// نموذج مساعد محملًا بإعدادات البروفايل واتفاق أول
+/// استعمال المحفوظين (TEAM12)؛ الاتفاق قرار منفصل
+/// عن الإعدادات والتفعيل والموافقة والوجهة.
+fn leo_from_dir(dir: &Path) -> onyx_rust_services::leo::Assistant {
+    let mut assistant = onyx_rust_services::leo::Assistant::new();
+    assistant.apply_config(&|key| config_get(dir, key));
+    assistant.agreement_accepted = config_get(dir, "service_assistant_agreement") == "1";
+    assistant
+}
+
+/// نموذج Ads محملًا بإعدادات البروفايل المحفوظة
+/// (TEAM12-LEO-ADS): غياب/فساد = افتراضي تسجيل
+/// الأصل. الانضمام ليس إعداد Ads فلا يُقرأ هنا.
+fn ads_from_dir(dir: &Path) -> onyx_rust_services::ads::AdsService {
+    let mut ads = onyx_rust_services::ads::AdsService::new();
+    ads.apply_config(&|key| config_get(dir, key));
+    ads
+}
+
+/// بطاقة إعدادات Ads الحية بهويتنا (TEAM12-LEO-ADS):
+/// حقول تسجيل الأصل الخمسة وسقف الساعة ورمز
+/// التقسيم بقيمها وافتراضياتها وأسماء prefs، وزر
+/// قلب صريح بتأكيد، والخاصة عرض فقط. لا endpoint
+/// ولا هوية Brave في البطاقة؛ ضبط إعداد لا ينضم
+/// للمكافآت ولا يفعّل خدمة ولا يمنح موافقة ولا
+/// يجلب كتالوجًا — تلك قرارات منفصلة أعلاه.
+fn ads_settings_card(dir: &Path, private: bool) -> String {
+    use onyx_rust_services::ads::AdsService;
+    let ads = ads_from_dir(dir);
+    let mut rows = String::new();
+    for (key, pref, default, label) in AdsService::SETTINGS {
+        let current = ads.get_setting(key).unwrap_or(*default);
+        let control = if private {
+            "<span class=muted>الضبط من نافذة عادية لا خاصة</span>".to_string()
+        } else {
+            format!(
+                "<form method=get action=\"onyx://services\">\
+                 <input type=hidden name=action value=set-ads-setting>\
+                 <input type=hidden name=service value=ads>\
+                 <input type=hidden name=setting value=\"{key}\">\
+                 <input type=hidden name=value value={}>\
+                 <input type=hidden name=confirm value=1>\
+                 <button>{}</button></form>",
+                u8::from(!current),
+                if current { "إطفاء" } else { "تشغيل" }
+            )
+        };
+        rows += &format!(
+            "<tr><td>{}<br><code>{pref}</code></td>\
+             <td>{} (افتراضي الأصل: {})</td><td>{control}</td></tr>",
+            esc(label),
+            if current { "مفعّل" } else { "مطفأ" },
+            if *default { "مفعّل" } else { "مطفأ" },
+        );
+    }
+    let (cap_key, cap_pref, cap_default) = AdsService::MAX_PER_HOUR_SETTING;
+    let cap_control = if private {
+        "<span class=muted>الضبط من نافذة عادية لا خاصة</span>".to_string()
+    } else {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=set-ads-setting>\
+             <input type=hidden name=service value=ads>\
+             <input type=hidden name=setting value=\"{cap_key}\">\
+             <label>القيمة <input name=value dir=ltr size=4 value=\"{}\"></label> \
+             <input type=hidden name=confirm value=1>\
+             <button>حفظ السقف</button></form>",
+            ads.max_notification_ads_per_hour
+        )
+    };
+    rows += &format!(
+        "<tr><td>الحد الأقصى لإعلانات الإشعارات في الساعة<br><code>{cap_pref}</code></td>\
+         <td>{} (افتراضي الأصل: {cap_default} = الفعّال {})</td><td>{cap_control}</td></tr>",
+        ads.max_notification_ads_per_hour,
+        ads.effective_hourly_cap(),
+    );
+    let (code_key, code_pref, code_default) = AdsService::SUBDIVISION_CODE_SETTING;
+    let code_control = if private {
+        "<span class=muted>الضبط من نافذة عادية لا خاصة</span>".to_string()
+    } else {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=set-ads-setting>\
+             <input type=hidden name=service value=ads>\
+             <input type=hidden name=setting value=\"{code_key}\">\
+             <label>الرمز <input name=value dir=ltr size=8 value=\"{}\"></label> \
+             <input type=hidden name=confirm value=1>\
+             <button>حفظ الرمز</button></form>",
+            esc(&ads.subdivision_code)
+        )
+    };
+    rows += &format!(
+        "<tr><td>رمز التقسيم الفرعي المختار<br><code>{code_pref}</code></td>\
+         <td>{} (افتراضي الأصل: {code_default})</td><td>{code_control}</td></tr>",
+        esc(&ads.subdivision_code),
+    );
+    format!(
+        "<div class=card><h2>إعدادات إعلانات ONYX كما تسجيل الأصل</h2>\
+         <p class=muted>نظير ONYX بهويتنا: سلوك/إعدادات الأصل بلا أي \
+         endpoint أو هوية Brave. إعلانات الإشعارات {} (تحتاج انضمام \
+         المكافآت وإعداد الإشعارات معًا)؛ المموّلة {} وحدها بلا شرط \
+         انضمام كما الأصل؛ سقف الساعة الفعّال {}. بلا كتالوج معلنين \
+         مهيأ عندنا لا إعلان يظهر ولا تجريبي متنكر. ضبط أي إعداد وحده \
+         لا ينضم ولا يفعّل ولا يوافق ولا يجلب كتالوجًا.</p>\
+         <table>{rows}</table></div>",
+        if ads.notification_ads_enabled() {
+            "مفعّلة بقراريك"
+        } else {
+            "محجوبة"
+        },
+        if ads.sponsored_ads_enabled() {
+            "مفعّلة"
+        } else {
+            "مطفأة"
+        },
+        ads.effective_hourly_cap(),
+    )
+}
+
+/// فعل ضبط إعداد Ads واحد (TEAM12-LEO-ADS): تأكيد
+/// صريح، خاصة محظورة، مفتاح من جدول النموذج وحده
+/// (منطقي/سقف/رمز)، وكل رفض بلا أي كتابة. النجاح
+/// يكتب مفتاح الإعداد وحده؛ الانضمام والتفعيل
+/// والموافقة والوجهة لا تُمس.
+fn ads_setting_action(
+    dir: &Path,
+    p: &std::collections::HashMap<String, String>,
+    private: bool,
+) -> String {
+    use onyx_rust_services::ads::AdsService;
+    if private {
+        set_notice(dir, "إعدادات الإعلانات تُضبط من نافذة عادية لا خاصة.");
+        return "ADS_SETTING_PRIVATE_BLOCKED".into();
+    }
+    if p.get("confirm").map(String::as_str) != Some("1") {
+        set_notice(dir, "ضبط الإعداد يحتاج تأكيدك الصريح من زر الصفحة.");
+        return "ADS_SETTING_NEEDS_CONFIRM".into();
+    }
+    let key = p.get("setting").map(String::as_str).unwrap_or("");
+    let raw = p.get("value").map(String::as_str).unwrap_or("");
+    let mut ads = ads_from_dir(dir);
+    let accepted = if key == AdsService::MAX_PER_HOUR_SETTING.0 {
+        raw.parse::<i64>()
+            .map(|v| ads.set_max_per_hour(v))
+            .unwrap_or(false)
+    } else if key == AdsService::SUBDIVISION_CODE_SETTING.0 {
+        ads.set_subdivision_code(raw)
+    } else {
+        match raw {
+            "1" => ads.set_setting(key, true),
+            "0" => ads.set_setting(key, false),
+            _ => false,
+        }
+    };
+    if !accepted {
+        set_notice(
+            dir,
+            "إعداد إعلانات غير معروف أو قيمة غير صالحة؛ لم يتغير شيء.",
+        );
+        return "ADS_SETTING_REJECTED".into();
+    }
+    config_set(dir, key, raw);
+    let decision = service_decision(dir, onyx_rust_services::ServiceId::Ads);
+    set_notice(
+        dir,
+        format!(
+            "حُفظ إعداد الإعلانات. التفعيل {} والموافقة {} كما هما؛ الإعداد وحده لا ينضم ولا يفعّل ولا يوافق ولا يضبط وجهة.",
+            if decision.enabled { "مفعّل" } else { "مطفأ" },
+            if decision.consent {
+                "ممنوحة"
+            } else {
+                "غير ممنوحة"
+            },
+        ),
+    );
+    format!(
+        "ADS_SETTING key={key} value={raw} enabled={} consent={}",
+        u8::from(decision.enabled),
+        u8::from(decision.consent),
+    )
+}
+
+/// بطاقة إعدادات المساعد الحية (TEAM12): حقول TEAM11
+/// الأحد عشر بقيمها وافتراضيات تسجيل الأصل وأسماء
+/// prefs، وزر قلب صريح بتأكيد، والخاصة عرض فقط.
+/// إن عطّلت الميزة أصلًا فالإعدادات غير مسجلة في
+/// الأصل (`IsAIChatEnabled`) فتُعرض ولا تُضبط.
+fn leo_settings_card(dir: &Path, private: bool) -> String {
+    use onyx_rust_services::leo::{Assistant, EntryPoint};
+    let assistant = leo_from_dir(dir);
+    let feature_on = assistant_feature_enabled_by_default();
+    let mut rows = String::new();
+    for (key, pref, default, label) in Assistant::SETTINGS {
+        let current = assistant.get_setting(key).unwrap_or(*default);
+        let control = if private {
+            "<span class=muted>الضبط من نافذة عادية لا خاصة</span>".to_string()
+        } else if !feature_on {
+            "<span class=muted>ميزة المساعد معطّلة؛ الإعداد غير مسجل في الأصل</span>".to_string()
+        } else {
+            format!(
+                "<form method=get action=\"onyx://leo\">\
+                 <input type=hidden name=action value=set-setting>\
+                 <input type=hidden name=setting value=\"{key}\">\
+                 <input type=hidden name=value value={}>\
+                 <input type=hidden name=confirm value=1>\
+                 <button>{}</button></form>",
+                u8::from(!current),
+                if current { "إطفاء" } else { "تشغيل" }
+            )
+        };
+        rows += &format!(
+            "<tr><td>{}<br><code>{pref}</code></td>\
+             <td>{} (افتراضي الأصل: {})</td><td>{control}</td></tr>",
+            esc(label),
+            if current { "مفعّل" } else { "مطفأ" },
+            if *default { "مفعّل" } else { "مطفأ" },
+        );
+    }
+    format!(
+        "<div class=card><h2>إعدادات المساعد كما تسجيل الأصل</h2>\
+         <p class=muted>أولوية منخفضة: واجهة وإعدادات محفوظة بلا ادعاء \
+         خدمة — لا خدمة مساعد ONYX ولا بوابة نماذج عندنا. ظهور المداخل بقرار الإعداد وحده: زر شريط \
+         الأدوات {}، قائمة السياق {}، إكمال شريط العنوان {} — \
+         الظهور قبل قبول اتفاق أول استعمال كما الأصل، والقبول \
+         بوابة استعمال لا ظهور. إرسال محتوى الصفحة لتنظيم \
+         التبويبات {} (opt-in مستقل + اتفاق + تنظيم مفعّل). \
+         ضبط أي إعداد وحده لا يقبل اتفاقًا ولا يفعّل الخدمة ولا \
+         يمنح موافقة إرسال ولا يضبط وجهة؛ تلك قرارات منفصلة، \
+         ولا وجهة Brave أبدًا. إطفاء تخزين السجل يخفي السجل \
+         القائم ويمنع كتابة جديد ولا يحذف القديم؛ الحذف بزر \
+         مسح المحادثة الصريح وحده.</p><table>{rows}</table></div>",
+        if assistant.entry_visible(EntryPoint::ToolbarButton) {
+            "ظاهر"
+        } else {
+            "مخفي"
+        },
+        if assistant.entry_visible(EntryPoint::ContextMenu) {
+            "ظاهرة"
+        } else {
+            "مخفية"
+        },
+        if assistant.entry_visible(EntryPoint::Omnibox) {
+            "ظاهر"
+        } else {
+            "مخفي"
+        },
+        if assistant.tab_org_may_send_page_content() {
+            "مسموح بقراراتك"
+        } else {
+            "محجوب"
+        },
+    )
+}
+
+/// إعدادات Sync المحفوظة (TEAM12): أنواع مختارة
+/// و«مزامنة كل شيء»، غيابها مطفأ كما تسجيل الأصل.
+fn sync_settings_from_dir(dir: &Path) -> onyx_rust_services::sync::SyncSettings {
+    use onyx_rust_services::sync::{DataType, SyncSettings};
+    SyncSettings {
+        enabled: service_decision(dir, onyx_rust_services::ServiceId::Sync).enabled,
+        sync_everything: config_get(dir, "sync_everything") == "1",
+        selected: DataType::ALL
+            .iter()
+            .copied()
+            .filter(|t| config_get(dir, &format!("sync_type_{}", t.key())) == "1")
+            .collect(),
+    }
+}
+
+/// بطاقة إعدادات Sync الحية (TEAM12) كما صفحة ضبط
+/// الأصل: أجهزة/بدء/انضمام/أنواع/Reset/حذف حساب،
+/// بهويتنا وبمقابلنا. مطفأة افتراضيًا ولا تبدأ إلا
+/// بقرارك، والأنواع التسعة كما الأصل + نوعا ONYX،
+/// ولا خادم منشور عندنا ولا وجهة Brave: ضبط وجهة
+/// مقابلنا في بطاقة الخدمة أعلاه شرط أي إرسال.
+fn sync_settings_card(dir: &Path, private: bool) -> String {
+    use onyx_rust_services::sync::DataType;
+    let settings = sync_settings_from_dir(dir);
+    let mut rows = String::new();
+    for t in DataType::ALL {
+        let on = settings.selected.contains(&t);
+        let control = if private {
+            "<span class=muted>الضبط من نافذة عادية لا خاصة</span>".to_string()
+        } else {
+            format!(
+                "<form method=get action=\"onyx://services\">\
+                 <input type=hidden name=action value=set-sync-type>\
+                 <input type=hidden name=service value=sync>\
+                 <input type=hidden name=type value={}>\
+                 <input type=hidden name=value value={}>\
+                 <input type=hidden name=confirm value=1>\
+                 <button>{}</button></form>",
+                t.key(),
+                u8::from(!on),
+                if on { "إطفاء" } else { "تشغيل" }
+            )
+        };
+        rows += &format!(
+            "<tr><td>{} <code>{}</code></td><td>{} (افتراضي الأصل: مطفأ)</td><td>{control}</td></tr>",
+            t.label_ar(),
+            t.key(),
+            if on { "مختار" } else { "غير مختار" }
+        );
+    }
+    let everything_control = if private {
+        String::new()
+    } else {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=set-sync-everything>\
+             <input type=hidden name=service value=sync>\
+             <input type=hidden name=value value={}>\
+             <input type=hidden name=confirm value=1>\
+             <button>{} مزامنة كل شيء</button></form>",
+            u8::from(!settings.sync_everything),
+            if settings.sync_everything {
+                "إطفاء"
+            } else {
+                "تشغيل"
+            }
+        )
+    };
+    let delete_local = if private {
+        String::new()
+    } else {
+        "<form method=get action=\"onyx://sync\">\
+         <input type=hidden name=action value=delete-local>\
+         <input type=hidden name=confirm value=1>\
+         <button>Reset: مغادرة السلسلة وحذف إعدادات Sync المحلية</button></form>"
+            .to_string()
+    };
+    format!(
+        "<div class=card><h2>إعدادات المزامنة كما الأصل</h2>\
+         <p>المزامنة {}؛ «مزامنة كل شيء» {}. لا تبدأ إلا ببدء سلسلة أو انضمام \
+         بقرارك الصريح من بطاقة الخدمة، وبذرة السلسلة ومفاتيحها عندك لا عند \
+         خادم، والكيانات مشفرة طرف-لطرف يراها الخادم صندوقًا أعمى. \
+         لا خادم مزامنة منشور عندنا بعد ولا وجهة Brave أبدًا؛ بلا وجهة \
+         مقابلنا مضبوطة لا إرسال ولو فعّلت واخترت الأنواع. \
+         حذف الحساب نهائيًا فعل خادمي يحتاج سلسلة قائمة عند مقابلنا؛ \
+         Reset أدناه يغادر محليًا ويمسح الإعدادات فقط ولا يدّعي حذفًا خادميًا. \
+         تصدير/استيراد الحزمة المشفرة بكلمة سرك في <a href=\"onyx://sync\">صفحة المزامنة</a>.</p>\
+         {everything_control}<table>{rows}</table>{delete_local}</div>",
+        if settings.enabled {
+            "مفعّلة بقرارك"
+        } else {
+            "مطفأة (افتراضي الأصل)"
+        },
+        if settings.sync_everything {
+            "مفعّلة"
+        } else {
+            "مطفأة"
+        },
+    )
+}
+
+/// بطاقة جمع بيانات P3A الحية (TEAM12) كما صفحة
+/// جمع بيانات الأصل: مفتاح P3A ومفتاح نبض إحصاء
+/// الاستعمال، افتراضيهما مفعّل كما Brave Browser،
+/// وإقرار الإشعار، والأسئلة المعلنة، وحذف/تصدير
+/// المحلي. لا مجمّع منشور عندنا ولا وجهة Brave:
+/// التفعيل الافتراضي لا يرسل شيئًا بلا وجهة مقابلنا.
+fn p3a_settings_card(dir: &Path, private: bool) -> String {
+    let decision = service_decision(dir, onyx_rust_services::ServiceId::P3a);
+    let stats_ping = config_get(dir, "service_p3a_stats_ping") != "0";
+    // إقرار الإشعار بافتراضي الأصل `first_run`: غياب
+    // القيمة في بروفايل جديد = مقرّ به عبر الترحيب،
+    // و"0" الصريحة وحدها غير مقرّ به (قدامى/بعد حذف).
+    let notice_ack = config_get(dir, "service_p3a_notice_ack") != "0";
+    let mut questions = String::new();
+    for q in onyx_rust_services::p3a::QUESTIONS {
+        questions += &format!(
+            "<tr><td>{}</td><td><code>{}</code></td><td>{:?}</td></tr>",
+            esc(q.description),
+            q.name,
+            q.buckets
+        );
+    }
+    let controls = if private {
+        "<p class=muted>الضبط من نافذة عادية لا خاصة.</p>".to_string()
+    } else {
+        format!(
+            "<form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=set-stats-ping>\
+             <input type=hidden name=service value=p3a>\
+             <input type=hidden name=value value={}>\
+             <input type=hidden name=confirm value=1>\
+             <button>{} نبض إحصاء الاستعمال</button></form>\
+             <form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=ack-p3a-notice>\
+             <input type=hidden name=service value=p3a>\
+             <input type=hidden name=confirm value=1>\
+             <button>أقرّ بإشعار الإحصاء المجهول</button></form>\
+             <form method=get action=\"onyx://services\">\
+             <input type=hidden name=action value=delete-p3a-local>\
+             <input type=hidden name=service value=p3a>\
+             <input type=hidden name=confirm value=1>\
+             <button>حذف بيانات P3A المحلية وإطفاؤه</button></form>",
+            u8::from(!stats_ping),
+            if stats_ping {
+                "إطفاء"
+            } else {
+                "تشغيل"
+            }
+        )
+    };
+    format!(
+        "<div class=card><h2>جمع البيانات كما الأصل</h2>\
+         <p>الإحصاء المجهول (P3A) {} — افتراضي Brave Browser مفعّل، \
+         ومفتاحه في بطاقة الخدمة أعلاه هو التحكم الوحيد بلا موافقة ثانية. \
+         نبض إحصاء الاستعمال {} (افتراضي الأصل: مفعّل). إشعار P3A {}.</p>\
+         <p class=warn>قيد خادم معلن: لا مجمّع منشور عندنا ولا وجهة أو مفتاح \
+         Brave، فلا جمع يُرسل لأي جهة حتى تُضبط وجهة مقابلنا صراحة؛ \
+         قبلها البوابة غير مهيأة. الأسئلة المعلنة بنصها ودلائها:</p>\
+         <table>{questions}</table>{controls}\
+         <p class=muted>تصدير المحلي: هذه البطاقة هي عرض إعداداتك وأسئلتك؛ \
+         سجل الإرسال في نموذج الخدمة المحلي ولا يُحفظ في البروفايل بعد \
+         (عيب صريح)، وحذفه مع العدّادات بزر الحذف في نموذج الخدمة.</p></div>",
+        if decision.enabled {
+            "مفعّل"
+        } else {
+            "مطفأ بقرارك"
+        },
+        if stats_ping {
+            "مفعّل"
+        } else {
+            "مطفأ بقرارك"
+        },
+        if notice_ack {
+            "مقرّ به"
+        } else {
+            "غير مقرّ به بعد"
+        },
+    )
+}
+
+/// فعل قلب إعداد مساعد واحد (TEAM12): تأكيد
+/// صريح، خاصة محظورة، مفتاح من جدول النموذج وحده،
+/// قيمة `"0"`/`"1"` فقط، وغير المسجل على المنصة/
+/// الميزة المعطّلة مرفوض — وكل رفض بلا أي كتابة.
+/// النجاح يكتب مفتاح الإعداد وحده؛ التفعيل والموافقة
+/// والوجهة والاتفاق لا تُمس وتُعلن كما هي في السجل.
+fn bool_setting_action(
+    page: &str,
+    dir: &Path,
+    p: &std::collections::HashMap<String, String>,
+    private: bool,
+) -> String {
+    use onyx_rust_services::ServiceId;
+    let _ = page;
+    let (id, tag) = (ServiceId::Leo, "LEO");
+    if private {
+        set_notice(dir, "إعدادات الخدمة تُضبط من نافذة عادية لا خاصة.");
+        return format!("{tag}_SETTING_PRIVATE_BLOCKED");
+    }
+    if p.get("confirm").map(String::as_str) != Some("1") {
+        set_notice(dir, "ضبط الإعداد يحتاج تأكيدك الصريح من زر الصفحة.");
+        return format!("{tag}_SETTING_NEEDS_CONFIRM");
+    }
+    let key = p.get("setting").map(String::as_str).unwrap_or("");
+    let value = match p.get("value").map(String::as_str) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => {
+            set_notice(dir, "قيمة إعداد غير صالحة؛ لم يتغير شيء.");
+            return format!("{tag}_SETTING_REJECTED");
+        }
+    };
+    let accepted =
+        assistant_feature_enabled_by_default() && leo_from_dir(dir).set_setting(key, value);
+    if !accepted {
+        set_notice(
+            dir,
+            "إعداد غير معروف أو غير مسجل على هذه المنصة/الميزة؛ لم يتغير شيء.",
+        );
+        return format!("{tag}_SETTING_REJECTED");
+    }
+    config_set(dir, key, if value { "1" } else { "0" });
+    let decision = service_decision(dir, id);
+    let gate = page_model_for(dir, id)
+        .map(|m| crate::integration::gate_label(m.gate))
+        .unwrap_or("NeedsOwnService");
+    set_notice(
+        dir,
+        format!(
+            "حُفظ الإعداد. التفعيل {} والموافقة {} كما هما؛ الإعداد وحده لا يفعّل ولا يوافق ولا يضبط وجهة.",
+            if decision.enabled { "مفعّل" } else { "مطفأ" },
+            if decision.consent {
+                "ممنوحة"
+            } else {
+                "غير ممنوحة"
+            },
+        ),
+    );
+    format!(
+        "{tag}_SETTING key={key} value={} enabled={} consent={} gate={gate}",
+        u8::from(value),
+        u8::from(decision.enabled),
+        u8::from(decision.consent),
+    )
+}
+
+/// بوابة إرسال المساعد (TEAM12، فشل مغلق): اتفاق
+/// أول استعمال + تفعيل صريح + موافقة صريحة + وجهة
+/// نموذج صالحة غير Brave + اسم نموذج — كلها قرارات
+/// منفصلة، ونقص أيٍّ منها يمنع الإرسال والجلب معًا.
+/// يعيد سطر الرفض أو `None` إن جاز الإرسال.
+fn leo_send_blocker(dir: &Path) -> Option<&'static str> {
+    if !assistant_feature_enabled_by_default() {
+        return Some("LEO_SEND_DISABLED");
+    }
+    if config_get(dir, "service_assistant_agreement") != "1" {
+        return Some("LEO_SEND_AGREEMENT_REQUIRED");
+    }
+    let decision = service_decision(dir, onyx_rust_services::ServiceId::Leo);
+    if !decision.enabled {
+        return Some("LEO_SEND_NOT_ENABLED");
+    }
+    if !decision.consent {
+        return Some("LEO_SEND_NEEDS_CONSENT");
+    }
+    let endpoint = config_get(dir, "leo_endpoint");
+    if !validate_service_endpoint(&endpoint) || config_get(dir, "leo_model").is_empty() {
+        return Some("LEO_SEND_NO_ENDPOINT");
+    }
+    None
 }
 
 /// فعل قرار خدمة من صفحة الخدمات (TF-10): تفعيل/
@@ -903,7 +1455,7 @@ fn services_decision_action(
 }
 
 /// أفعال تهيئة خدمة من صفحتها الحية (TEAM10):
-/// ضبط/مسح وجهة أي خدمة من الست عشرة، واشتراك
+/// ضبط/مسح وجهة أي خدمة من الخمس عشرة، واشتراك
 /// أخبار محلي واتفاق مساعد صريحان يحسمان عائق
 /// `PageModel` المحلي. كلها بتأكيد صريح، والخاصة
 /// محظورة، ووجهة Brave/فاسدة/بمسار/باعتماد تُرفض
@@ -964,6 +1516,55 @@ fn services_config_action(
         "revoke-agreement" if id == ServiceId::Leo => {
             config_set(dir, "service_assistant_agreement", "0");
         }
+        // TEAM12 Sync/P3A كما الأصل: أنواع و«كل شيء»
+        // ونبض استعمال وإقرار إشعار وحذف محلي، كلها
+        // بتأكيد وخاصة محظورة وقيم "0"/"1" وحدها.
+        "set-sync-type" if id == ServiceId::Sync => {
+            let Some(t) = p
+                .get("type")
+                .and_then(|k| onyx_rust_services::sync::DataType::from_key(k))
+            else {
+                set_notice(dir, "نوع مزامنة غير معروف؛ لم يتغير شيء.");
+                return "SERVICES_UNKNOWN_ACTION".into();
+            };
+            match p.get("value").map(String::as_str) {
+                Some(v @ ("0" | "1")) => config_set(dir, &format!("sync_type_{}", t.key()), v),
+                _ => {
+                    set_notice(dir, "قيمة إعداد غير صالحة؛ لم يتغير شيء.");
+                    return "SERVICES_UNKNOWN_ACTION".into();
+                }
+            }
+        }
+        "set-sync-everything" if id == ServiceId::Sync => {
+            match p.get("value").map(String::as_str) {
+                Some(v @ ("0" | "1")) => config_set(dir, "sync_everything", v),
+                _ => {
+                    set_notice(dir, "قيمة إعداد غير صالحة؛ لم يتغير شيء.");
+                    return "SERVICES_UNKNOWN_ACTION".into();
+                }
+            }
+        }
+        "set-stats-ping" if id == ServiceId::P3a => match p.get("value").map(String::as_str) {
+            Some(v @ ("0" | "1")) => config_set(dir, "service_p3a_stats_ping", v),
+            _ => {
+                set_notice(dir, "قيمة إعداد غير صالحة؛ لم يتغير شيء.");
+                return "SERVICES_UNKNOWN_ACTION".into();
+            }
+        },
+        "ack-p3a-notice" if id == ServiceId::P3a => {
+            config_set(dir, "service_p3a_notice_ack", "1");
+        }
+        "delete-p3a-local" if id == ServiceId::P3a => {
+            // حذف محلي + إطفاء صريح: بلا "0" يعود
+            // افتراضي الأصل مفعّلًا، فالحذف وحده لا
+            // يكفي لإيقاف الجمع كما ينتظر المستخدم.
+            config_set(dir, "service_p3a_enabled", "0");
+            config_set(dir, "service_p3a_stats_ping", "0");
+            // "0" صريحة لا غياب: الغياب افتراضي
+            // first_run المقرّ به، فلا يعود الإقرار
+            // صامتًا بعد الحذف.
+            config_set(dir, "service_p3a_notice_ack", "0");
+        }
         _ => return "SERVICES_UNKNOWN_ACTION".into(),
     }
     let model = page_model_for(dir, id);
@@ -1000,22 +1601,21 @@ fn services_config_action(
 fn service_settings_note(id: onyx_rust_services::ServiceId) -> &'static str {
     use onyx_rust_services::ServiceId;
     match id {
-        ServiceId::Sync => "إعدادات المزامنة: بدء سلسلة، أنواع البيانات المزامنة، حذف الحساب — السلسلة والخادم الأعمى محليان الآن، والنشر قرار تشغيل.",
+        ServiceId::Sync => "إعدادات المزامنة: بدء/انضمام سلسلة، أنواع البيانات، أجهزة، Reset وحذف حساب — مطفأة افتراضيًا كما الأصل، والسلسلة والخادم الأعمى محليان الآن، والنشر قرار تشغيل.",
         ServiceId::Translate => "إعدادات الترجمة: اللغة الهدف، الترجمة التلقائية، لغات لا تُترجم — المسرد المحلي وضبط خدمتك يعملان الآن، والمحرك الكامل خلف وجهتنا.",
-        ServiceId::Leo => "إعدادات المساعد: النموذج، سياق الصفحة، السجل، اختصارات — نموذجك الخاص والتلخيص المحلي الآن، وبوابة نماذجنا قرار تشغيل.",
+        ServiceId::Leo => "المساعد أولوية منخفضة: واجهة وإعدادات فقط بلا ادعاء خدمة — لا خدمة مساعد ONYX ولا بوابة نماذج عندنا ولا وعد بها؛ نموذجك الخاص والتلخيص المحلي المحدود فقط، وإعدادات الأصل المدروسة محفوظة.",
         ServiceId::News => "إعدادات الأخبار: المصادر والقنوات والتخصيص — خلاصة محلية وRSS مباشر باشتراكك الصريح الآن، وكتالوج قنواتنا قرار تشغيل.",
         ServiceId::Search => "إعدادات البحث: المحرك الافتراضي والاقتراحات — فهرس واقتراحات محلية الآن، ومحرك بحثنا الشبكي غير منشور.",
         ServiceId::Account => "إعدادات الحساب: تسجيل الدخول والبريد والدفع — حساب محلي مختبر، والتهيئة تحتاج إنتروبيا مضيف والبريد/الدفع قرار تشغيل.",
         ServiceId::Talk => "إعدادات المكالمات: الغرف والكاميرا والميكروفون — غرف وإشارات محلية، وSFU/TURN قرار تشغيل.",
         ServiceId::Updates => "إعدادات التحديثات: الفحص والتراجع والمكونات — بيان موقع وتثبيت ذري محليان، والاستضافة قرار تشغيل.",
-        ServiceId::P3a => "إعدادات الإحصاء المجهول: الموافقة والأسئلة المعلنة — تدلاء محلي مطفأ افتراضيًا، والمجمّع قرار عبد الله.",
+        ServiceId::P3a => "إعدادات جمع البيانات: مفتاحا P3A ونبض الاستعمال مفعّلان افتراضيًا كما الأصل، والأسئلة معلنة — ولا إرسال بلا وجهة مقابلنا، فالمجمّع غير منشور.",
         ServiceId::WebDiscovery => "إعدادات اكتشاف الويب: المساهمة ومعاينتها الحرفية — معاينة محلية الآن، والغرض والمجمّع قرار عبد الله.",
         ServiceId::Psst => "إعدادات ضبط خصوصية المواقع: مراجعة الاقتراحات وقبولها — قواعد موقعة محليًا بموافقتك، ومفتاح المكونات عند المضيف.",
         ServiceId::EmailAliases => "إعدادات الأسماء المستعارة: إنشاء وحذف وتوجيه — توليد على نطاق مهيأ، والبريد الفعلي ونطاقه قرار تشغيل.",
-        ServiceId::Vpn => "إعدادات VPN: المنطقة والاتصال وقاطع التسرب — آلة حالة واعتماد محليان، والمناطق والنفق قرار كلفة.",
         ServiceId::Tor => "إعدادات Tor: الجسور والأمان والهوية — خطة إطلاق محلية معزولة، وعميل Tor عند المضيف بعد.",
         ServiceId::Rewards => "إعدادات المكافآت: النقاط والمساهمة التلقائية — نقاط داخلية بلا قيمة معلنة، والتمويل قرار عبد الله.",
-        ServiceId::Ads => "إعدادات الإعلانات الاختيارية: الاشتراك والفئات والحد اليومي — استهداف محلي فقط، والمعلنون والتمويل قرار عبد الله.",
+        ServiceId::Ads => "إعلانات ONYX بهويتنا: إعدادات/سلوك الأصل (إشعارات ومموّلة وسقف ساعة وتقسيم فرعي) بلا endpoint أو هوية Brave — استهداف محلي فقط، والمعلنون والتمويل قرار عبد الله.",
     }
 }
 
@@ -1049,6 +1649,15 @@ fn services_page(dir: &Path, private: bool, query: &str) -> String {
             "<div class=card><h2>إعدادات الخدمة</h2><p>{}</p>             <p class=muted>الوظائف والإعدادات كما استعمال الأصل أولًا؛              الشكل بهوية ONYX RUST قريب وجميل لا نسخ حرفي (SPEC بند 32).              الجوهر والإعدادات والخدمات وكل قدرة هي هي بالحرف؛ اختلاف الواجهة المحسنة لا يخفف خدمة أو قدرة، وأي نقص وظيفي أو خدمي عيب مطابقة صريح حتى يُغلق بدليل ومراجعة (SPEC بند 33). ما لا يعمل بعد مكتوب ببوابته أعلاه بلا إعداد وهمي.</p></div>",
             esc(service_settings_note(id))
         );
+        // TEAM12: إعدادات المساعد الحية نفسها في
+        // صفحة تفصيل الخدمة كما صفحته المخصصة.
+        match id {
+            ServiceId::Leo => body += &leo_settings_card(dir, private),
+            ServiceId::Ads => body += &ads_settings_card(dir, private),
+            ServiceId::Sync => body += &sync_settings_card(dir, private),
+            ServiceId::P3a => body += &p3a_settings_card(dir, private),
+            _ => {}
+        }
         // أسطح مرتبطة قائمة فعلًا لخدمات بلا صفحة
         // مخصصة بعد؛ ما لا سطح له يُقال صراحة.
         let related = match id {
@@ -1060,10 +1669,8 @@ fn services_page(dir: &Path, private: bool, query: &str) -> String {
             }
             ServiceId::Account
             | ServiceId::Talk
-            | ServiceId::P3a
             | ServiceId::WebDiscovery
-            | ServiceId::EmailAliases
-            | ServiceId::Ads => {
+            | ServiceId::EmailAliases => {
                 "<p class=muted>لا صفحة مخصصة لهذه الخدمة بعد؛ صفحة التفصيل هذه هي سطحها الحي الآن، والفعل الأساسي معطّل بسببه الصريح أعلاه حتى يقوم مقابلها/يُحسم عائقها.</p>"
             }
             _ => "",
@@ -1571,10 +2178,10 @@ fn leo_page(dir: &Path, private: bool) -> String {
         dir, "مساعد ONYX RUST",
         private,
         &format!(
-            "{}<div class=card><p><strong>مساعد ONYX RUST:</strong> نفس شكل مساعد \
-             المتصفح واستعماله وقدراته، بهويتنا وخدمتنا الخاصة حين تقوم بوابتنا \
-             على نطاقنا — لا خدمة Brave ولا مفتاحها ولا اشتراكها أبدًا. الآن \
-             يعمل بنموذج تضبطه أنت (BYOM: endpoint متوافق مع OpenAI \
+            "{}<div class=card><p><strong>مساعد ONYX RUST — أولوية منخفضة:</strong> \
+             واجهة وإعدادات فقط بلا ادعاء خدمة: لا خدمة مساعد ONYX ولا بوابة \
+             نماذج عندنا ولا وعد بها، ولا خدمة Brave ولا مفتاحها ولا \
+             اشتراكها أبدًا. يعمل فقط بنموذج تضبطه أنت (BYOM: endpoint متوافق مع OpenAI \
              ‏<code>/chat/completions</code> + اسم نموذج + مفتاحك إن لزم، أو نموذج \
              محلي). بلا ضبط، لن يُخترع أي جواب.</p>\
              <form method=post action=\"onyx://leo\"><input type=hidden name=action value=save-config>\
@@ -1590,7 +2197,11 @@ fn leo_page(dir: &Path, private: bool) -> String {
              <label><input type=checkbox name=use_context value=1 style=\"min-width:auto\"> إرفاق سياق الصفحة المحفوظ</label> \
              <button name=action value=send>إرسال</button></form>\
              <p><a href=\"onyx://leo?action=clear&amp;confirm=1\">مسح المحادثة</a></p></div>",
-            dedicated_service_card(dir, onyx_rust_services::ServiceId::Leo, private),
+            format_args!(
+                "{}{}",
+                dedicated_service_card(dir, onyx_rust_services::ServiceId::Leo, private),
+                leo_settings_card(dir, private)
+            ),
             esc(&endpoint),
             esc(&model),
             if has_key { "محفوظ — اتركه فارغًا للإبقاء" } else { "غير محفوظ" },
@@ -1624,7 +2235,11 @@ fn sync_page(dir: &Path, private: bool) -> String {
          <label>تحقق محلي من ملف بيانات QR سلسلة مزامنة (إصدار {SYNC_QR_CURRENT_VERSION}؛ \
          تحقق صيغة/انتهاء فقط بمحقق الأصل، بلا انضمام وبلا خادم، والبذرة لا تُحفظ ولا تُعرض) \
          <input name=path dir=ltr></label> <button>تحقق</button></form></div>",
-            dedicated_service_card(dir, onyx_rust_services::ServiceId::Sync, private)
+            format_args!(
+                "{}{}",
+                dedicated_service_card(dir, onyx_rust_services::ServiceId::Sync, private),
+                sync_settings_card(dir, private)
+            )
         ),
     )
 }
@@ -1642,23 +2257,6 @@ fn tor_page(dir: &Path, private: bool) -> String {
          منفصلة بوكيل)، و(3) قبول حدود البصمة مقارنة بمتصفح Tor الرسمي.</p>\
          <p><a href=\"onyx://tor?action=check-local\">فحص تشخيصي: هل Tor محلي يستمع على 9050/9150؟</a> \
          (تشخيص فقط، لا يفعّل تصفح Tor).</p></div>", dedicated_service_card(dir, onyx_rust_services::ServiceId::Tor, private))
-    )
-}
-
-fn vpn_page(dir: &Path, private: bool) -> String {
-    shell(
-        dir,
-        "VPN",
-        private,
-        &format!(
-            "{}<div class=card><p><strong>غير متاح، ولا زر وهمي.</strong> Brave VPN اشتراك \
-         وخوادم Guardian وبيانات اعتماد SKU ونفق نظام (WireGuard/IKEv2) بصلاحيات \
-         نظام تشغيل — لا شيء منها في السورس ولا عندنا خوادم.</p>\
-         <p>القرار المطلوب من عبد الله: (1) خادم WireGuard يملكه (نستورد ضبطه ونبني \
-         عميلًا بصلاحيات نظام صريحة)، أو (2) مزود اشتراك خارجي بعقد ومفاتيح، أو \
-         (3) ترك VPN خارج المنتج. حتى القرار لا تُعرض حالة اتصال مخترعة.</p></div>",
-            dedicated_service_card(dir, onyx_rust_services::ServiceId::Vpn, private)
-        ),
     )
 }
 
@@ -2007,12 +2605,25 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
         ("services", "enable" | "disable" | "consent" | "revoke-consent") => {
             services_decision_action(dir, &p, private, action)
         }
-        // TEAM10: تهيئة وجهات الست عشرة وعائقا
+        // TEAM12: قلب إعداد مساعد واحد من صفحته الحية.
+        ("leo", "set-setting") => bool_setting_action(page, dir, &p, private),
+        // TEAM12-LEO-ADS: ضبط إعداد Ads من صفحة تفصيله.
+        ("services", "set-ads-setting") => ads_setting_action(dir, &p, private),
+        // TEAM10: تهيئة وجهات الخمس عشرة وعائقا
         // الأخبار/المساعد المحليان من صفحة التفصيل.
         (
             "services",
-            "set-endpoint" | "clear-endpoint" | "local-opt-in" | "local-opt-out"
-            | "accept-agreement" | "revoke-agreement",
+            "set-endpoint"
+            | "clear-endpoint"
+            | "local-opt-in"
+            | "local-opt-out"
+            | "accept-agreement"
+            | "revoke-agreement"
+            | "set-sync-type"
+            | "set-sync-everything"
+            | "set-stats-ping"
+            | "ack-p3a-notice"
+            | "delete-p3a-local",
         ) => services_config_action(dir, &p, private, action),
         ("reader", "set-prefs") => {
             if let Some(v) = p.get("font") {
@@ -2410,23 +3021,22 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
             if text.trim().is_empty() {
                 return "LEO_SEND_EMPTY".into();
             }
-            if !assistant_feature_enabled_by_default() {
-                set_notice(dir, "مساعد ONYX معطّل بقرار الميزة؛ لا إرسال.");
-                return "LEO_SEND_DISABLED".into();
+            // TEAM12 فشل مغلق: اتفاق + تفعيل + موافقة +
+            // وجهة صالحة غير Brave، كلها منفصلة؛ نقص
+            // أيٍّ منها لا إرسال ولا جواب مخترع.
+            if let Some(blocker) = leo_send_blocker(dir) {
+                let mut chat = load_chat(dir);
+                chat.push(("user".into(), text.trim().to_string()));
+                chat.push((
+                    "system".into(),
+                    "لا إرسال بعد: يلزم قبول اتفاق أول استعمال، وتفعيل الخدمة، وموافقتك الصريحة على الإرسال، وضبط وجهة نموذجك واسم النموذج — كلٌّ بقراره المنفصل من صفحة المساعد/الخدمات. لا بوابة مساعد عندنا بعد ولا جواب مخترع.".into(),
+                ));
+                save_chat(dir, &chat);
+                set_notice(dir, "الإرسال محجوب بقرار ناقص — لم يُخترع جواب.");
+                return blocker.into();
             }
             let mut chat = load_chat(dir);
             chat.push(("user".into(), text.trim().to_string()));
-            let endpoint = config_get(dir, "leo_endpoint");
-            let model = config_get(dir, "leo_model");
-            if !validate_service_endpoint(&endpoint) || model.is_empty() {
-                chat.push((
-                    "system".into(),
-                    "لا خدمة نموذج مضبوطة، فلا جواب. اضبط endpoint واسم نموذج من خدمتك أنت؛ لا بوابة مساعد عندنا بعد ولا جواب مخترع.".into(),
-                ));
-                save_chat(dir, &chat);
-                set_notice(dir, "لا خدمة مضبوطة — لم يُخترع جواب.");
-                return "LEO_SEND_NO_ENDPOINT".into();
-            }
             save_chat(dir, &chat);
             set_notice(dir, "جارٍ الإرسال لخدمتك المضبوطة…");
             "LEO_SEND_START".into()
@@ -2439,6 +3049,36 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
             write_file(dir, "leo-context.txt", "");
             set_notice(dir, "مُسحت المحادثة والسياق.");
             "LEO_CLEARED".into()
+        }
+        ("sync", "delete-local") => {
+            // Reset كما الأصل: مغادرة محلية ومسح
+            // إعدادات Sync؛ حذف الحساب الخادمي فعل
+            // منفصل يحتاج سلسلة عند مقابلنا (لا خادم
+            // منشور ولا بذرة محفوظة هنا) فلا يُدّعى.
+            if private {
+                set_notice(dir, "المزامنة محظورة من النافذة الخاصة.");
+                return "SYNC_PRIVATE_BLOCKED".into();
+            }
+            if p.get("confirm").map(String::as_str) != Some("1") {
+                set_notice(dir, "أكّد مغادرة السلسلة وحذف الإعدادات المحلية أولًا.");
+                return "SYNC_DELETE_LOCAL_NEEDS_CONFIRM".into();
+            }
+            for key in [
+                "service_sync_enabled",
+                "service_sync_consent",
+                "service_sync_endpoint",
+                "sync_everything",
+            ] {
+                config_set(dir, key, "");
+            }
+            for t in onyx_rust_services::sync::DataType::ALL {
+                config_set(dir, &format!("sync_type_{}", t.key()), "");
+            }
+            set_notice(
+                dir,
+                "غادرت السلسلة محليًا وحُذفت إعدادات Sync؛ لم يُحذف حساب خادمي (لا خادم منشور عندنا).",
+            );
+            "SYNC_LOCAL_DELETED".into()
         }
         ("sync", "export") => {
             if private {
@@ -2914,7 +3554,9 @@ pub fn fetch_spec(page: &str, dir: &Path, query: &str) -> String {
                 }
             }
             ("leo", "send") => {
-                if !assistant_feature_enabled_by_default() {
+                // نفس بوابة الفعل (TEAM12): جلب بلا اتفاق/
+                // تفعيل/موافقة/وجهة صالحة = لا مواصفة أصلًا.
+                if leo_send_blocker(dir).is_some() {
                     return String::new();
                 }
                 let mut messages: Vec<(String, String)> = vec![(
@@ -3267,7 +3909,7 @@ mod tests {
         // ReadyLocal لوجهة محلية. وجهة Brave مرفوضة.
         let dir = tmpdir("services");
         let html = render_page("services", &dir, "");
-        assert_eq!(html.matches("البوابة:").count(), 16);
+        assert_eq!(html.matches("البوابة:").count(), 15);
         assert!(html.contains("مطفأة بقرار"));
         assert!(html.contains("لا خادم منشور"));
         assert!(html.contains("تفعيل بقراري"));
@@ -3333,8 +3975,99 @@ mod tests {
     }
 
     #[test]
+    fn team12_sync_p3a_brave_defaults_live_pages() {
+        // TEAM12 (تصحيح 06:27): Sync مطفأ افتراضيًا
+        // ولا يبدأ إلا بقرار، وP3A مفعّل افتراضيًا
+        // كما Brave Browser بلا موافقة ثانية، ولا
+        // إرسال لأيٍّ منهما بلا وجهة مقابلنا.
+        let dir = tmpdir("team12-sync-p3a");
+        let sync = render_page("services", &dir, "service=sync");
+        assert!(sync.contains("إعدادات المزامنة كما الأصل"), "{sync}");
+        assert!(sync.contains("مطفأة (افتراضي الأصل)"));
+        assert!(sync.contains("sync_type_") || sync.contains("value=bookmarks"));
+        assert!(sync.contains("لا خادم مزامنة منشور"));
+        assert!(!sync.contains("أوافق صراحة على الإرسال"));
+        let p3a = render_page("services", &dir, "service=p3a");
+        assert!(p3a.contains("جمع البيانات كما الأصل"), "{p3a}");
+        assert!(p3a.contains("افتراضي Brave Browser مفعّل"));
+        assert!(p3a.contains("onyx.tabs.open_count"));
+        assert!(p3a.contains("لا مجمّع منشور"));
+        // بروفايل جديد: إقرار الإشعار بافتراضي
+        // first_run كما الأصل، لا «غير مقرّ به».
+        assert!(p3a.contains("إشعار P3A مقرّ به"), "{p3a}");
+        assert!(!p3a.contains("أوافق صراحة على الإرسال"));
+        // بوابة النموذج: P3A مفعّل بلا وجهة = غير
+        // مهيأ لا مطفأ؛ Sync مطفأ بقرار.
+        let models = crate::integration::page_models_for_dir(&dir);
+        let gate = |key: &str| models.iter().find(|m| m.service.key() == key).unwrap().gate;
+        assert_eq!(gate("p3a"), onyx_rust_services::Gate::NotConfigured);
+        assert_eq!(gate("sync"), onyx_rust_services::Gate::DisabledByDecision);
+        // أنواع Sync و«كل شيء» بتأكيد، وخاصة/فاسد مرفوضة.
+        let log = handle_action(
+            "services",
+            &dir,
+            "action=set-sync-type&service=sync&type=bookmarks&value=1&confirm=1",
+        );
+        assert!(log.contains("SERVICES_CONFIG"), "{log}");
+        assert_eq!(config_get(&dir, "sync_type_bookmarks"), "1");
+        assert_eq!(
+            handle_action(
+                "services",
+                &dir,
+                "action=set-sync-type&service=sync&type=nope&value=1&confirm=1"
+            ),
+            "SERVICES_UNKNOWN_ACTION"
+        );
+        assert_eq!(
+            handle_action(
+                "services",
+                &dir,
+                "action=set-sync-everything&service=sync&value=1&confirm=1&private=1"
+            ),
+            "SERVICES_PRIVATE_BLOCKED"
+        );
+        assert_eq!(config_get(&dir, "sync_everything"), "");
+        // نبض الاستعمال وإقرار الإشعار وحذف P3A المحلي.
+        handle_action(
+            "services",
+            &dir,
+            "action=set-stats-ping&service=p3a&value=0&confirm=1",
+        );
+        assert_eq!(config_get(&dir, "service_p3a_stats_ping"), "0");
+        handle_action(
+            "services",
+            &dir,
+            "action=ack-p3a-notice&service=p3a&confirm=1",
+        );
+        assert_eq!(config_get(&dir, "service_p3a_notice_ack"), "1");
+        let log = handle_action(
+            "services",
+            &dir,
+            "action=delete-p3a-local&service=p3a&confirm=1",
+        );
+        assert!(log.contains("enabled=0"), "{log}");
+        assert_eq!(config_get(&dir, "service_p3a_enabled"), "0");
+        // الحذف يكتب إقرارًا "0" صريحًا فلا يعود
+        // افتراضي first_run صامتًا.
+        assert_eq!(config_get(&dir, "service_p3a_notice_ack"), "0");
+        // Reset Sync المحلي يمسح التفعيل والأنواع والوجهة.
+        handle_action("services", &dir, "action=enable&service=sync&confirm=1");
+        assert_eq!(
+            handle_action("sync", &dir, "action=delete-local"),
+            "SYNC_DELETE_LOCAL_NEEDS_CONFIRM"
+        );
+        assert_eq!(
+            handle_action("sync", &dir, "action=delete-local&confirm=1"),
+            "SYNC_LOCAL_DELETED"
+        );
+        assert_eq!(config_get(&dir, "service_sync_enabled"), "");
+        assert_eq!(config_get(&dir, "sync_type_bookmarks"), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn team10_page_model_and_sixteen_endpoints_live_pages() {
-        // TEAM10: PageModel ووجهات الست عشرة موصلة
+        // TEAM10: PageModel ووجهات الخمس عشرة موصلة
         // بصفحات shell الحية: قائمة + تفصيل لكل خدمة
         // داخل onyx://services + بطاقة نموذج في كل
         // صفحة مخصصة قائمة. ضبط وجهة لا يفعّل ولا
@@ -3353,13 +4086,12 @@ mod tests {
             "web-discovery",
             "psst",
             "email-aliases",
-            "vpn",
             "tor",
             "rewards",
             "ads",
         ];
         let html = render_page("services", &dir, "");
-        assert_eq!(html.matches("البوابة:").count(), 16);
+        assert_eq!(html.matches("البوابة:").count(), 15);
         for key in keys {
             assert!(
                 html.contains(&format!("onyx://services?service={key}")),
@@ -3384,10 +4116,20 @@ mod tests {
                     "action=set-endpoint&service={key}&confirm=1&endpoint=http%3A%2F%2F127.0.0.1%3A8443"
                 ),
             );
-            assert!(
-                log.contains("gate=DisabledByDecision") && log.contains("enabled=0 consent=0"),
-                "{key}: {log}"
-            );
+            // TEAM12: P3A مفعّل افتراضيًا كما الأصل،
+            // فوجّهة مضبوطة صراحة تجعله ReadyLocal
+            // بلا موافقة ثانية؛ البقية مطفأة بلا قرار.
+            if key == "p3a" {
+                assert!(
+                    log.contains("gate=ReadyLocal") && log.contains("enabled=1 consent=1"),
+                    "{key}: {log}"
+                );
+            } else {
+                assert!(
+                    log.contains("gate=DisabledByDecision") && log.contains("enabled=0 consent=0"),
+                    "{key}: {log}"
+                );
+            }
             assert_eq!(
                 config_get(
                     &dir,
@@ -3401,21 +4143,27 @@ mod tests {
         }
         // تفعيل+موافقة صريحان فوق الوجهة = ReadyLocal
         // في التفصيل والقائمة وملخص التكامل معًا.
+        // Sync/P3A بلا موافقة ثانية كما الأصل:
+        // التفعيل وحده يكفي فوق الوجهة.
         for key in keys {
-            handle_action(
+            let log = handle_action(
                 "services",
                 &dir,
                 &format!("action=enable&service={key}&confirm=1"),
             );
-            let log = handle_action(
-                "services",
-                &dir,
-                &format!("action=consent&service={key}&confirm=1"),
-            );
+            let log = if matches!(key, "sync" | "p3a") {
+                log
+            } else {
+                handle_action(
+                    "services",
+                    &dir,
+                    &format!("action=consent&service={key}&confirm=1"),
+                )
+            };
             assert!(log.contains("gate=ReadyLocal"), "{key}: {log}");
         }
         let models = crate::integration::page_models_for_dir(&dir);
-        assert_eq!(models.len(), 16);
+        assert_eq!(models.len(), 15);
         assert!(models.iter().all(|m| m.server_ready));
         // فعل أساسي مفعّل فقط حيث هدف + جاهزية:
         // البحث له صفحة، والحساب بلا هدف يبقى معطّلًا
@@ -3507,7 +4255,7 @@ mod tests {
                 .unwrap()
                 .local_ready
         );
-        // بطاقة النموذج حية في الصفحات المخصصة الثماني.
+        // بطاقة النموذج حية في الصفحات المخصصة السبع.
         for page in [
             "sync",
             "translate",
@@ -3515,7 +4263,6 @@ mod tests {
             "news",
             "search",
             "tor",
-            "vpn",
             "rewards",
         ] {
             let html = render_page(page, &dir, "");
@@ -3545,7 +4292,14 @@ mod tests {
         );
         assert!(log.contains("added=1"), "{log}");
         assert!(render_page("news", &dir, "").contains("خبر"));
-        // المساعد بلا خدمة: لا جواب مخترع
+        // المساعد بلا قرارات: بوابة مغلقة، لا جواب مخترع
+        // (TEAM12: اتفاق أولًا، ثم بعد القرارات كلها
+        // تظهر بوابة الوجهة).
+        let log = handle_action("leo", &dir, "action=send&text=hello");
+        assert_eq!(log, "LEO_SEND_AGREEMENT_REQUIRED");
+        config_set(&dir, "service_assistant_agreement", "1");
+        config_set(&dir, "service_assistant_enabled", "1");
+        config_set(&dir, "service_assistant_consent", "1");
         let log = handle_action("leo", &dir, "action=send&text=hello");
         assert_eq!(log, "LEO_SEND_NO_ENDPOINT");
         assert!(fetch_spec("leo", &dir, "action=send").is_empty());
@@ -4099,10 +4853,11 @@ mod tests {
         assert!(html.contains("<form method=post action=\"onyx://leo\">"));
         let html = render_page("sync", &dir, "");
         assert_eq!(html.matches("method=post").count(), 2, "{html}");
-        // SOAKR-08: ثلاثة GET بلا سر: تفعيل خدمة وموافقة
-        // إرسال (قراران صريحان) وتحقق QR؛ أي نموذج GET
-        // يحمل حقل سر (passphrase/key) فشل أمني.
-        assert_eq!(html.matches("method=get").count(), 3, "{html}");
+        // SOAKR-08 + TEAM12: نماذج GET بلا سر: تفعيل
+        // خدمة، «كل شيء»، أنواع المزامنة الأحد عشر،
+        // Reset، وتحقق QR؛ أي نموذج GET يحمل حقل سر
+        // (passphrase/key) فشل أمني (الحلقة أدناه).
+        assert_eq!(html.matches("method=get").count(), 15, "{html}");
         for form in html.split("<form").skip(1) {
             if form.contains("method=get") {
                 let body = form.split("</form>").next().unwrap_or("");
@@ -4461,6 +5216,191 @@ mod tests {
         );
         assert!(log.contains("approved=false"), "{log}");
         crate::integration::with_global_integration(|i| i.reset_transient_state());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn team12_no_vpn_leo_settings_live_pages_separate_decisions() {
+        let dir = tmpdir("team12-no-vpn-leo");
+        // بند 38: لا VPN إطلاقًا — لا صفحة ولا خدمة
+        // ولا تفصيل ولا فعل ضبط.
+        assert!(render_page("vpn", &dir, "").contains("صفحة غير معروفة"));
+        assert!(!render_page("services", &dir, "").contains("onyx://vpn"));
+        assert!(render_page("services", &dir, "service=vpn").contains("خدمة غير معروفة"));
+        assert_eq!(
+            handle_action(
+                "vpn",
+                &dir,
+                "action=set-setting&setting=vpn_show_button&value=0&confirm=1"
+            ),
+            "STAGE7_UNKNOWN_ACTION page=vpn action=set-setting"
+        );
+        let leo_html = render_page("leo", &dir, "");
+        for needle in [
+            "brave.ai_chat.storage_enabled",
+            "brave.ai_chat.context_menu_enabled",
+            "brave.ai_chat.show_toolbar_button",
+            "brave.ai_chat.tab_organization_send_page_content",
+            "brave.ai_chat.ollama_fetch_enabled",
+            "إعدادات المساعد كما تسجيل الأصل",
+        ] {
+            assert!(leo_html.contains(needle), "leo missing {needle}");
+        }
+        assert!(render_page("services", &dir, "service=assistant")
+            .contains("brave.ai_chat.storage_enabled"));
+        // قلب إعداد صالح يكتب مفتاحه وحده: لا تفعيل ولا
+        // موافقة ولا وجهة تُصنع من الإعداد.
+        let log = handle_action(
+            "leo",
+            &dir,
+            "action=set-setting&setting=onyx.ai_chat.show_toolbar_button&value=0&confirm=1",
+        );
+        assert!(log.starts_with("LEO_SETTING"), "{log}");
+        assert!(log.contains("enabled=0 consent=0"), "{log}");
+        assert_eq!(config_get(&dir, "onyx.ai_chat.show_toolbar_button"), "0");
+        assert_eq!(config_get(&dir, "service_assistant_enabled"), "");
+        assert_eq!(config_get(&dir, "service_assistant_consent"), "");
+        assert_eq!(config_get(&dir, "service_assistant_endpoint"), "");
+        // رفض مغلق بلا كتابة: بلا تأكيد، قيمة فاسدة،
+        // مفتاح غريب، ونافذة خاصة.
+        for (page, q, want) in [
+            (
+                "leo",
+                "action=set-setting&setting=onyx.ai_chat.show_toolbar_button&value=1",
+                "LEO_SETTING_NEEDS_CONFIRM",
+            ),
+            (
+                "leo",
+                "action=set-setting&setting=onyx.ai_chat.show_toolbar_button&value=yes&confirm=1",
+                "LEO_SETTING_REJECTED",
+            ),
+            (
+                "leo",
+                "action=set-setting&setting=onyx.ai_chat.unknown&value=1&confirm=1",
+                "LEO_SETTING_REJECTED",
+            ),
+            (
+                "leo",
+                "action=set-setting&setting=onyx.ai_chat.storage_enabled&value=0&confirm=1&private=1",
+                "LEO_SETTING_PRIVATE_BLOCKED",
+            ),
+        ] {
+            assert_eq!(handle_action(page, &dir, q), want, "{q}");
+        }
+        assert_eq!(config_get(&dir, "onyx.ai_chat.show_toolbar_button"), "0");
+        assert_eq!(config_get(&dir, "onyx.ai_chat.storage_enabled"), "");
+        // إعداد تخزين السجل يعمل فعلًا: إطفاؤه يخفي
+        // السجل القائم ولا يحذفه ولا يكتب جديدًا.
+        write_file(&dir, "leo-chat.txt", "user\tسر قديم\n");
+        let log = handle_action(
+            "leo",
+            &dir,
+            "action=set-setting&setting=onyx.ai_chat.storage_enabled&value=0&confirm=1",
+        );
+        assert!(log.starts_with("LEO_SETTING"), "{log}");
+        assert!(load_chat(&dir).is_empty());
+        save_chat(&dir, &[("user".into(), "جديد".into())]);
+        assert_eq!(read_file(&dir, "leo-chat.txt"), "user\tسر قديم\n");
+        // بوابة إرسال مغلقة بقرارات منفصلة، ووجهة Brave
+        // لا تفتحها ولو اكتملت القرارات.
+        assert_eq!(
+            handle_action("leo", &dir, "action=send&text=hi"),
+            "LEO_SEND_AGREEMENT_REQUIRED"
+        );
+        config_set(&dir, "service_assistant_agreement", "1");
+        assert_eq!(
+            handle_action("leo", &dir, "action=send&text=hi"),
+            "LEO_SEND_NOT_ENABLED"
+        );
+        config_set(&dir, "service_assistant_enabled", "1");
+        assert_eq!(
+            handle_action("leo", &dir, "action=send&text=hi"),
+            "LEO_SEND_NEEDS_CONSENT"
+        );
+        config_set(&dir, "service_assistant_consent", "1");
+        config_set(&dir, "leo_endpoint", "https://leo-ai.brave.app/v1");
+        config_set(&dir, "leo_model", "m");
+        assert_eq!(
+            handle_action("leo", &dir, "action=send&text=hi"),
+            "LEO_SEND_NO_ENDPOINT"
+        );
+        assert!(fetch_spec("leo", &dir, "action=send").is_empty());
+        config_set(&dir, "leo_endpoint", "http://127.0.0.1:9/v1");
+        assert_eq!(
+            handle_action("leo", &dir, "action=send&text=hi"),
+            "LEO_SEND_START"
+        );
+        assert!(!fetch_spec("leo", &dir, "action=send").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn team12_leo_low_priority_ads_settings_live_page() {
+        let dir = tmpdir("team12-leo-ads");
+        // Leo: واجهة/إعدادات محفوظة، بلا ادعاء خدمة.
+        let leo = render_page("leo", &dir, "");
+        assert!(leo.contains("أولوية منخفضة"), "{leo}");
+        assert!(leo.contains("لا خدمة مساعد ONYX"), "{leo}");
+        assert!(!leo.contains("بوابة نماذجنا"), "{leo}");
+        assert!(leo.contains("brave.ai_chat.storage_enabled"), "{leo}");
+        assert!(render_page("services", &dir, "service=assistant").contains("بلا ادعاء خدمة"));
+        // Ads: بطاقة حية في صفحة التفصيل بأسماء prefs
+        // الأصل وافتراضياتها، بهويتنا وبلا endpoint.
+        let ads = render_page("services", &dir, "service=ads");
+        for needle in [
+            "إعدادات إعلانات ONYX كما تسجيل الأصل",
+            "brave.brave_ads.notifications.enabled",
+            "brave.brave_ads.sponsored.enabled",
+            "brave.brave_ads.ads_per_hour",
+            "brave.brave_ads.should_allow_ads_subdivision_targeting",
+            "brave.search.search_result_ad.should_show_clicked_infobar",
+            "بلا أي",
+        ] {
+            assert!(ads.contains(needle), "ads missing {needle}");
+        }
+        assert!(!ads.contains("brave.com"), "{ads}");
+        // ضبط صالح يكتب مفتاحه وحده.
+        let log = handle_action(
+            "services",
+            &dir,
+            "action=set-ads-setting&service=ads&setting=onyx.ads.sponsored_enabled&value=0&confirm=1",
+        );
+        assert!(log.starts_with("ADS_SETTING"), "{log}");
+        assert!(log.contains("enabled=0 consent=0"), "{log}");
+        assert_eq!(config_get(&dir, "onyx.ads.sponsored_enabled"), "0");
+        assert_eq!(config_get(&dir, "service_ads_enabled"), "");
+        assert_eq!(config_get(&dir, "service_ads_consent"), "");
+        assert_eq!(config_get(&dir, "service_ads_endpoint"), "");
+        assert!(render_page("services", &dir, "service=ads").contains("المموّلة مطفأة"));
+        // سقف ورمز صالحان، ورفض مغلق بلا كتابة لغيرهما.
+        assert!(handle_action(
+            "services",
+            &dir,
+            "action=set-ads-setting&setting=onyx.ads.ads_per_hour&value=3&confirm=1"
+        )
+        .starts_with("ADS_SETTING"));
+        assert!(render_page("services", &dir, "service=ads").contains("سقف الساعة الفعّال 3"));
+        for (q, want) in [
+            (
+                "action=set-ads-setting&setting=onyx.ads.ads_per_hour&value=0&confirm=1",
+                "ADS_SETTING_REJECTED",
+            ),
+            (
+                "action=set-ads-setting&setting=onyx.ads.unknown&value=1&confirm=1",
+                "ADS_SETTING_REJECTED",
+            ),
+            (
+                "action=set-ads-setting&setting=onyx.ads.notifications_enabled&value=1",
+                "ADS_SETTING_NEEDS_CONFIRM",
+            ),
+            (
+                "action=set-ads-setting&setting=onyx.ads.notifications_enabled&value=1&confirm=1&private=1",
+                "ADS_SETTING_PRIVATE_BLOCKED",
+            ),
+        ] {
+            assert_eq!(handle_action("services", &dir, q), want, "{q}");
+        }
+        assert_eq!(config_get(&dir, "onyx.ads.ads_per_hour"), "3");
+        assert_eq!(config_get(&dir, "onyx.ads.notifications_enabled"), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

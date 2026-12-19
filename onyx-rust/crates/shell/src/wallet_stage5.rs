@@ -549,15 +549,40 @@ impl EvmWallet {
     /// توقيع EIP-191؛ `confirmed` يجب أن تأتي من فعل
     /// مستخدم صريح بعد رؤية الملخص، وإلا رفض.
     pub fn sign_message(&self, message: &str, confirmed: bool) -> Result<String, WalletError> {
+        self.sign_message_bytes(message.as_bytes(), confirmed)
+    }
+
+    /// TEAM12: توقيع EIP-191 على بايتات خام كما يصل
+    /// `personal_sign` من dapp بعد فك hex عند المضيف
+    /// (Brave `SignMessage`: بايتات الرسالة نفسها،
+    /// والطول بالبايت لا بالأحرف). تأكيد صريح شرط.
+    pub fn sign_message_bytes(
+        &self,
+        message: &[u8],
+        confirmed: bool,
+    ) -> Result<String, WalletError> {
         self.ensure_unlocked()?;
         if !confirmed {
             return Err(WalletError::ConfirmationRequired);
         }
         let prefix = format!("\x19Ethereum Signed Message:\n{}", message.len());
         let mut data = prefix.into_bytes();
-        data.extend_from_slice(message.as_bytes());
+        data.extend_from_slice(message);
         let hash = keccak256(&data);
-        let (r, s, recid) = self.sign_hash(&hash);
+        self.sign_digest(&hash, true)
+    }
+
+    /// TEAM12: توقيع بصمة 32 بايت جاهزة (EIP-712
+    /// `eth_signTypedData_v4` وحده اليوم) بتأكيد صريح
+    /// بعد عرض ملخص البيانات عند المضيف؛ لا يُستدعى
+    /// لبصمة يختارها موقع بلا سياق (`eth_sign` ممنوع
+    /// عند سطح المزوّد، فلا يصل هنا أصلًا).
+    pub fn sign_digest(&self, digest: &[u8; 32], confirmed: bool) -> Result<String, WalletError> {
+        self.ensure_unlocked()?;
+        if !confirmed {
+            return Err(WalletError::ConfirmationRequired);
+        }
+        let (r, s, recid) = self.sign_hash(digest);
         Ok(format!(
             "0x{}{}{:02x}",
             to_hex(&to_be(&r)),

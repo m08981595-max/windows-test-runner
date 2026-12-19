@@ -158,6 +158,11 @@ impl BoundaryCore {
             "document" => ResourceType::Document,
             "font" => ResourceType::Font,
             "media" => ResourceType::Media,
+            // TEAM12: $ping/$object/$websocket كانت تسقط
+            // Other فلا تطابق قواعدها أبدًا في المضيف.
+            "ping" | "beacon" => ResourceType::Ping,
+            "object" => ResourceType::Object,
+            "websocket" => ResourceType::WebSocket,
             _ => ResourceType::Other,
         };
         let mode = match request.ads_mode {
@@ -1606,7 +1611,7 @@ pub unsafe extern "C" fn onyx_link_history_prune_alloc(
     }
 }
 
-/// صفوف خدماتنا الست عشرة TSV ببواباتها الصريحة من
+/// صفوف خدماتنا الخمس عشرة TSV ببواباتها الصريحة من
 /// قرارات المستخدم في `stage7.txt` نفسها التي تقرأها
 /// صفحة onyx://services (TF-10 `rows_with_decisions`):
 /// وجهة بلا قرار DisabledByDecision، وتفعيل بلا
@@ -2034,6 +2039,209 @@ pub unsafe extern "C" fn onyx_wallet_resolve(
     unsafe { alloc_out(&outcome.js, 64 * 1024, len_out, status_out) }
 }
 
+// ---------- TEAM12-WALLET: توقيع/RPC/إطار فرعي ----------
+//
+// نفس بروتوكول TEAM11 (خرج مخصص + meta TSV) مع
+// حقول إضافية مرمزة percent حتى لا تكسر TSV:
+// frame_id وprompt_summary وrpc_endpoint. الملخص
+// ونقطة RPC للمضيف وحده ولا يُسجَّلان عنده أبدًا.
+
+fn wallet_pct_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn wallet_sign_meta(outcome: &crate::wallet_signing::WalletSignOutcome) -> String {
+    format!(
+        "action\t{}\ngate\t{}\nreason\t{}\norigin\t{}\nmethod\t{}\npending_id\t{}\nbrowser_id\t{}\nframe_id\t{}\nprompt_kind\tsign\nprompt_summary\t{}\nrpc_endpoint\t{}\nrpc_id\t{}\n",
+        outcome.action,
+        outcome.gate.label(),
+        outcome.reason,
+        outcome.origin,
+        outcome.method,
+        outcome.pending_id,
+        outcome.browser_id,
+        wallet_pct_encode(&outcome.frame_id),
+        wallet_pct_encode(&outcome.prompt_summary),
+        wallet_pct_encode(&outcome.rpc_endpoint),
+        outcome.rpc_id
+    )
+}
+
+/// حقن مزوّد بقاعدة إطار فرعي Brave: نفس الأصل عن
+/// الرئيسي الأعلى وحده، ومبهم/خاصة/غير آمن رفض.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_wallet_provider_js2(
+    profile_dir: *const c_char,
+    url: *const c_char,
+    is_main_frame: c_int,
+    main_frame_url: *const c_char,
+    is_private: c_int,
+    opaque_origin: c_int,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let dir = unsafe { cstr(profile_dir) };
+    let url = unsafe { cstr(url) };
+    let main_frame_url = unsafe { cstr(main_frame_url) };
+    let outcome = crate::wallet_signing::wallet_injection2(
+        std::path::Path::new(&dir),
+        &url,
+        is_main_frame != 0,
+        &main_frame_url,
+        is_private != 0,
+        opaque_origin != 0,
+    );
+    let meta = format!(
+        "gate\t{}\nreason\t{}\norigin\t{}\n",
+        outcome.gate.label(),
+        outcome.reason,
+        outcome.origin
+    );
+    if unsafe { write_out(&meta, meta_out, meta_cap) } < 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { alloc_out(&outcome.js, 64 * 1024, len_out, status_out) }
+}
+
+/// طلب مزوّد بقناة native منسوبة للإطار الطالب
+/// (params JSON محدودة عند Rust). طرق التوقيع/RPC
+/// لسطح TEAM12 وغيرها لمسار TEAM11 كما هو، والرد
+/// يُنفَّذ في إطار الطلب نفسه عند المضيف.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_wallet_request2(
+    profile_dir: *const c_char,
+    url: *const c_char,
+    browser_id: i64,
+    frame_id: *const c_char,
+    page_request_id: i64,
+    method: *const c_char,
+    params_json: *const c_char,
+    is_private: c_int,
+    tab_active: c_int,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let dir = unsafe { cstr(profile_dir) };
+    let url = unsafe { cstr(url) };
+    let frame_id = unsafe { cstr(frame_id) };
+    let method = unsafe { cstr(method) };
+    let params_json = unsafe { cstr(params_json) };
+    let path = std::path::Path::new(&dir);
+    let page_id = page_request_id.max(0) as u64;
+    if crate::wallet_signing::is_signing_or_rpc_method(&method) {
+        let outcome = crate::wallet_signing::wallet_sign_request(
+            path,
+            &url,
+            browser_id,
+            &frame_id,
+            page_id,
+            &method,
+            &params_json,
+            is_private != 0,
+            tab_active != 0,
+        );
+        if unsafe { write_out(&wallet_sign_meta(&outcome), meta_out, meta_cap) } < 0 {
+            return std::ptr::null_mut();
+        }
+        return unsafe { alloc_out(&outcome.payload, 512 * 1024, len_out, status_out) };
+    }
+    let address = crate::pages_stage45::unlocked_wallet_address(path);
+    let outcome = crate::host_gates::wallet_host_request(
+        path,
+        &url,
+        browser_id,
+        page_id,
+        &method,
+        is_private != 0,
+        address.as_deref(),
+        crate::pages_stage45::wallet_exists(path),
+    );
+    let meta = format!(
+        "{}frame_id\t{}\nprompt_kind\tconnect\nprompt_summary\t\nrpc_endpoint\t\nrpc_id\t0\n",
+        wallet_meta(&outcome),
+        wallet_pct_encode(&frame_id)
+    );
+    if unsafe { write_out(&meta, meta_out, meta_cap) } < 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { alloc_out(&outcome.js, 512 * 1024, len_out, status_out) }
+}
+
+/// حسم موافقة توقيع من نافذة المضيف؛ كلمة مرور
+/// اختيارية لفتح المحفظة، تُصفَّر هنا ولا تُسجَّل.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_wallet_sign_resolve(
+    profile_dir: *const c_char,
+    pending_id: i64,
+    decision: *const c_char,
+    password: *const c_char,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let dir = unsafe { cstr(profile_dir) };
+    let decision = unsafe { cstr(decision) };
+    let mut password = unsafe { cstr(password) };
+    let outcome = crate::wallet_signing::wallet_sign_resolve(
+        std::path::Path::new(&dir),
+        pending_id.max(0) as u64,
+        &decision,
+        &password,
+    );
+    password = "x".repeat(password.len());
+    std::hint::black_box(&password);
+    if unsafe { write_out(&wallet_sign_meta(&outcome), meta_out, meta_cap) } < 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { alloc_out(&outcome.payload, 512 * 1024, len_out, status_out) }
+}
+
+/// نتيجة RPC نفذه المضيف بشبكة Chromium؛ التحقق
+/// والخطوة التالية في Rust وحده.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn onyx_wallet_rpc_result(
+    profile_dir: *const c_char,
+    rpc_id: i64,
+    http_status: i64,
+    body: *const c_char,
+    truncated: c_int,
+    len_out: *mut i64,
+    meta_out: *mut c_char,
+    meta_cap: c_int,
+    status_out: *mut c_int,
+) -> *mut c_char {
+    let dir = unsafe { cstr(profile_dir) };
+    let body = unsafe { cstr(body) };
+    let outcome = crate::wallet_signing::wallet_rpc_result(
+        std::path::Path::new(&dir),
+        rpc_id.max(0) as u64,
+        http_status,
+        &body,
+        truncated != 0,
+    );
+    if unsafe { write_out(&wallet_sign_meta(&outcome), meta_out, meta_cap) } < 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { alloc_out(&outcome.payload, 512 * 1024, len_out, status_out) }
+}
+
 /// حد بوابة حي واحد ببروتوكول TSV: أحداث
 /// `drm(dir,origin,key_system)` و`pdf(dir,url)` و
 /// `threat-file(dir,download_dir,url,filename,path)`
@@ -2115,6 +2323,255 @@ pub unsafe extern "C" fn onyx_tab_pill_style(
         *out_rgb.add(5) = style.text.2;
     }
     style.radius
+}
+
+/// أسلوب حبة TEAM12 الكامل للمضيف الحي: يكتب في
+/// `out[10]` ‏bg RGB ثم text RGB ثم border RGB
+/// (أصفار إن لا حد) ثم علم فاصل غير النشطة، ويعيد
+/// نصف القطر. الحد الذهبي الكامل للنشط وحده.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_tab_pill_style2(
+    active: c_int,
+    hovered: c_int,
+    out: *mut u8,
+) -> c_int {
+    if out.is_null() {
+        return 0;
+    }
+    let style = crate::visual_parity::tab_pill_style(active != 0, hovered != 0);
+    let border = style.border.unwrap_or(crate::theme::Rgb(0, 0, 0));
+    let bytes = [
+        style.bg.0,
+        style.bg.1,
+        style.bg.2,
+        style.text.0,
+        style.text.1,
+        style.text.2,
+        border.0,
+        border.1,
+        border.2,
+        style.separator_visible as u8,
+    ];
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+    }
+    style.radius
+}
+
+/// سلوك فتح PDF الثنائي من بروفايل المضيف:
+/// 0 فتح داخل المتصفح (افتراضي الأصل)، 1 تنزيل.
+/// المضيف يترجمه قبل التنقل إلى تفضيل Chromium
+/// `plugins.always_open_pdf_externally`.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_pdf_open_behavior(profile_dir: *const c_char) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    match crate::host_gates::pdf_open_behavior(std::path::Path::new(&dir)) {
+        crate::gates::PdfOpenBehavior::OpenInBrowser => 0,
+        crate::gates::PdfOpenBehavior::Download => 1,
+    }
+}
+
+// ---------- TEAM14: قرار PDF للمضيف الرئيسي ----------
+//
+// أكواد ثابتة من `pdf_viewer::PdfHostDecision::code`:
+// 0 فتح في العارض، 1 تنزيل، 2 مخطط محظور، 3 ليست
+// PDF (مسار عادي)، -1 مدخل فاسد. 2 و-1 فشل مغلق:
+// المضيف يلغي التنقل/الفعل ولا يفتح ولا ينزّل صامتًا.
+
+fn pdf_behavior_for(profile_dir: &str) -> crate::pdf_viewer::PdfOpenBehavior {
+    match crate::host_gates::pdf_open_behavior(std::path::Path::new(profile_dir)) {
+        crate::gates::PdfOpenBehavior::OpenInBrowser => {
+            crate::pdf_viewer::PdfOpenBehavior::OpenInBrowser
+        }
+        crate::gates::PdfOpenBehavior::Download => crate::pdf_viewer::PdfOpenBehavior::Download,
+    }
+}
+
+/// حسم استجابة PDF عند المضيف الرئيسي بنوع المحتوى
+/// و`Content-Disposition` وإعداد البروفايل الثنائي.
+/// يُستدعى حيث يعرف المضيف نوع المحتوى فعلًا (استجابة
+/// المورد)، لا بتخمين الامتداد.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_pdf_decide_response(
+    profile_dir: *const c_char,
+    url: *const c_char,
+    content_type: *const c_char,
+    content_disposition: *const c_char,
+) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    let url = unsafe { cstr(url) };
+    let content_type = unsafe { cstr(content_type) };
+    let disposition = unsafe { cstr(content_disposition) };
+    crate::pdf_viewer::decide_pdf_response(
+        pdf_behavior_for(&dir),
+        &url,
+        &content_type,
+        &disposition,
+    )
+    .code()
+}
+
+/// بوابة فعل عارض: 0 عرض، 1 طباعة، 2 تنزيل الأصل،
+/// 3 حفظ نسخة PDF. فعل مجهول = -1 فشل مغلق.
+/// `requires_unlicensed_drm != 0` (حماية بلا ترخيص
+/// عندنا) = 4 لكل فعل، لا عرض ولا طباعة ولا تنزيل.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_pdf_decide_action(
+    action: c_int,
+    url: *const c_char,
+    requires_unlicensed_drm: c_int,
+) -> c_int {
+    use crate::pdf_viewer::PdfViewerAction;
+    let action = match action {
+        0 => PdfViewerAction::ViewDocument,
+        1 => PdfViewerAction::PrintDocument,
+        2 => PdfViewerAction::DownloadOriginal,
+        3 => PdfViewerAction::SaveAsPdfCopy,
+        _ => return -1,
+    };
+    let url = unsafe { cstr(url) };
+    crate::pdf_viewer::decide_pdf_action(action, &url, requires_unlicensed_drm != 0).code()
+}
+
+/// بوابة طباعة مستند PDF: 0 مسموح، 5 العارض غير
+/// جاهز بعد (طباعة الآن تطبع هيكله لا المستند)،
+/// 4 DRM بلا ترخيص، 2 مخطط محظور، -1 فاسد.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_pdf_print_gate(
+    url: *const c_char,
+    viewer_ready: c_int,
+    requires_unlicensed_drm: c_int,
+) -> c_int {
+    let url = unsafe { cstr(url) };
+    crate::pdf_viewer::decide_pdf_print(&url, viewer_ready != 0, requires_unlicensed_drm != 0)
+        .code()
+}
+
+/// رابط صفحة بعينها بمعاملات العارض الحالية في
+/// الرابط نفسه: طول مكتوب، أو -1 مدخل فاسد/صفحة
+/// خارج حد، أو -2 بفر صغير (لا قصّ صامت).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_pdf_url_for_page(
+    url: *const c_char,
+    page: c_int,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let url = unsafe { cstr(url) };
+    if page <= 0 {
+        return -1;
+    }
+    let fragment = url.split_once('#').map(|(_, f)| f).unwrap_or("");
+    let params = crate::pdf_viewer::PdfViewerParams::parse_fragment(fragment);
+    let Some(nav) = crate::pdf_viewer::PdfPageNav::new(page as u32, 0) else {
+        return -1;
+    };
+    let Some(next) = nav.url_for(&url, &params) else {
+        return -1;
+    };
+    unsafe { write_out(&next, out, cap) }
+}
+
+/// عقد مفاتيح إقلاع المضيف (سطر لكل مفتاح
+/// `name`/`name=value`): 0 سليم، 1 مفتاح قاتل
+/// للعارض، 2 تعطيلات Drive غائبة، -1 مدخل فارغ.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_pdf_host_switches_ok(switches: *const c_char) -> c_int {
+    let text = unsafe { cstr(switches) };
+    if text.trim().is_empty() {
+        return -1;
+    }
+    match crate::pdf_viewer::pdf_host_switches_ok(text.lines()) {
+        Ok(()) => 0,
+        Err("defect-pdf-host-disable-extensions-kills-viewer") => 1,
+        Err(_) => 2,
+    }
+}
+
+/// حالة بحث عارض لكل متصفح (تبويب) عند حد FFI:
+/// المضيف يغذّي عدّ `CefFindHandler` هنا ويقرأ
+/// الموضع النشط الملتف كما الأصل، بدل مرآة C++.
+static PDF_FIND_SESSIONS: Mutex<Option<HashMap<c_int, crate::pdf_viewer::PdfFindState>>> =
+    Mutex::new(None);
+
+fn pdf_find_sessions(
+) -> std::sync::MutexGuard<'static, Option<HashMap<c_int, crate::pdf_viewer::PdfFindState>>> {
+    PDF_FIND_SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// بدء/استبدال بحث متصفح: 0 مقبول، -1 استعلام
+/// فاسد/متجاوز حد أو جلسات ممتلئة (فشل مغلق،
+/// لا بحث بنص مقصوص ولا حالة بلا سقف).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_pdf_find_begin(browser_id: c_int, query: *const c_char) -> c_int {
+    let query = unsafe { cstr(query) };
+    let Some(state) = crate::pdf_viewer::PdfFindState::checked(&query) else {
+        return -1;
+    };
+    let mut guard = pdf_find_sessions();
+    let sessions = guard.get_or_insert_with(HashMap::new);
+    if !sessions.contains_key(&browser_id)
+        && sessions.len() >= crate::pdf_viewer::MAX_PDF_FIND_SESSIONS
+    {
+        return -1;
+    }
+    sessions.insert(browser_id, state);
+    0
+}
+
+/// نتيجة محرك البحث: يعيد الموضع النشط المضبوط
+/// (0 بلا مطابقات)، أو -1 بلا جلسة لهذا المتصفح.
+#[no_mangle]
+pub extern "C" fn onyx_pdf_find_result(
+    browser_id: c_int,
+    count: c_int,
+    active_ordinal: c_int,
+) -> c_int {
+    if count < 0 || active_ordinal < 0 {
+        return -1;
+    }
+    let mut guard = pdf_find_sessions();
+    let Some(state) = guard.as_mut().and_then(|s| s.get_mut(&browser_id)) else {
+        return -1;
+    };
+    state.on_result(count as u32, active_ordinal as u32);
+    state.active_ordinal as c_int
+}
+
+/// التالي (`forward != 0`)/السابق مع اللف: الموضع
+/// الجديد، 0 بلا مطابقات، -1 بلا جلسة.
+#[no_mangle]
+pub extern "C" fn onyx_pdf_find_step(browser_id: c_int, forward: c_int) -> c_int {
+    let mut guard = pdf_find_sessions();
+    let Some(state) = guard.as_mut().and_then(|s| s.get_mut(&browser_id)) else {
+        return -1;
+    };
+    let next = if forward != 0 {
+        state.next_match()
+    } else {
+        state.previous_match()
+    };
+    next.map(|n| n as c_int).unwrap_or(0)
+}
+
+/// إنهاء جلسة بحث متصفح (إغلاق شريط/تبويب).
+#[no_mangle]
+pub extern "C" fn onyx_pdf_find_close(browser_id: c_int) {
+    let mut guard = pdf_find_sessions();
+    if let Some(sessions) = guard.as_mut() {
+        sessions.remove(&browser_id);
+    }
+}
+
+/// إذن محدّث مكوّنات CEF لجلب CDM: 1 فقط بموافقة
+/// وترخيص Widevine كافٍ (غير قائم اليوم فالنتيجة
+/// 0)، و0 يعني تعطيل المحدّث عند إقلاع المضيف حتى
+/// لا يُجلب CDM قبل الموافقة والترخيص (TEAM12).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_drm_component_update_may_run(profile_dir: *const c_char) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    crate::host_gates::drm_plan_for_profile(std::path::Path::new(&dir), false)
+        .component_update_may_run as c_int
 }
 
 /// جلسة سحب تبويب بالماوس (VIS-02) عند حد FFI:
@@ -2213,6 +2670,59 @@ pub unsafe extern "C" fn onyx_menu_fit(
     height
 }
 
+/// موضع قائمة سياق داكنة عند نقطة النقر (TEAM13)
+/// بمنطق `visual_parity::menu_anchor`: RTL تنفتح
+/// يسارًا وLTR يمينًا، انقلاب فوق النقر عند القاع،
+/// وحبس داخل النافذة. يكتب x في `out_x` وy في
+/// `out_y` بإحداثيات نافذة المضيف.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn onyx_menu_anchor(
+    window_width: c_int,
+    window_height: c_int,
+    menu_width: c_int,
+    menu_height: c_int,
+    click_x: c_int,
+    click_y: c_int,
+    rtl: c_int,
+    out_x: *mut c_int,
+    out_y: *mut c_int,
+) {
+    let (x, y) = crate::visual_parity::menu_anchor(
+        window_width,
+        window_height,
+        menu_width,
+        menu_height,
+        click_x,
+        click_y,
+        rtl != 0,
+    );
+    if !out_x.is_null() {
+        unsafe { *out_x = x };
+    }
+    if !out_y.is_null() {
+        unsafe { *out_y = y };
+    }
+}
+
+/// ارتفاع صف القائمة الداكنة عند ضيق النافذة
+/// (TEAM13) بمنطق `visual_parity::menu_row_height`:
+/// انكماش معلن حتى يظهر كل أمر، لا قصّ آخر صف.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_menu_row_height(
+    rows: c_int,
+    separators: c_int,
+    available: c_int,
+    chrome: c_int,
+) -> c_int {
+    crate::visual_parity::menu_row_height(
+        rows.max(0) as usize,
+        separators.max(0) as usize,
+        available,
+        chrome,
+    )
+}
+
 /// عرض شريط العنوان وهامشه بمنطق Brave الحرفي
 /// (VIS-10): يعيد العرض ويكتب الهامش لكل جهة.
 #[no_mangle]
@@ -2289,6 +2799,130 @@ mod tests {
             assert_eq!(onyx_tab_should_suspend(999_999, 4, 1, 0, 3), 0);
             assert_eq!(onyx_tab_should_suspend(999_999, 8, 1, 0, 3), 0);
         }
+    }
+
+    #[test]
+    fn team14_pdf_ffi_decisions_fail_closed() {
+        use std::ffi::CString;
+        let cs = |s: &str| CString::new(s).unwrap();
+        unsafe {
+            // بروفايل غير موجود = افتراضي الأصل (فتح).
+            assert_eq!(
+                onyx_pdf_decide_response(
+                    cs("/nonexistent-onyx-team14").as_ptr(),
+                    cs("https://a.test/x").as_ptr(),
+                    cs("application/pdf").as_ptr(),
+                    cs("").as_ptr(),
+                ),
+                0
+            );
+            assert_eq!(
+                onyx_pdf_decide_response(
+                    cs("/nonexistent-onyx-team14").as_ptr(),
+                    cs("https://a.test/x.pdf").as_ptr(),
+                    cs("text/html").as_ptr(),
+                    cs("").as_ptr(),
+                ),
+                3
+            );
+            assert_eq!(
+                onyx_pdf_decide_response(
+                    cs("/nonexistent-onyx-team14").as_ptr(),
+                    cs("data:application/pdf;base64,AAAA").as_ptr(),
+                    cs("application/pdf").as_ptr(),
+                    cs("").as_ptr(),
+                ),
+                2
+            );
+            assert_eq!(
+                onyx_pdf_decide_response(
+                    cs("/nonexistent-onyx-team14").as_ptr(),
+                    std::ptr::null(),
+                    cs("application/pdf").as_ptr(),
+                    cs("").as_ptr(),
+                ),
+                -1
+            );
+            // DRM بلا ترخيص: كل فعل 4، وفعل مجهول -1.
+            for action in 0..=3 {
+                assert_eq!(
+                    onyx_pdf_decide_action(action, cs("https://a.test/x.pdf").as_ptr(), 1),
+                    4
+                );
+                assert_eq!(
+                    onyx_pdf_decide_action(action, cs("https://a.test/x.pdf").as_ptr(), 0),
+                    0
+                );
+            }
+            assert_eq!(
+                onyx_pdf_decide_action(99, cs("https://a.test/x.pdf").as_ptr(), 0),
+                -1
+            );
+            // رابط صفحة: نجاح، صفحة فاسدة، بفر صغير.
+            let mut buf = [0 as c_char; 128];
+            let n = onyx_pdf_url_for_page(
+                cs("https://a.test/x.pdf#page=1&zoom=150").as_ptr(),
+                3,
+                buf.as_mut_ptr(),
+                buf.len() as c_int,
+            );
+            assert!(n > 0);
+            let got = CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
+            assert_eq!(got, "https://a.test/x.pdf#page=3&zoom=150");
+            assert_eq!(
+                onyx_pdf_url_for_page(
+                    cs("https://a.test/x.pdf").as_ptr(),
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len() as c_int,
+                ),
+                -1
+            );
+            assert_eq!(
+                onyx_pdf_url_for_page(cs("https://a.test/x.pdf").as_ptr(), 2, buf.as_mut_ptr(), 8,),
+                -2
+            );
+            // عقد مفاتيح المضيف.
+            assert_eq!(
+                onyx_pdf_host_switches_ok(
+                    cs("use-angle=swiftshader\ndisable-features=PdfSaveToDrive,PdfSaveToDriveSurvey")
+                        .as_ptr(),
+                ),
+                0
+            );
+            assert_eq!(
+                onyx_pdf_host_switches_ok(cs("disable-extensions").as_ptr()),
+                1
+            );
+            assert_eq!(onyx_pdf_host_switches_ok(cs("no-first-run").as_ptr()), 2);
+            assert_eq!(onyx_pdf_host_switches_ok(std::ptr::null()), -1);
+        }
+    }
+
+    #[test]
+    fn team14_pdf_find_ffi_sessions_wrap_and_close() {
+        use std::ffi::CString;
+        let id = 140_014;
+        unsafe {
+            assert_eq!(
+                onyx_pdf_find_begin(id, CString::new("onyx").unwrap().as_ptr()),
+                0
+            );
+            assert_eq!(
+                onyx_pdf_find_begin(id, CString::new("").unwrap().as_ptr()),
+                -1
+            );
+        }
+        assert_eq!(onyx_pdf_find_result(id, 3, 1), 1);
+        assert_eq!(onyx_pdf_find_step(id, 1), 2);
+        assert_eq!(onyx_pdf_find_step(id, 1), 3);
+        assert_eq!(onyx_pdf_find_step(id, 1), 1);
+        assert_eq!(onyx_pdf_find_step(id, 0), 3);
+        assert_eq!(onyx_pdf_find_result(id, 0, 0), 0);
+        assert_eq!(onyx_pdf_find_step(id, 1), 0);
+        assert_eq!(onyx_pdf_find_result(id, -1, 0), -1);
+        onyx_pdf_find_close(id);
+        assert_eq!(onyx_pdf_find_step(id, 1), -1);
     }
 
     #[test]

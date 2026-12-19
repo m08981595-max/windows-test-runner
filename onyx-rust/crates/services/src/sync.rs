@@ -9,6 +9,22 @@
 //! قائمة الكلمات القياسية (غائبة من اللقطة، SVC-STUDY1)؛
 //! رمز الانضمام هنا hex مجمّع بنفس انتهاء الصلاحية حتى
 //! تُجلب القائمة بقرار تبعية منفصل.
+//!
+//! السلوك والإعدادات كما Brave حرفيًا (قرار عبد الله
+//! 2026-12-19 06:27 Cairo): المزامنة مطفأة افتراضيًا
+//! (`brave_sync.enabled=false` وأنواعها القديمة
+//! bookmarks/history/site_settings كلها false في
+//! `components/brave_sync/brave_sync_prefs.cc`)، ولا
+//! تبدأ إلا ببدء سلسلة أو انضمام إليها بقرار صريح
+//! (صفحة إعداد الأصل: Start new chain / Enter code)،
+//! والأنواع القابلة للاختيار هي التسعة المدعومة في
+//! الأصل (`brave_sync_p3a.cc`) مع «مزامنة كل شيء»،
+//! والأجهزة تُدار وتُحذف، وReset يغادر السلسلة
+//! محليًا، وحذف الحساب نهائيًا فعل خادمي منفصل.
+//! قيد الخادم المعلن: لا خادم مزامنة منشور عندنا
+//! ولا وجهة/مفتاح Brave (الأصل نفسه يسمح بوجهة
+//! مخصصة `kCustomSyncServiceUrl`)، فالبدء/الانضمام
+//! لا يرسل حتى تُضبط وجهة مقابلنا صراحة.
 
 use crate::crypto::{
     ct_eq, derive_key, framed_material, hex, hmac_sha256, open_aad, seal_aad, unhex,
@@ -23,11 +39,144 @@ pub const MAX_ENTITY_BYTES: usize = 256 * 1024;
 pub enum DataType {
     Bookmarks,
     History,
+    Extensions,
+    Apps,
     Passwords,
-    OpenTabs,
+    /// يقابل Preferences في الأصل.
     Settings,
+    Themes,
+    /// يقابل Tabs في الأصل.
+    OpenTabs,
+    Autofill,
+    /// نوعا ONYX الإضافيان فوق أنواع الأصل التسعة؛
+    /// لا يُزامَنان إلا باختيار صريح كغيرهما.
     AssistantChats,
     NewsSubscriptions,
+}
+
+impl DataType {
+    /// الأنواع التسعة القابلة للاختيار في الأصل
+    /// بترتيب `all_brave_supported_types` نفسه.
+    pub const BRAVE_SUPPORTED: [DataType; 9] = [
+        DataType::Bookmarks,
+        DataType::History,
+        DataType::Extensions,
+        DataType::Apps,
+        DataType::Passwords,
+        DataType::Settings,
+        DataType::Themes,
+        DataType::OpenTabs,
+        DataType::Autofill,
+    ];
+
+    /// كل الأنواع المعروضة في إعداداتنا (تسعة الأصل
+    /// ثم نوعا ONYX).
+    pub const ALL: [DataType; 11] = [
+        DataType::Bookmarks,
+        DataType::History,
+        DataType::Extensions,
+        DataType::Apps,
+        DataType::Passwords,
+        DataType::Settings,
+        DataType::Themes,
+        DataType::OpenTabs,
+        DataType::Autofill,
+        DataType::AssistantChats,
+        DataType::NewsSubscriptions,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            DataType::Bookmarks => "bookmarks",
+            DataType::History => "history",
+            DataType::Extensions => "extensions",
+            DataType::Apps => "apps",
+            DataType::Passwords => "passwords",
+            DataType::Settings => "preferences",
+            DataType::Themes => "themes",
+            DataType::OpenTabs => "tabs",
+            DataType::Autofill => "autofill",
+            DataType::AssistantChats => "assistant-chats",
+            DataType::NewsSubscriptions => "news-subscriptions",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|t| t.key() == key)
+    }
+
+    pub const fn label_ar(self) -> &'static str {
+        match self {
+            DataType::Bookmarks => "الإشارات المرجعية",
+            DataType::History => "السجل",
+            DataType::Extensions => "الإضافات",
+            DataType::Apps => "التطبيقات",
+            DataType::Passwords => "كلمات السر",
+            DataType::Settings => "التفضيلات",
+            DataType::Themes => "السمات",
+            DataType::OpenTabs => "التبويبات المفتوحة",
+            DataType::Autofill => "الملء التلقائي",
+            DataType::AssistantChats => "محادثات المساعد (ONYX)",
+            DataType::NewsSubscriptions => "اشتراكات الأخبار (ONYX)",
+        }
+    }
+}
+
+/// إعدادات مزامنة المستخدم كما صفحة إعداد/ضبط
+/// الأصل: مطفأة افتراضيًا، ولا نوع مختار افتراضيًا،
+/// و«مزامنة كل شيء» مطفأة حتى يختارها. البدء أو
+/// الانضمام وحده يفعّلها (opt-in)، وReset يغادر
+/// السلسلة محليًا ويمسح الاختيارات؛ حذف الحساب
+/// نهائيًا فعل خادمي منفصل عند
+/// [`SyncServer::delete_chain`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncSettings {
+    pub enabled: bool,
+    pub sync_everything: bool,
+    pub selected: std::collections::BTreeSet<DataType>,
+}
+
+impl SyncSettings {
+    /// بدء سلسلة جديدة أو انضمام إليها بقرار صريح:
+    /// التفعيل هنا وحده، والأنواع كما اختارها
+    /// المستخدم في الإعداد (فارغة = لا شيء يُزامَن).
+    pub fn opt_in(&mut self, sync_everything: bool, selected: impl IntoIterator<Item = DataType>) {
+        self.enabled = true;
+        self.sync_everything = sync_everything;
+        self.selected = selected.into_iter().collect();
+    }
+
+    /// Reset/مغادرة السلسلة محليًا كما الأصل: إطفاء
+    /// ومسح الاختيارات، بلا حذف حساب خادمي.
+    pub fn reset_local(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn may_sync(&self, data_type: DataType) -> bool {
+        self.enabled && (self.sync_everything || self.selected.contains(&data_type))
+    }
+
+    /// بوابة إرسال/استقبال كيان: نوع غير مختار أو
+    /// مزامنة مطفأة = رفض قبل أي ختم أو نقل.
+    pub fn guard(&self, data_type: DataType) -> Result<(), SyncError> {
+        if self.may_sync(data_type) {
+            Ok(())
+        } else {
+            Err(SyncError::NotOptedIn)
+        }
+    }
+
+    /// تصدير الإعدادات كما يراها المستخدم (بلا بذرة
+    /// ولا وجهة ولا مفتاح).
+    pub fn export(&self) -> String {
+        let types: Vec<&str> = self.selected.iter().map(|t| t.key()).collect();
+        format!(
+            "sync_enabled={}\nsync_everything={}\nselected_types={}\n",
+            u8::from(self.enabled),
+            u8::from(self.sync_everything),
+            types.join(",")
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +207,8 @@ pub enum SyncError {
     EntityTooLarge,
     BadSignature,
     DecryptFailed,
+    /// المزامنة مطفأة أو النوع غير مختار: لا إرسال.
+    NotOptedIn,
 }
 
 /// هوية سلسلة من بذرة المستخدم. معرّف السلسلة ومفتاح
@@ -468,6 +619,39 @@ mod tests {
         forged.push('0');
         assert!(!identity.verify_join_code(&forged, 1000));
         assert!(!code.contains(&hex(&[9u8; 8])));
+    }
+
+    #[test]
+    fn brave_defaults_off_opt_in_types_and_reset() {
+        // افتراضي الأصل: مطفأة ولا نوع مختار ولا
+        // «كل شيء»؛ أي نوع محجوب قبل opt-in.
+        let mut settings = SyncSettings::default();
+        assert!(!settings.enabled && !settings.sync_everything);
+        assert!(settings.selected.is_empty());
+        for t in DataType::ALL {
+            assert_eq!(settings.guard(t), Err(SyncError::NotOptedIn));
+        }
+        // الأنواع التسعة كما الأصل بترتيبها ومفاتيحها.
+        assert_eq!(DataType::BRAVE_SUPPORTED.len(), 9);
+        assert_eq!(DataType::from_key("preferences"), Some(DataType::Settings));
+        assert_eq!(DataType::from_key("tabs"), Some(DataType::OpenTabs));
+        assert_eq!(DataType::from_key("brave"), None);
+        // opt-in بأنواع مختارة: غير المختار يبقى محجوبًا.
+        settings.opt_in(false, [DataType::Bookmarks, DataType::Passwords]);
+        assert!(settings.may_sync(DataType::Bookmarks));
+        assert_eq!(
+            settings.guard(DataType::History),
+            Err(SyncError::NotOptedIn)
+        );
+        let exported = settings.export();
+        assert!(exported.contains("sync_enabled=1"));
+        assert!(exported.contains("selected_types=bookmarks,passwords"));
+        // «مزامنة كل شيء» تفتح التسعة ونوعي ONYX.
+        settings.opt_in(true, []);
+        assert!(DataType::ALL.iter().all(|t| settings.may_sync(*t)));
+        // Reset يغادر محليًا ويمسح كل شيء.
+        settings.reset_local();
+        assert_eq!(settings, SyncSettings::default());
     }
 
     #[test]

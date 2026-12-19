@@ -44,6 +44,23 @@ pub use onyx_rust_media::shell_bridge::{
 /// جلب فعلي يحتاج مقابلًا عندنا بقرار عبد الله (بند 6).
 pub use onyx_rust_updater::shell_bridge::{browser_update_channel, omaha4_built_for};
 
+/// TABR-01: اعتماد مضمّن (userinfo) لا يُحفظ على القرص
+/// أبدًا — تاريخ/إشارات/تنزيلات/جلسة. النزع لأي مخطط
+/// بسلطة (`://`) و`@` قبل أول `/` أو `?` أو `#`؛
+/// query تبقى كما هي (معلنة في وثيقة حالة التبويب).
+pub fn strip_userinfo(url: &str) -> String {
+    let Some(scheme) = url.find("://") else {
+        return url.to_string();
+    };
+    let auth = scheme + 3;
+    let rest = &url[auth..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{}{}", &url[..auth], &rest[at + 1..]),
+        None => url.to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DownloadState {
     #[default]
@@ -108,7 +125,7 @@ impl DownloadRecord {
             return Some(DownloadRecord {
                 id: f[0].parse().unwrap_or(0),
                 started_unix: f[1].parse().unwrap_or(0),
-                url: f[2].into(),
+                url: strip_userinfo(f[2]), // TABR-01 ملف قديم
                 file_name: f[3].into(),
                 received_bytes: f[4].parse().ok()?,
                 total_bytes: f[5].parse().ok()?,
@@ -119,7 +136,7 @@ impl DownloadRecord {
             return None;
         }
         Some(DownloadRecord {
-            url: f[0].into(),
+            url: strip_userinfo(f[0]), // TABR-01 ملف قديم
             file_name: f[1].into(),
             received_bytes: f[2].parse().ok()?,
             total_bytes: f[3].parse().ok()?,
@@ -476,6 +493,7 @@ pub struct DownloadManager {
 }
 impl DownloadManager {
     pub fn add(&mut self, mut rec: DownloadRecord, existing_files: &[String]) -> usize {
+        rec.url = strip_userinfo(&rec.url); // TABR-01
         rec.file_name = unique_file_name(&safe_file_name(&rec.file_name, &rec.url), existing_files);
         self.items.push(rec);
         self.iptc_states.push(None);
@@ -649,7 +667,8 @@ pub struct BookmarkStore {
     pub items: Vec<Bookmark>,
 }
 impl BookmarkStore {
-    pub fn add(&mut self, b: Bookmark) -> bool {
+    pub fn add(&mut self, mut b: Bookmark) -> bool {
+        b.url = strip_userinfo(&b.url); // TABR-01
         if !(b.url.starts_with("http://") || b.url.starts_with("https://")) {
             return false;
         }
@@ -757,7 +776,7 @@ impl BookmarkStore {
             if f.len() >= 2 && (f[1].starts_with("http://") || f[1].starts_with("https://")) {
                 store.items.push(Bookmark {
                     title: f[0].into(),
-                    url: f[1].into(),
+                    url: strip_userinfo(f[1]), // TABR-01 ملف قديم
                     folder: f.get(2).unwrap_or(&"").to_string(),
                     added_unix: f.get(3).and_then(|s| s.parse().ok()).unwrap_or(0),
                 });
@@ -778,6 +797,8 @@ impl HistoryStore {
         if url.starts_with("onyx://") || url.starts_with("data:") {
             return;
         }
+        let clean = strip_userinfo(url); // TABR-01
+        let url = clean.as_str();
         if let Some(last) = self.records.last_mut() {
             if last.url == url {
                 if !title.is_empty() {
@@ -888,7 +909,7 @@ impl HistoryStore {
                 if let Ok(t) = f[0].parse() {
                     records.push(HistoryRecord {
                         visited_unix: t,
-                        url: f[1].into(),
+                        url: strip_userinfo(f[1]), // TABR-01 ملف قديم
                         title: f[2].into(),
                     });
                     continue;
@@ -896,7 +917,7 @@ impl HistoryStore {
             }
             // صيغة الشريحة الأولى: رابط وحده في كل سطر.
             records.push(HistoryRecord {
-                url: line.to_string(),
+                url: strip_userinfo(line), // TABR-01 ملف قديم
                 title: String::new(),
                 visited_unix: 0,
             });
@@ -1508,5 +1529,42 @@ mod bridge_tests {
         assert_eq!(gpc_header_for(false, None), None);
         assert_eq!(gpc_header_for(false, Some(true)), Some(("Sec-GPC", "1")));
         assert_eq!(gpc_header_for(true, Some(false)), None);
+    }
+
+    #[test]
+    fn tabr01_userinfo_never_persisted() {
+        // اعتماد وهمي لا يظهر في أي مسلسلة حفظ.
+        let fake = "http://fakeuser:fakepass123@127.0.0.1:9/page?x=1";
+        assert_eq!(strip_userinfo(fake), "http://127.0.0.1:9/page?x=1");
+        assert_eq!(
+            strip_userinfo("https://a.example/@user"),
+            "https://a.example/@user"
+        );
+        assert_eq!(strip_userinfo("onyx://newtab"), "onyx://newtab");
+        let mut h = HistoryStore::default();
+        h.visit(fake, "t", 100);
+        assert!(!h.serialize().contains("fakepass123"));
+        assert!(!h.serialize().contains("fakeuser"));
+        let old = HistoryStore::parse(&format!("100\t{fake}\tt"));
+        assert!(!old.serialize().contains("fakepass123"));
+        let mut b = BookmarkStore::default();
+        assert!(b.add(Bookmark {
+            title: "t".into(),
+            url: fake.into(),
+            folder: String::new(),
+            added_unix: 1
+        }));
+        assert!(!b.serialize().contains("fakepass123"));
+        assert!(!b.export_html().contains("fakepass123"));
+        let mut d = DownloadManager::default();
+        d.add(
+            DownloadRecord {
+                url: fake.into(),
+                file_name: "f.bin".into(),
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(!d.items[0].url.contains("fakepass123"));
     }
 }

@@ -59,6 +59,15 @@ pub struct NewsService {
     pub open_in_new_tab: bool,
     /// `kShouldShowToolbarButton` افتراضيه true في الأصل.
     pub show_toolbar_button: bool,
+    /// `kBraveNewsOptInTrial` مسجل false
+    /// (`pref_names.cc:102`).
+    pub opt_in_trial: bool,
+    /// `kBraveNewsDisabledByPolicy` مسجل false
+    /// (سطر 107)؛ لا يعمل إلا وهو مُدار بالسياسة.
+    pub disabled_by_policy: bool,
+    /// هل قيمة التعطيل مُدارة فعلًا
+    /// (`IsManagedPreference` في قرار الأصل).
+    pub disabled_by_policy_managed: bool,
     publishers: Vec<Publisher>,
     articles: Vec<Article>,
     publisher_pref: BTreeMap<String, UserEnabled>,
@@ -91,6 +100,9 @@ impl NewsService {
             show_on_ntp: Self::default_enabled_for_locale(language, country),
             open_in_new_tab: true,
             show_toolbar_button: true,
+            opt_in_trial: false,
+            disabled_by_policy: false,
+            disabled_by_policy_managed: false,
             publishers: Vec::new(),
             articles: Vec::new(),
             publisher_pref: BTreeMap::new(),
@@ -103,6 +115,17 @@ impl NewsService {
     /// افتراضي اللغة/البلد بقرار كريت news المترجم.
     pub fn default_enabled_for_locale(language: &str, country: &str) -> bool {
         onyx_rust_news::is_user_in_default_enabled_locale(language, country)
+    }
+
+    /// `brave_news::IsEnabled` حرفيًا
+    /// (`common/pref_names.cc:122-129`): تعطيل سياسة
+    /// مُدار وtrue يطفئ، وإلا يلزم إظهار اليوم
+    /// والانضمام معًا — لا الانضمام وحده.
+    pub fn is_enabled(&self) -> bool {
+        if self.disabled_by_policy_managed && self.disabled_by_policy {
+            return false;
+        }
+        self.show_on_ntp && self.opted_in
     }
 
     /// تحميل كتالوج خدمتنا (أو كتالوج محلي للاختبار).
@@ -180,7 +203,7 @@ impl NewsService {
     /// خلاصة «المتابَع» مرتبة محليًا: إشارة اشتراك + زيارة
     /// + شعبية + حداثة. بلا opt-in لا خلاصة.
     pub fn following_feed(&self, limit: usize) -> (FeedState, Vec<Article>) {
-        if !self.opted_in {
+        if !self.is_enabled() {
             return (FeedState::NoFeeds, Vec::new());
         }
         if self.publishers.is_empty() && self.direct_feeds.is_empty() {
@@ -227,9 +250,10 @@ impl NewsService {
     }
 
     pub fn channel_feed(&self, channel: &str, limit: usize) -> Vec<Article> {
-        // نفس بوابات خلاصة المتابَع: بلا opt-in أو ناشر
-        // مطفأ صراحة لا مقالات (كان هذا المسار يتجاوزهما).
-        if !self.opted_in {
+        // نفس بوابات خلاصة المتابَع: بلا تفعيل كامل
+        // (إظهار+انضمام بلا تعطيل سياسة) أو ناشر مطفأ
+        // صراحة لا مقالات.
+        if !self.is_enabled() {
             return Vec::new();
         }
         let visible: std::collections::BTreeSet<&str> = self
@@ -479,6 +503,7 @@ mod tests {
     fn fixture() -> NewsService {
         let mut n = NewsService::new();
         n.opted_in = true;
+        n.show_on_ntp = true;
         n.load_catalog(
             vec![
                 Publisher {
@@ -633,5 +658,25 @@ mod tests {
         assert!(NewsService::new_for_locale("en", "US").show_on_ntp);
         assert!(NewsService::new_for_locale("ja", "JP").show_on_ntp);
         assert!(!NewsService::new_for_locale("ar", "EG").show_on_ntp);
+    }
+    #[test]
+    fn team13_is_enabled_policy_and_show_today_gate() {
+        let mut n = fixture();
+        assert!(n.is_enabled());
+        assert!(!n.opt_in_trial && !n.disabled_by_policy);
+        // انضمام بلا إظهار اليوم لا خلاصة كما الأصل.
+        n.show_on_ntp = false;
+        assert!(!n.is_enabled());
+        assert_eq!(n.following_feed(10).0, FeedState::NoFeeds);
+        assert!(n.channel_feed("tech", 10).is_empty());
+        n.show_on_ntp = true;
+        // قيمة تعطيل غير مُدارة لا تطفئ؛ المُدارة تطفئ.
+        n.disabled_by_policy = true;
+        assert!(n.is_enabled());
+        n.disabled_by_policy_managed = true;
+        assert!(!n.is_enabled());
+        assert_eq!(n.following_feed(10).0, FeedState::NoFeeds);
+        n.disabled_by_policy = false;
+        assert!(n.is_enabled());
     }
 }

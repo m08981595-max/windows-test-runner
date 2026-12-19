@@ -20,6 +20,9 @@ pub struct Alias {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AliasError {
+    /// الميزة مطفأة (افتراضي الأصل) أو إعداد البروفايل
+    /// مطفأ: لا إنشاء، كما غياب الخدمة في الأصل.
+    FeatureDisabled,
     LimitReached,
     UnknownAlias,
     Disabled,
@@ -28,6 +31,18 @@ pub enum AliasError {
 }
 
 pub struct EmailAliasesService {
+    /// `kEmailAliases` في الأصل
+    /// `FEATURE_DISABLED_BY_DEFAULT`
+    /// (`components/email_aliases/features.cc`).
+    pub feature_enabled: bool,
+    /// `kEmailAliasesEnabled` مسجل true
+    /// (`email_aliases_service.cc:140`).
+    pub enabled: bool,
+    /// `kPromoShown` مسجل false (سطر 141).
+    pub promo_shown: bool,
+    /// `kEmailAliasesNewAliasAutofillSuggestionEnabled`
+    /// مسجل true (سطرا 143-144).
+    pub new_alias_autofill_suggestion_enabled: bool,
     domain: Option<String>,
     aliases: BTreeMap<String, Alias>,
     pub limit: usize,
@@ -42,6 +57,10 @@ impl Default for EmailAliasesService {
 impl EmailAliasesService {
     pub fn new() -> Self {
         Self {
+            feature_enabled: false,
+            enabled: true,
+            promo_shown: false,
+            new_alias_autofill_suggestion_enabled: true,
             domain: None,
             aliases: BTreeMap::new(),
             limit: DEFAULT_LIMIT,
@@ -60,11 +79,38 @@ impl EmailAliasesService {
         }
     }
 
+    /// `IsEmailAliasesEnabledForProfile` حرفيًا: الميزة
+    /// وإعداد البروفايل معًا (`features.cc:19-22`)؛
+    /// افتراضيًا مطفأة رغم أن الإعداد true.
+    pub fn is_enabled_for_profile(&self) -> bool {
+        self.feature_enabled && self.enabled
+    }
+
+    /// `ShouldShowPromo` حرفيًا: عكس `kPromoShown`
+    /// (`email_aliases_service.cc:166`).
+    pub fn should_show_promo(&self) -> bool {
+        !self.promo_shown
+    }
+
+    /// `MarkPromoShown` حرفيًا (سطرا 169-170).
+    pub fn mark_promo_shown(&mut self) {
+        self.promo_shown = true;
+    }
+
+    /// اقتراح ملء اسم جديد: لا يظهر إلا والخدمة مفعلة
+    /// للبروفايل وإعداد الاقتراح مفعّل.
+    pub fn autofill_suggestion_allowed(&self) -> bool {
+        self.is_enabled_for_profile() && self.new_alias_autofill_suggestion_enabled
+    }
+
     pub fn settings_host() -> &'static str {
         onyx_rust_email_aliases::constants::EMAIL_ALIASES_SETTINGS_HOST
     }
 
     pub fn create(&mut self, owner: &str, entropy: &[u8]) -> Result<String, AliasError> {
+        if !self.is_enabled_for_profile() {
+            return Err(AliasError::FeatureDisabled);
+        }
         let domain = self.domain.clone().ok_or(AliasError::DomainNotConfigured)?;
         if entropy.len() < 16 {
             return Err(AliasError::WeakEntropy);
@@ -139,6 +185,12 @@ mod tests {
     #[test]
     fn generate_route_disable_delete_limit() {
         let mut svc = EmailAliasesService::new();
+        // افتراضي الأصل: الميزة مطفأة فلا إنشاء أصلًا.
+        assert_eq!(
+            svc.create("user@example.com", b"entropy"),
+            Err(AliasError::FeatureDisabled)
+        );
+        svc.feature_enabled = true;
         assert_eq!(
             svc.create("user@example.com", b"entropy"),
             Err(AliasError::DomainNotConfigured)
@@ -160,5 +212,24 @@ mod tests {
         assert_eq!(svc.route(&alias), Err(AliasError::Disabled));
         svc.delete(&alias).unwrap();
         assert_eq!(svc.route(&alias), Err(AliasError::UnknownAlias));
+    }
+    #[test]
+    fn team13_registration_defaults_and_profile_gate() {
+        let mut svc = EmailAliasesService::new();
+        // تسجيل الأصل: enabled/suggestion true، promo
+        // false، والميزة مطفأة افتراضيًا فالبروفايل مطفأ.
+        assert!(svc.enabled && svc.new_alias_autofill_suggestion_enabled);
+        assert!(!svc.promo_shown && svc.should_show_promo());
+        assert!(!svc.feature_enabled && !svc.is_enabled_for_profile());
+        assert!(!svc.autofill_suggestion_allowed());
+        svc.mark_promo_shown();
+        assert!(svc.promo_shown && !svc.should_show_promo());
+        svc.feature_enabled = true;
+        assert!(svc.is_enabled_for_profile() && svc.autofill_suggestion_allowed());
+        svc.enabled = false;
+        assert!(!svc.is_enabled_for_profile() && !svc.autofill_suggestion_allowed());
+        svc.enabled = true;
+        svc.new_alias_autofill_suggestion_enabled = false;
+        assert!(svc.is_enabled_for_profile() && !svc.autofill_suggestion_allowed());
     }
 }

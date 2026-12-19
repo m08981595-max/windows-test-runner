@@ -619,6 +619,14 @@ pub struct TabPillStyle {
     pub radius: i32,
     /// النشط مميز (حبة مرتفعة + حافة ذهبية عند المضيف).
     pub filled_active: bool,
+    /// حد الحبة الكامل (TEAM12): ذهبي للنشط كما الهدف
+    /// المعتمد، ولا حد لغير النشط/المرور حتى لا يزدحم
+    /// الشريط بإطارات متجاورة. خط سفلي وحده لا يكفي.
+    pub border: Option<crate::theme::Rgb>,
+    /// فاصل رأسي بين غير النشطة المتجاورة (16px من
+    /// brave_layout)؛ يختفي بجوار النشط/المرور كما
+    /// Chromium حتى لا يقطع الحبة.
+    pub separator_visible: bool,
 }
 
 #[must_use]
@@ -638,6 +646,73 @@ pub fn tab_pill_style(active: bool, hovered: bool) -> TabPillStyle {
         text,
         radius: crate::brave_layout::TAB_PILL_RADIUS,
         filled_active: active,
+        border: active.then_some(crate::theme::TAB_ACTIVE_BORDER),
+        separator_visible: !active && !hovered,
+    }
+}
+
+/// هندسة شريط تبويبات كاملة بلا قصّ/ازدحام (TEAM12):
+/// مواضع حبوب بترتيب منطقي (الأول أولًا) وإحداثيات
+/// عرض فعلية، وزر بحث وزر جديد، وعلم فيض عند بلوغ
+/// الحد الأدنى. الاحتياطي من brave_layout (بحث+جديد+
+/// نافذة) والحدان 48/240 **عندنا معلنان** لأن ثوابت
+/// Chromium غير مجلوبة (كما `tab_width`). في RTL أول
+/// تبويب عند اليمين وزر البحث عند حافة بداية الاتجاه
+/// كاملًا بهامش، لا مقصوصًا كما لقطات قبل TEAM11.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabStripLayout {
+    pub tab_width: i32,
+    /// ‏x يسار كل حبة بترتيب منطقي.
+    pub pill_x: Vec<i32>,
+    pub pill_y: i32,
+    pub pill_height: i32,
+    pub search_x: i32,
+    pub new_tab_x: i32,
+    pub overflow: bool,
+}
+
+#[must_use]
+pub fn tab_strip_layout(window_width: i32, tab_count: usize, rtl: bool) -> TabStripLayout {
+    use crate::brave_layout::{
+        tab_width, TAB_GAP, TAB_HEIGHT, TAB_STRIP_RESERVE, TAB_VERTICAL_SPACING,
+    };
+    const MIN_TAB: i32 = 48; // عندنا معلن
+    const MAX_TAB: i32 = 240; // عندنا معلن
+    const EDGE: i32 = 8; // هامش حافة عندنا (حارس TEAM11)
+    const BTN: i32 = 32; // بحث/جديد
+    let available = (window_width - TAB_STRIP_RESERVE).max(0);
+    let width = tab_width(available, tab_count, MIN_TAB, MAX_TAB);
+    let used = if tab_count == 0 {
+        0
+    } else {
+        width * tab_count as i32 + TAB_GAP * (tab_count as i32 - 1)
+    };
+    let overflow = used > available && tab_count > 0;
+    // بداية منطقية: بعد زر البحث عند حافة بداية الاتجاه.
+    let start = EDGE + BTN + TAB_GAP;
+    let mut pill_x = Vec::with_capacity(tab_count);
+    for i in 0..tab_count {
+        let logical = start + i as i32 * (width + TAB_GAP);
+        pill_x.push(if rtl {
+            window_width - logical - width
+        } else {
+            logical
+        });
+    }
+    let after_tabs = start + used + TAB_GAP;
+    let (search_x, new_tab_x) = if rtl {
+        (window_width - EDGE - BTN, window_width - after_tabs - BTN)
+    } else {
+        (EDGE, after_tabs)
+    };
+    TabStripLayout {
+        tab_width: width,
+        pill_x,
+        pill_y: TAB_VERTICAL_SPACING,
+        pill_height: TAB_HEIGHT,
+        search_x,
+        new_tab_x,
+        overflow,
     }
 }
 
@@ -732,6 +807,337 @@ pub fn favicon_cache_fresh(fetched_unix: i64, now_unix: i64) -> bool {
     fetched_unix > 0
         && now_unix >= fetched_unix
         && now_unix - fetched_unix <= FAVICON_CACHE_TTL_SECS
+}
+
+// ---------- قائمة داكنة بدل CEF البيضاء (TEAM12) ----------
+
+/// صف قائمة تطبيق/سياق: تسمية واختصار وقائمة فرعية
+/// وحالة. النموذج والرسم HTML هنا في shell؛ ربطه
+/// بمضيف CEF (استبدال قائمة Alloy البيضاء بسطح HTML/
+/// Views داكن) عمل فريق المضيف — لا ادعاء أن قائمة
+/// المضيف الحالية صارت داكنة بهذا وحده.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    pub label: String,
+    pub shortcut: String,
+    pub submenu: bool,
+    pub separator: bool,
+    pub enabled: bool,
+    pub checked: bool,
+}
+
+impl MenuItem {
+    #[must_use]
+    pub fn new(label: &str, shortcut: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            shortcut: shortcut.to_owned(),
+            submenu: false,
+            separator: false,
+            enabled: true,
+            checked: false,
+        }
+    }
+    #[must_use]
+    pub fn submenu(label: &str) -> Self {
+        Self {
+            submenu: true,
+            ..Self::new(label, "")
+        }
+    }
+    #[must_use]
+    pub const fn separator() -> Self {
+        Self {
+            label: String::new(),
+            shortcut: String::new(),
+            submenu: false,
+            separator: true,
+            enabled: false,
+            checked: false,
+        }
+    }
+}
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// قائمة التطبيق العربية كما لقطة TEAM11 (نفس العناصر/
+/// الترتيب المعروض) لعرضها داكنة؛ لا عناصر مخترعة
+/// فوق المعروض، ولا VPN/Leo/محفظة هنا (فرقها).
+#[must_use]
+pub fn app_menu_items_ar() -> Vec<MenuItem> {
+    vec![
+        MenuItem::new("تبويب جديد", "Ctrl+T"),
+        MenuItem::new("نافذة جديدة", "Ctrl+N"),
+        MenuItem::new("نافذة خاصة جديدة", "Ctrl+Shift+N"),
+        MenuItem::separator(),
+        MenuItem::new("السجل", ""),
+        MenuItem::new("التنزيلات", ""),
+        MenuItem::submenu("الإشارات"),
+        MenuItem::separator(),
+        MenuItem::submenu("تكبير"),
+        MenuItem::submenu("طباعة وPDF"),
+        MenuItem::new("بحث في الصفحة", "Ctrl+F"),
+        MenuItem::separator(),
+        MenuItem::submenu("منتجات ONYX"),
+        MenuItem::separator(),
+        MenuItem::new("إظهار التبويبات العمودية", ""),
+        MenuItem::new("إظهار الشريط الجانبي", ""),
+        MenuItem::submenu("أدوات أخرى"),
+        MenuItem::new("كلمات المرور والملء التلقائي", ""),
+        MenuItem::new("أسطح المضيف", ""),
+        MenuItem::new("الإعدادات", ""),
+        MenuItem::submenu("مساعدة"),
+        MenuItem::separator(),
+        MenuItem::new("خروج", ""),
+    ]
+}
+
+/// HTML/CSS قائمة داكنة كاملة بذاتها: أسود/ذهبي،
+/// تسمية عند بداية الاتجاه واختصار عند نهايته (منطقي
+/// RTL/LTR بلا أرقام جهة)، سهم فرعية يشير لنهاية
+/// الاتجاه، تمرير داخلي عند تجاوز ارتفاع النافذة
+/// (`menu_fit`) بدل قصّ آخر عنصر. بلا سكربت/موارد.
+#[must_use]
+pub fn render_dark_menu_html(items: &[MenuItem], rtl: bool, window_height: i32) -> String {
+    use crate::brave_layout::{
+        menu_content_height, menu_fit, MENU_ITEM_HEIGHT, MENU_PADDING, MENU_RADIUS,
+        MENU_SEPARATOR_HEIGHT, MENU_WIDTH,
+    };
+    let separators = items.iter().filter(|i| i.separator).count();
+    let rows = items.len() - separators;
+    let content = menu_content_height(rows, separators);
+    let (height, scroll) = menu_fit(window_height, 80, content, 8);
+    let mut body = String::new();
+    for item in items {
+        if item.separator {
+            body.push_str("<div class=\"sep\" role=\"separator\"></div>");
+            continue;
+        }
+        let arrow = if item.submenu {
+            "<span class=\"arrow\" aria-hidden=\"true\">›</span>"
+        } else {
+            ""
+        };
+        let check = if item.checked { "✓ " } else { "" };
+        let disabled = if item.enabled {
+            ""
+        } else {
+            " aria-disabled=\"true\""
+        };
+        body.push_str(&format!(
+            "<div class=\"item{}\" role=\"menuitem\"{disabled}>\
+             <span class=\"label\">{check}{}</span>\
+             <span class=\"shortcut\">{}</span>{arrow}</div>",
+            if item.enabled { "" } else { " disabled" },
+            esc_html(&item.label),
+            esc_html(&item.shortcut),
+        ));
+    }
+    let (dir, lang) = if rtl { ("rtl", "ar") } else { ("ltr", "en") };
+    // سهم الفرعية: في RTL يشير يسارًا (نهاية الاتجاه).
+    let arrow_transform = if rtl { "transform:scaleX(-1);" } else { "" };
+    format!(
+        "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\">\
+         <title>ONYX RUST — قائمة</title><style>\
+         *{{box-sizing:border-box}}body{{margin:0;background:{bg};\
+         font-family:system-ui,'Noto Sans Arabic',sans-serif}}\
+         .menu{{width:{MENU_WIDTH}px;height:{height}px;overflow-y:{overflow};\
+         background:{menu_bg};color:{text};border:1px solid {border};\
+         border-top:2px solid {gold};border-radius:{MENU_RADIUS}px;\
+         padding:{MENU_PADDING}px;box-shadow:0 18px 48px rgba(0,0,0,.55)}}\
+         .item{{display:flex;align-items:center;gap:16px;\
+         min-height:{MENU_ITEM_HEIGHT}px;padding:0 12px;border-radius:8px;\
+         font-size:14px;cursor:pointer}}\
+         .item:hover{{background:{hover}}}\
+         .item.disabled{{color:{disabled};cursor:default}}\
+         .label{{flex:1;text-align:start;white-space:nowrap;\
+         overflow:hidden;text-overflow:ellipsis}}\
+         .shortcut{{color:{shortcut};font-size:12px;direction:ltr;\
+         unicode-bidi:embed}}\
+         .arrow{{color:{shortcut};display:inline-block;{arrow_transform}}}\
+         .sep{{height:1px;background:{sep};margin:{sep_margin}px 8px}}\
+         </style></head><body><nav class=\"menu\" role=\"menu\" \
+         aria-label=\"قائمة التطبيق\">{body}</nav></body></html>",
+        bg = crate::theme::BACKGROUND.css(),
+        menu_bg = crate::theme::MENU_BG.css(),
+        text = crate::theme::MENU_TEXT.css(),
+        border = crate::theme::MENU_BORDER.css(),
+        gold = crate::theme::ACCENT.css(),
+        hover = crate::theme::MENU_HOVER_BG.css(),
+        disabled = crate::theme::MENU_DISABLED_TEXT.css(),
+        shortcut = crate::theme::MENU_SHORTCUT.css(),
+        sep = crate::theme::MENU_SEPARATOR.css(),
+        overflow = if scroll { "auto" } else { "hidden" },
+        sep_margin = (MENU_SEPARATOR_HEIGHT - 1) / 2,
+    )
+}
+
+/// موضع قائمة سياق داكنة عند نقطة النقر (TEAM13):
+/// في RTL تنفتح القائمة يسارًا من النقر (نهايتها عند
+/// النقر) وفي LTR يمينًا، ثم تُحبس داخل النافذة بهامش
+/// 8. رأسيًا تحت النقر، وتنقلب فوقه إن لم تتسع تحت،
+/// وتُحبس أخيرًا داخل النافذة فلا يُقصّ أولها/آخرها.
+/// الإحداثيات إحداثيات نافذة المضيف الحي نفسه.
+#[must_use]
+pub fn menu_anchor(
+    window_width: i32,
+    window_height: i32,
+    menu_width: i32,
+    menu_height: i32,
+    click_x: i32,
+    click_y: i32,
+    rtl: bool,
+) -> (i32, i32) {
+    const MARGIN: i32 = 8; // هامش حافة عندنا معلن
+    let max_x = (window_width - menu_width - MARGIN).max(MARGIN);
+    let x = if rtl { click_x - menu_width } else { click_x }.clamp(MARGIN, max_x);
+    let below = click_y;
+    let y = if below + menu_height <= window_height - MARGIN {
+        below
+    } else {
+        // انقلب فوق النقر كما قوائم Chromium عند قاع
+        // النافذة، بدل قصّ آخر عنصر.
+        click_y - menu_height
+    };
+    let max_y = (window_height - menu_height - MARGIN).max(MARGIN);
+    (x, y.clamp(MARGIN, max_y))
+}
+
+/// ارتفاع صف القائمة الداكنة عند ضيق النافذة
+/// (TEAM13): يبدأ من `MENU_ITEM_HEIGHT` وينكمش
+/// خطوتين حتى يظهر كل صف وفاصل داخل المتاح، بحد
+/// أدنى 24 (عندنا معلن) — انكماش معلن لا قصّ صامت
+/// لآخر أمر كما لقطة TEAM12. `chrome` مجموع الخط
+/// الذهبي والحشو الرأسي حول الصفوف.
+#[must_use]
+pub fn menu_row_height(rows: usize, separators: usize, available: i32, chrome: i32) -> i32 {
+    use crate::brave_layout::{MENU_ITEM_HEIGHT, MENU_SEPARATOR_HEIGHT};
+    let mut row_h = MENU_ITEM_HEIGHT;
+    while row_h > 24
+        && chrome + rows as i32 * row_h + separators as i32 * MENU_SEPARATOR_HEIGHT > available
+    {
+        row_h -= 2;
+    }
+    row_h
+}
+
+// ---------- تخطيط widgets NTP وازدحامها (TEAM12) ----------
+
+/// أين تسكن بطاقة الإحصاء وشرائح التخصيص: زوايا منطقية
+/// متقابلة عند الاتساع، وتكديس أسفل المحتوى عند الضيق
+/// حتى لا تتصادم مع البلاطات/بعضها في RTL أو LTR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NtpCorners {
+    Opposite,
+    Stacked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NtpLayout {
+    pub search_width: i32,
+    pub tiles_per_row: usize,
+    pub corners: NtpCorners,
+}
+
+#[must_use]
+pub fn ntp_layout(window_width: i32, tile_count: usize) -> NtpLayout {
+    use crate::brave_layout::{
+        NTP_CORNERS_MIN_WIDTH, NTP_SEARCH_MAX_WIDTH, NTP_TILE_GAP, NTP_TILE_WIDTH,
+    };
+    let inner = (window_width - 32).max(0);
+    let per_row = ((inner + NTP_TILE_GAP) / (NTP_TILE_WIDTH + NTP_TILE_GAP)).max(1) as usize;
+    NtpLayout {
+        search_width: NTP_SEARCH_MAX_WIDTH.min(inner),
+        tiles_per_row: per_row.min(tile_count.max(1)),
+        corners: if window_width >= NTP_CORNERS_MIN_WIDTH {
+            NtpCorners::Opposite
+        } else {
+            NtpCorners::Stacked
+        },
+    }
+}
+
+/// HTML شريط تبويبات تجريبي من هندسة `tab_strip_layout`
+/// نفسها (حبة نشطة بحد ذهبي، غير نشطة ذائبة، بحث/جديد
+/// بلا قصّ) للقطة فحص؛ الرسم الحي عند المضيف/egui.
+#[must_use]
+pub fn render_tab_strip_html(titles: &[&str], active: usize, rtl: bool, width: i32) -> String {
+    let layout = tab_strip_layout(width, titles.len(), rtl);
+    let mut pills = String::new();
+    for (i, title) in titles.iter().enumerate() {
+        let style = tab_pill_style(i == active, false);
+        let border = style.border.map_or_else(
+            || {
+                if style.separator_visible {
+                    format!(
+                        "1px solid transparent;border-inline-end:1px solid {}",
+                        crate::theme::MENU_SEPARATOR.css()
+                    )
+                } else {
+                    "1px solid transparent".to_owned()
+                }
+            },
+            |c| format!("1px solid {}", c.css()),
+        );
+        pills.push_str(&format!(
+            "<div class=\"pill\" style=\"inset-inline-start:{}px;width:{}px;\
+             background:{};color:{};border:{border}\">\
+             <span class=\"diamond\">◆</span><span class=\"t\">{}</span>\
+             <span class=\"x\">×</span></div>",
+            // موضع منطقي من بداية الاتجاه ليعمل CSS وحده.
+            if rtl {
+                width - layout.pill_x[i] - layout.tab_width
+            } else {
+                layout.pill_x[i]
+            },
+            layout.tab_width,
+            style.bg.css(),
+            style.text.css(),
+            esc_html(title),
+        ));
+    }
+    let (dir, lang) = if rtl { ("rtl", "ar") } else { ("ltr", "en") };
+    format!(
+        "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\">\
+         <title>ONYX RUST — تبويبات</title><style>\
+         *{{box-sizing:border-box}}body{{margin:0;background:{bg};\
+         font-family:system-ui,'Noto Sans Arabic',sans-serif}}\
+         .strip{{position:relative;width:{width}px;height:{strip_h}px;\
+         background:{bg}}}\
+         .pill{{position:absolute;top:{y}px;height:{h}px;\
+         border-radius:{radius}px;display:flex;align-items:center;\
+         gap:8px;padding:0 {pad}px;font-size:13px}}\
+         .pill .t{{flex:1;text-align:start;white-space:nowrap;\
+         overflow:hidden;text-overflow:ellipsis}}\
+         .diamond{{color:{gold};font-size:11px}}\
+         .x{{color:{muted}}}\
+         .btn{{position:absolute;top:{y}px;width:32px;height:{h}px;\
+         display:grid;place-items:center;color:{text};font-size:16px}}\
+         </style></head><body><div class=\"strip\">\
+         <div class=\"btn\" style=\"inset-inline-start:8px\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\"><path d=\"M5 9l7 7 7-7\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg></div>\
+         {pills}\
+         <div class=\"btn\" style=\"inset-inline-start:{new_logical}px\">+</div>\
+         </div></body></html>",
+        bg = crate::theme::TAB_STRIP_BG.css(),
+        gold = crate::theme::ACCENT.css(),
+        muted = crate::theme::TEXT_MUTED.css(),
+        text = crate::theme::TEXT.css(),
+        strip_h = crate::brave_layout::TAB_STRIP_HEIGHT,
+        y = layout.pill_y,
+        h = layout.pill_height,
+        radius = crate::brave_layout::TAB_PILL_RADIUS,
+        pad = crate::brave_layout::TAB_PADDING,
+        new_logical = if rtl {
+            width - layout.new_tab_x - 32
+        } else {
+            layout.new_tab_x
+        },
+    )
 }
 
 #[cfg(test)]
@@ -928,6 +1334,110 @@ mod tests {
             tab_pill_style(false, false).bg
         );
         assert!(!tab_pill_style(false, true).filled_active);
+        // TEAM12: حد ذهبي كامل للنشط وحده، وفاصل لغير
+        // النشطة غير الممرورة فقط.
+        assert_eq!(a.border, Some(crate::theme::ACCENT));
+        assert!(!a.separator_visible);
+        assert_eq!(tab_pill_style(false, false).border, None);
+        assert!(tab_pill_style(false, false).separator_visible);
+        assert!(!tab_pill_style(false, true).separator_visible);
+    }
+
+    #[test]
+    fn team12_tab_strip_rtl_no_clip_no_overlap() {
+        for rtl in [true, false] {
+            let l = tab_strip_layout(1280, 4, rtl);
+            assert_eq!(l.tab_width, 240);
+            assert!(!l.overflow);
+            assert_eq!((l.pill_y, l.pill_height), (4, 32));
+            // كل حبة داخل النافذة وبلا تداخل، وبحث/جديد
+            // كاملان داخل الحواف.
+            let mut spans: Vec<(i32, i32)> =
+                l.pill_x.iter().map(|&x| (x, x + l.tab_width)).collect();
+            spans.sort_unstable();
+            for w in spans.windows(2) {
+                assert!(w[0].1 < w[1].0, "overlap {spans:?}");
+            }
+            assert!(spans[0].0 >= 0 && spans[3].1 <= 1280);
+            assert!(l.search_x >= 0 && l.search_x + 32 <= 1280);
+            assert!(l.new_tab_x >= 0 && l.new_tab_x + 32 <= 1280);
+        }
+        // RTL: أول تبويب أقصى اليمين وبحث عند الحافة اليمنى.
+        let rtl = tab_strip_layout(1280, 4, true);
+        assert!(rtl.pill_x[0] > rtl.pill_x[3]);
+        assert_eq!(rtl.search_x, 1280 - 40);
+        // ازدحام: 20 تبويبًا عند 1280 فيض معلن لا قصّ صامت.
+        let crowded = tab_strip_layout(1280, 20, true);
+        assert_eq!(crowded.tab_width, 48);
+        assert!(crowded.overflow);
+        let html = render_tab_strip_html(&["تبويب جديد", "Wikipedia"], 0, true, 1280);
+        assert!(html.contains("dir=\"rtl\"") && html.contains("#ffcc00"));
+        assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn team12_dark_menu_rtl_and_scroll() {
+        let items = app_menu_items_ar();
+        let html = render_dark_menu_html(&items, true, 800);
+        // داكنة بهوية ONYX لا بيضاء CEF.
+        assert!(html.contains(crate::theme::MENU_BG.css().as_str()));
+        assert!(html.contains("#ffcc00"));
+        assert!(!html.contains("background:#ffffff"));
+        assert!(html.contains("dir=\"rtl\""));
+        assert!(html.contains("تبويب جديد") && html.contains("Ctrl+T"));
+        assert!(html.contains("scaleX(-1)")); // سهم فرعية RTL
+        assert!(!html.contains("<script") && !html.contains("<link"));
+        // نافذة قصيرة: تمرير داخلي بدل قصّ «خروج».
+        let short = render_dark_menu_html(&items, true, 480);
+        assert!(short.contains("overflow-y:auto"));
+        assert!(short.contains("خروج"));
+        // هروب HTML في التسميات.
+        let evil = render_dark_menu_html(&[MenuItem::new("<b>x</b>", "")], false, 800);
+        assert!(!evil.contains("<b>x</b>"));
+    }
+
+    #[test]
+    fn team13_context_menu_anchor_rtl_ltr_and_flip() {
+        // RTL: تنفتح يسارًا من النقر، نهايتها عند النقر.
+        assert_eq!(menu_anchor(1280, 800, 320, 400, 900, 200, true), (580, 200));
+        // LTR: تنفتح يمينًا من النقر.
+        assert_eq!(
+            menu_anchor(1280, 800, 320, 400, 900, 200, false),
+            (900, 200)
+        );
+        // حبس عند الحواف بهامش 8 في الاتجاهين.
+        assert_eq!(menu_anchor(1280, 800, 320, 400, 100, 200, true).0, 8);
+        assert_eq!(menu_anchor(1280, 800, 320, 400, 1200, 200, false).0, 952);
+        // قرب القاع: تنقلب فوق النقر فلا يُقصّ آخرها.
+        assert_eq!(menu_anchor(1280, 800, 320, 400, 900, 700, true), (580, 300));
+        // قائمة أطول من النافذة: تُحبس عند الأعلى.
+        assert_eq!(menu_anchor(1280, 800, 320, 900, 900, 700, false).1, 8);
+    }
+
+    #[test]
+    fn team13_menu_row_height_shrinks_not_clips() {
+        // متسعة: الارتفاع الكامل 36.
+        assert_eq!(menu_row_height(10, 2, 708, 14), 36);
+        // قائمة التطبيق (21 صفًا/5 فواصل) عند 800:
+        // تنكمش حتى يدخل الكل في المتاح.
+        let h = menu_row_height(21, 5, 708, 14);
+        assert!((24..36).contains(&h), "h={h}");
+        assert!(14 + 21 * h + 5 * 9 <= 708);
+        // ضيق شديد: حد أدنى معلن 24 لا صفر/قصّ.
+        assert_eq!(menu_row_height(40, 5, 300, 14), 24);
+    }
+
+    #[test]
+    fn team12_ntp_layout_crowding() {
+        let wide = ntp_layout(1280, 6);
+        assert_eq!(wide.search_width, 540); // قيمة Brave
+        assert_eq!(wide.corners, NtpCorners::Opposite);
+        assert_eq!(wide.tiles_per_row, 6);
+        let narrow = ntp_layout(480, 6);
+        assert_eq!(narrow.corners, NtpCorners::Stacked);
+        assert!(narrow.search_width <= 448);
+        assert!(narrow.tiles_per_row < 6);
+        assert_eq!(ntp_layout(360, 0).tiles_per_row, 1);
     }
 
     #[test]

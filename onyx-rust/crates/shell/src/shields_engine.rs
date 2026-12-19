@@ -40,13 +40,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use onyx_rust_adblock::{
-    domains_apply, CnameCheckResult, Engine as AdblockEngine, Request as AdblockRequest,
-};
 pub use onyx_rust_adblock::{
     redirect_resource, BlockerResult, CnameResolver, EngineStats, MapCnameResolver,
     NoopCnameResolver, RedirectResource,
 };
+use onyx_rust_adblock::{CnameCheckResult, Engine as AdblockEngine, Request as AdblockRequest};
 
 use onyx_rust_shields::site::{
     get_ad_control_type, get_cookie_control_type, get_cosmetic_filtering_control_type,
@@ -78,6 +76,9 @@ pub enum ResourceType {
     Document,
     Font,
     Media,
+    Ping,
+    Object,
+    WebSocket,
     Other,
 }
 impl ResourceType {
@@ -92,6 +93,9 @@ impl ResourceType {
             ResourceType::Document => A::Document,
             ResourceType::Font => A::Font,
             ResourceType::Media => A::Media,
+            ResourceType::Ping => A::Ping,
+            ResourceType::Object => A::Object,
+            ResourceType::WebSocket => A::WebSocket,
             ResourceType::Other => A::Other,
         }
     }
@@ -105,6 +109,9 @@ impl ResourceType {
             ResourceType::Document => "document",
             ResourceType::Font => "font",
             ResourceType::Media => "media",
+            ResourceType::Ping => "ping",
+            ResourceType::Object => "object",
+            ResourceType::WebSocket => "websocket",
             ResourceType::Other => "other",
         }
     }
@@ -163,36 +170,108 @@ pub struct FilterEngine {
 /// تُستبدل/تُوسّع بقوائم موثقة الترخيص عند توفر adblock-rust.
 pub const BUNDLED_FILTERS: &str = "\
 ! ONYX RUST bundled filters (authored for this project, MPL-2.0)
+! TEAM12: شبكات إعلان/تتبع معروفة علنًا؛ مزدوج الاستعمال
+! منها مقيد $third-party حتى لا يكسر موقعه نفسه، ولا
+! نطاقات محتوى/فيديو/CDN (googlevideo/ytimg/fonts...).
 ||doubleclick.net^
+||2mdn.net^
 ||googlesyndication.com^
 ||googleadservices.com^
+||adservice.google.com^
 ||google-analytics.com^
+||analytics.google.com^$third-party
 ||googletagmanager.com^
 ||facebook.net/tr^$third-party
+||www.facebook.com/tr^$third-party
 ||connect.facebook.net^$third-party
+||snap.licdn.com^$third-party
 ||ads.twitter.com^
 ||analytics.twitter.com^
 ||bat.bing.com^
+||clarity.ms^$third-party
 ||scorecardresearch.com^
 ||quantserve.com^
 ||hotjar.com^$third-party
 ||fullstory.com^$third-party
 ||mixpanel.com^$third-party
+||mxpnl.com^$third-party
 ||segment.io^$third-party
+||cdn.segment.com^$third-party
 ||amplitude.com^$third-party
+||mc.yandex.ru^$third-party
+||mc.yandex.com^$third-party
+||hm.baidu.com^$third-party
 ||criteo.com^
+||criteo.net^
 ||taboola.com^
 ||outbrain.com^
 ||adnxs.com^
 ||adsrvr.org^
 ||amazon-adsystem.com^
+||fls-na.amazon.com^$third-party
+||smartadserver.com^
+||rubiconproject.com^
+||pubmatic.com^
+||openx.net^
+||casalemedia.com^
+||bidswitch.net^
+||33across.com^
+||sharethrough.com^
+||triplelift.com^
+||teads.tv^
+||adsafeprotected.com^
+||moatads.com^
+||doubleverify.com^
+||adroll.com^
+||serving-sys.com^
+||demdex.net^
+||omtrdc.net^
+||2o7.net^
+||everesttech.net^
+||krxd.net^
+||bluekai.com^
+||rlcdn.com^
+||agkn.com^
+||addthis.com^
+||sharethis.com^$third-party
+||viglink.com^
+||skimresources.com^
+||infolinks.com^
+||popads.net^
+||propellerads.com^
+||exoclick.com^
+||juicyads.com^
+||trafficjunky.net^
+||adform.net^
+||media.net^
+||mgid.com^
+||revcontent.com^
+||zergnet.com^
 /ads/banner*$script,image
 /blocked-tracker*
+! حذف بارامترات تتبع من التنقل الرئيسي وحده ($document):
+! الموارد الفرعية لا تُلمس فلا تنكسر روابط موقعة/API.
+*$removeparam=utm_*,removeparam=fbclid,removeparam=gclid,removeparam=dclid,removeparam=gbraid,removeparam=wbraid,removeparam=msclkid,removeparam=twclid,removeparam=ttclid,removeparam=igshid,removeparam=mc_cid,removeparam=mc_eid,removeparam=_hsenc,removeparam=_hsmi,removeparam=yclid,removeparam=li_fat_id,removeparam=rb_clickid,removeparam=s_cid,removeparam=vero_id,removeparam=wickedid,document
 ##.ad-banner
+##.ad-container
+##.ads-container
+##.ad-slot
 ##.adsbygoogle
+##.google-auto-placed
 ##[id^=\"google_ads\"]
+##[id^=\"div-gpt-ad\"]
+##[data-ad-slot]
+##[data-ad-client]
 ##.taboola-widget
+##[id^=\"taboola-\"]
+##.trc_related_container
+##.OUTBRAIN
+##iframe[src*=\"doubleclick\"]
+##iframe[src*=\"googlesyndication\"]
 youtube.com##.ytp-ad-module
+youtube.com##ytd-ad-slot-renderer
+youtube.com##ytd-display-ad-renderer
+youtube.com##ytd-promoted-sparkles-web-renderer
 ";
 
 /// ميزانية انتظار أول طلب CNAME من البيئة مرة واحدة.
@@ -481,17 +560,19 @@ impl FilterEngine {
     }
 
     pub fn scriptlets_for(&self, host: &str) -> Vec<&ScriptletRule> {
-        let allowed_names: Vec<&str> = self
-            .engine
-            .scriptlets_for(host)
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect();
+        // TEAM12: مطابقة مثيلات المحرك الحية بالاسم والوسائط
+        // والنطاقات معًا؛ قبلها كان استثناء مثيل واحد يعيد
+        // المثيل المستثنى نفسه لأن المرشح بالاسم وحده.
+        let live = self.engine.scriptlets_for(host);
         self.scriptlets
             .iter()
             .filter(|r| {
-                allowed_names.contains(&r.name.as_str())
-                    && domains_apply(&r.domains, &r.excluded_domains, host)
+                live.iter().any(|e| {
+                    e.name == r.name
+                        && e.args == r.args
+                        && e.domains == r.domains
+                        && e.excluded_domains == r.excluded_domains
+                })
             })
             .collect()
     }
@@ -514,10 +595,15 @@ impl FilterEngine {
             js += &format!(
                 "window.__onyx_selectors={};function __onyxHide(){{try{{if(document.getElementById('onyx-cosmetic'))return;var s=document.createElement('style');s.id='onyx-cosmetic';s.textContent={};(document.head||document.documentElement).appendChild(s);}}catch(e){{}}}}__onyxHide();document.addEventListener('DOMContentLoaded',__onyxHide);\n",
                 js_string(&selectors.join(",")),
-                js_string(&format!(
-                    "{} {{display:none!important}}",
-                    selectors.join(",")
-                ))
+                // TEAM12: قاعدة CSS لكل محدد وحده؛ محدد فاسد
+                // واحد في قائمة فواصل يقتل القاعدة كلها في
+                // المتصفح فيضيع إخفاء كل المحددات السليمة.
+                js_string(
+                    &selectors
+                        .iter()
+                        .map(|sel| format!("{sel}{{display:none!important}}"))
+                        .collect::<String>(),
+                )
             );
         }
         // إجرائية :has-text (TEAM9): إخفاء عنصر يطابق
@@ -552,12 +638,14 @@ impl FilterEngine {
             if sc.name == "noeval" {
                 // uBO noeval: eval يرمي بدل التنفيذ.
                 js += "try{window.eval=function(){throw new Error('noeval');};window.__onyx_scriptlet=\"noeval\";}catch(e){window.__onyx_scriptlet_error=String(e);}\n";
-            } else if sc.name == "set-constant" && sc.args.len() >= 2 {
-                js += &format!(
-                    "try{{Object.defineProperty(window,{0},{{value:{1},writable:false,configurable:true}});window.__onyx_scriptlet={0};}}catch(e){{window.__onyx_scriptlet_error=String(e);}}\n",
-                    js_string(&sc.args[0]),
-                    js_literal(&sc.args[1])
-                );
+            } else if (sc.name == "set-constant" || sc.name == "set") && sc.args.len() >= 2 {
+                // TEAM12: مسار منقّط (a.b.c) يُبنى متداخلًا،
+                // وقيم uBO الخاصة ([]/noopFunc/trueFunc...)
+                // بأنواعها لا سلاسل؛ قبلها عُرّف خاصية حرفية
+                // اسمها "a.b" وقيمة "[]" نصًا فكشفه الموقع.
+                if let Some(code) = set_constant_js(&sc.args[0], &sc.args[1]) {
+                    js += &code;
+                }
             }
         }
         js += "window.__onyx_shields_injected=true;\n";
@@ -593,9 +681,54 @@ fn js_string(s: &str) -> String {
 fn js_literal(v: &str) -> String {
     match v {
         "true" | "false" | "null" | "undefined" => v.to_string(),
+        // قيم uBO الخاصة في set-constant بأنواعها الحقيقية.
+        "[]" => "[]".to_string(),
+        "{}" => "({})".to_string(),
+        "noopFunc" => "function(){}".to_string(),
+        "trueFunc" => "function(){return true}".to_string(),
+        "falseFunc" => "function(){return false}".to_string(),
+        "''" | "\"\"" => "\"\"".to_string(),
         _ if v.parse::<f64>().is_ok() => v.to_string(),
+        // سلسلة مقتبسة في القاعدة: فك اقتباسها لا تمريره.
+        _ if v.len() >= 2
+            && ((v.starts_with('\'') && v.ends_with('\''))
+                || (v.starts_with('"') && v.ends_with('"'))) =>
+        {
+            js_string(&v[1..v.len() - 1])
+        }
         _ => js_string(v),
     }
+}
+
+/// JS `set-constant` لمسار منقّط: يبني الوسطاء كائنات إن
+/// غابت، ويعرّف الورقة ثابتة. مسار غير صالح المعرّفات =
+/// `None` فلا يُحقن JS مكسور يكسر سكربتات الحقن بعده.
+fn set_constant_js(path: &str, value: &str) -> Option<String> {
+    let segments: Vec<&str> = path.split('.').collect();
+    let valid = !segments.is_empty()
+        && segments.iter().all(|seg| {
+            let mut chars = seg.chars();
+            matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        });
+    if !valid {
+        return None;
+    }
+    let (leaf, parents) = segments.split_last()?;
+    let mut code = String::from("try{var __onyx_sc=window;");
+    for seg in parents {
+        code += &format!(
+            "if(__onyx_sc[{0}]===undefined||__onyx_sc[{0}]===null){{__onyx_sc[{0}]={{}};}}__onyx_sc=__onyx_sc[{0}];",
+            js_string(seg)
+        );
+    }
+    code += &format!(
+        "Object.defineProperty(__onyx_sc,{0},{{value:{1},writable:false,configurable:true}});window.__onyx_scriptlet={2};}}catch(e){{window.__onyx_scriptlet_error=String(e);}}\n",
+        js_string(leaf),
+        js_literal(value),
+        js_string(path)
+    );
+    Some(code)
 }
 
 /// مطابقة نمط ABP (||نطاق^، |بداية، نهاية|، * بديل، ^ فاصل)
@@ -2391,5 +2524,277 @@ mod team8_adblock_tests {
         assert_eq!(e.skipped_lines, 0);
         assert_eq!(e.cosmetic.len(), 1);
         assert_eq!(e.cosmetic_selectors("news.example"), vec![".ad-box"]);
+    }
+
+    /// TEAM12 قياس كسر/حجب: corpus واقعي آمن (CDN/خطوط/
+    /// دفع/فيديو/خرائط/صور) يجب ألا يُحجب في القياسي،
+    /// وcorpus إعلان/تتبع يجب أن يُحجب كله، والعدّادات
+    /// (قرارات Block مقابل Continue) مطابقة للأعداد.
+    #[test]
+    fn team12_bundled_breakage_and_block_corpus_with_counters() {
+        let e = FilterEngine::bundled();
+        let fp = "https://news.example/article";
+        let must_block: &[&str] = &[
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://googleads.g.doubleclick.net/pagead/id",
+            "https://www.google-analytics.com/analytics.js",
+            "https://www.googletagmanager.com/gtm.js?id=GTM-X",
+            "https://connect.facebook.net/en_US/fbevents.js",
+            "https://www.facebook.com/tr?id=1&ev=PageView",
+            "https://snap.licdn.com/li.lms-analytics/insight.min.js",
+            "https://bat.bing.com/bat.js",
+            "https://www.clarity.ms/tag/abc",
+            "https://static.hotjar.com/c/hotjar-1.js",
+            "https://cdn.mxpnl.com/libs/mixpanel-2-latest.min.js",
+            "https://api.segment.io/v1/t",
+            "https://cdn.segment.com/analytics.js/v1/x/analytics.min.js",
+            "https://api.amplitude.com/2/httpapi",
+            "https://mc.yandex.ru/metrika/tag.js",
+            "https://hm.baidu.com/hm.js?abc",
+            "https://static.criteo.net/js/ld/publishertag.js",
+            "https://cdn.taboola.com/libtrc/x/loader.js",
+            "https://widgets.outbrain.com/outbrain.js",
+            "https://ib.adnxs.com/ttj?id=1",
+            "https://match.adsrvr.org/track/cmf/generic",
+            "https://aax.amazon-adsystem.com/x/px",
+            "https://fls-na.amazon.com/1/batch/1/OP",
+            "https://ads.rubiconproject.com/prebid/dynamic/1.js",
+            "https://hbopenbid.pubmatic.com/translator",
+            "https://u.openx.net/w/1.0/jstag",
+            "https://sync.teads.tv/iframe",
+            "https://pixel.adsafeprotected.com/rjss/st/1",
+            "https://z.moatads.com/x/moat.js",
+            "https://ad.doubleverify.com/verifiable.js",
+            "https://d.agkn.com/pixel/1",
+            "https://www.googletagmanager.com/gtag/js?id=G-X",
+            "https://adservice.google.com/adsid/integrator.js",
+            "https://analytics.twitter.com/i/adsct",
+            "https://scorecardresearch.com/beacon.js",
+            "https://pixel.quantserve.com/api/segment",
+            "https://edge.fullstory.com/s/fs.js",
+            "https://dpm.demdex.net/id",
+            "https://omtrdc.net/b/ss/x/1",
+            "https://s0.2mdn.net/ads/studio/Enabler.js",
+        ];
+        let must_not_block: &[(&str, ResourceType)] = &[
+            (
+                "https://fonts.googleapis.com/css2?family=Inter",
+                ResourceType::Stylesheet,
+            ),
+            (
+                "https://fonts.gstatic.com/s/inter/v13/x.woff2",
+                ResourceType::Font,
+            ),
+            (
+                "https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://unpkg.com/react@18/umd/react.production.min.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://code.jquery.com/jquery-3.7.1.min.js",
+                ResourceType::Script,
+            ),
+            ("https://js.stripe.com/v3", ResourceType::Script),
+            (
+                "https://checkout.stripe.com/c/pay/cs_live_x",
+                ResourceType::SubDocument,
+            ),
+            (
+                "https://www.google.com/recaptcha/api.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://www.gstatic.com/recaptcha/releases/x/recaptcha__en.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://challenges.cloudflare.com/turnstile/v0/api.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+                ResourceType::Image,
+            ),
+            (
+                "https://s.ytimg.com/yts/jsbin/player.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://rr1---sn-x.googlevideo.com/videoplayback?id=1",
+                ResourceType::Media,
+            ),
+            (
+                "https://upload.wikimedia.org/wikipedia/commons/x.jpg",
+                ResourceType::Image,
+            ),
+            (
+                "https://raw.githubusercontent.com/u/r/main/README.md",
+                ResourceType::XmlHttpRequest,
+            ),
+            (
+                "https://api.github.com/repos/u/r",
+                ResourceType::XmlHttpRequest,
+            ),
+            (
+                "https://github.githubassets.com/assets/app.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://player.vimeo.com/video/123",
+                ResourceType::SubDocument,
+            ),
+            ("https://i.vimeocdn.com/video/123.jpg", ResourceType::Image),
+            (
+                "https://cdn.shopify.com/s/files/1/x.jpg",
+                ResourceType::Image,
+            ),
+            (
+                "https://images.unsplash.com/photo-1?w=800",
+                ResourceType::Image,
+            ),
+            (
+                "https://m.media-amazon.com/images/I/x.jpg",
+                ResourceType::Image,
+            ),
+            (
+                "https://www.paypal.com/sdk/js?client-id=x",
+                ResourceType::Script,
+            ),
+            (
+                "https://static.xx.fbcdn.net/rsrc.php/x.js",
+                ResourceType::Script,
+            ),
+            ("https://pbs.twimg.com/media/x.jpg", ResourceType::Image),
+            (
+                "https://abs.twimg.com/responsive-web/client-web/main.js",
+                ResourceType::Script,
+            ),
+            (
+                "https://cdn.discordapp.com/attachments/1/2/x.png",
+                ResourceType::Image,
+            ),
+            (
+                "https://maps.googleapis.com/maps/api/js?key=x",
+                ResourceType::Script,
+            ),
+            (
+                "https://tile.openstreetmap.org/1/2/3.png",
+                ResourceType::Image,
+            ),
+            ("https://news.example/assets/app.js", ResourceType::Script),
+            (
+                "https://news.example/assets/style.css",
+                ResourceType::Stylesheet,
+            ),
+            ("https://news.example/img/hero.jpg", ResourceType::Image),
+            (
+                "https://news.example/api/articles?page=2",
+                ResourceType::XmlHttpRequest,
+            ),
+            (
+                "https://www.youtube.com/watch?v=abc",
+                ResourceType::Document,
+            ),
+            (
+                "https://en.wikipedia.org/wiki/Ad_blocking",
+                ResourceType::Document,
+            ),
+        ];
+        let mut blocked = 0u64;
+        let mut missed: Vec<&str> = Vec::new();
+        for url in must_block {
+            match e.decide_full(url, fp, ResourceType::Script, AdBlockMode::Standard, "GET") {
+                ShieldsDecision::Block
+                | ShieldsDecision::Redirect(_)
+                | ShieldsDecision::BlockUnknownRedirect(_) => blocked += 1,
+                _ => missed.push(url),
+            }
+        }
+        assert!(missed.is_empty(), "missed ad/tracker urls: {missed:?}");
+        assert_eq!(blocked as usize, must_block.len());
+
+        let mut continued = 0u64;
+        let mut broken: Vec<&str> = Vec::new();
+        for (url, rtype) in must_not_block {
+            match e.decide_full(url, fp, *rtype, AdBlockMode::Standard, "GET") {
+                ShieldsDecision::Continue => continued += 1,
+                _ => broken.push(url),
+            }
+        }
+        assert!(broken.is_empty(), "breakage on safe urls: {broken:?}");
+        assert_eq!(continued as usize, must_not_block.len());
+
+        // عدّادات اللوحة تستوعب ناتج القياس كما هو.
+        let counters = BlockCounters {
+            ads_trackers: blocked,
+            cookies_stripped: 0,
+            https_upgrades: 0,
+        };
+        assert_eq!(counters.ads_trackers as usize, must_block.len());
+
+        // removeparam المدمج: تنقل يُنظَّف، فرعي لا يُلمس،
+        // وAllow يبقي كل شيء.
+        let nav = "https://news.example/a?utm_source=x&fbclid=y&gclid=z&id=7";
+        assert_eq!(
+            e.decide_full(
+                nav,
+                nav,
+                ResourceType::Document,
+                AdBlockMode::Standard,
+                "GET"
+            ),
+            ShieldsDecision::Rewrite("https://news.example/a?id=7".to_string())
+        );
+        assert_eq!(
+            e.decide_full(
+                nav,
+                fp,
+                ResourceType::XmlHttpRequest,
+                AdBlockMode::Standard,
+                "GET"
+            ),
+            ShieldsDecision::Continue
+        );
+        assert_eq!(
+            e.decide_full(nav, nav, ResourceType::Document, AdBlockMode::Allow, "GET"),
+            ShieldsDecision::Continue
+        );
+    }
+
+    #[test]
+    fn team12_injection_css_isolation_and_set_constant_types() {
+        let mut e = FilterEngine::bundled();
+        e.add_list(
+            "##.ad-box\n##.broken..selector\n\
+             example.com##+js(set-constant, adConfig.enabled, false)\n\
+             example.com##+js(set-constant, googletag.cmd, [])\n\
+             example.com##+js(set, noopThing, noopFunc)\n\
+             example.com##+js(set-constant, bad-path!, true)\n",
+        );
+        let js = e.injection_js("example.com", false, true);
+        // كل محدد قاعدة وحده: الفاسد لا يقتل السليم.
+        assert!(js.contains(".ad-box{display:none!important}"), "{js}");
+        assert!(!js.contains(".ad-box,.broken..selector{display"), "{js}");
+        // مسار منقّط متداخل لا خاصية حرفية "adConfig.enabled".
+        assert!(js.contains("__onyx_sc[\"adConfig\"]"), "{js}");
+        assert!(
+            js.contains("Object.defineProperty(__onyx_sc,\"enabled\""),
+            "{js}"
+        );
+        // [] مصفوفة حقيقية وnoopFunc دالة، والمسار الفاسد غائب.
+        assert!(js.contains("value:[]"), "{js}");
+        assert!(js.contains("value:function(){}"), "{js}");
+        assert!(!js.contains("bad-path"), "{js}");
     }
 }

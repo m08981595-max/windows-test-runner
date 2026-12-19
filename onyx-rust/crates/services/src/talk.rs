@@ -38,8 +38,14 @@ struct Room {
 }
 
 /// خدمة غرف مقابلنا (محلية). لا تسجيل مكالمات افتراضيًا.
-#[derive(Default)]
 pub struct TalkService {
+    /// `brave.new_tab_page.show_together` مسجل true
+    /// (`brave_profile_prefs.cc:513-514`).
+    pub show_on_new_tab_page: bool,
+    /// `brave.talk.disabled_by_policy` مسجل false
+    /// (`brave_profile_prefs.cc:515`)؛ قيمته المدارة
+    /// تعطّل المداخل وإنشاء الغرف.
+    pub disabled_by_policy: bool,
     rooms: BTreeMap<String, Room>,
     server_key: [u8; 32],
     seq: u64,
@@ -48,6 +54,8 @@ pub struct TalkService {
 impl TalkService {
     pub fn new(server_entropy: &[u8]) -> Self {
         Self {
+            show_on_new_tab_page: true,
+            disabled_by_policy: false,
             rooms: BTreeMap::new(),
             server_key: derive_key(server_entropy, "onyx-talk/server"),
             seq: 0,
@@ -65,6 +73,16 @@ impl TalkService {
         )
     }
 
+    /// إظهار المدخل بإعدادات هذا البروفايل المحفوظة،
+    /// لا بمعاملات يخترعها المنادي كل مرة.
+    pub fn surface_visible_for_profile(&self, build_enabled: bool) -> bool {
+        Self::surface_visible(
+            build_enabled,
+            self.disabled_by_policy,
+            self.show_on_new_tab_page,
+        )
+    }
+
     /// دعم API الإضافات كما الأصل: Tor غير مدعوم.
     pub fn supported(in_tor_window: bool) -> bool {
         !in_tor_window
@@ -79,7 +97,7 @@ impl TalkService {
         policy_disabled: bool,
         in_tor_window: bool,
     ) -> Result<String, TalkError> {
-        if policy_disabled {
+        if policy_disabled || self.disabled_by_policy {
             return Err(TalkError::DisabledByPolicy);
         }
         if in_tor_window {
@@ -235,5 +253,23 @@ mod tests {
         assert!(talk.guest_link(&room, "https://talk.brave.com").is_none());
         talk.leave(&room, "guest");
         assert_eq!(talk.participants(&room), vec!["host".to_string()]);
+    }
+
+    #[test]
+    fn team14_talk_settings_defaults_and_policy_gate() {
+        let mut talk = TalkService::new(b"entropy");
+        assert!(talk.show_on_new_tab_page && !talk.disabled_by_policy);
+        assert!(talk.surface_visible_for_profile(true));
+        assert!(!talk.surface_visible_for_profile(false));
+        talk.show_on_new_tab_page = false;
+        assert!(!talk.surface_visible_for_profile(true));
+        talk.show_on_new_tab_page = true;
+        talk.disabled_by_policy = true;
+        assert!(!talk.surface_visible_for_profile(true));
+        // السياسة المحفوظة تعطّل الإنشاء ولو لم يمررها المنادي.
+        assert_eq!(
+            talk.create_room("host", false, b"e", 1000, false, false),
+            Err(TalkError::DisabledByPolicy)
+        );
     }
 }

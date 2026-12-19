@@ -23,11 +23,31 @@ pub enum TorError {
     BadPath,
     /// منفذ SOCKS مخصص مميز/صفر الشكل.
     BadProxyPort,
+    /// Tor معطّل بالإعداد/السياسة (`tor.tor_disabled`).
+    TorDisabled,
+}
+
+/// قرار تنقّل .onion خارج نافذة Tor، من
+/// `onion_location_navigation_throttle.cc`
+/// (`WillStartRequest`): الرئيسي يُحجب مع عرض «افتح في
+/// Tor» ما لم يكن Tor معطّلًا، والفرعي يُلغى صامتًا.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnionNavDecision {
+    Proceed,
+    BlockOfferTor,
+    BlockNoOffer,
+    CancelSubframe,
 }
 
 pub struct TorService {
     pub binary_path: Option<String>,
     pub custom_proxy_port: u16,
+    /// `tor.tor_disabled` — افتراضي التسجيل false
+    /// (`tor_profile_service.cc` RegisterLocalStatePrefs).
+    pub tor_disabled: bool,
+    /// `tor.custom_proxy_address` — افتراضيه فارغ؛
+    /// العنوان IP حرفي فقط عند الاستعمال (أدناه).
+    pub custom_proxy_address: String,
 }
 
 impl Default for TorService {
@@ -41,12 +61,96 @@ impl TorService {
         Self {
             binary_path: None,
             custom_proxy_port: 0,
+            tor_disabled: false,
+            custom_proxy_address: String::new(),
         }
     }
 
     /// منفذ بروكسي مخصص بقرار كريت tor المترجم.
     pub fn set_custom_proxy_port(&mut self, stored: i32) {
         self.custom_proxy_port = onyx_rust_tor::tor_utils::get_custom_proxy_port(stored);
+    }
+
+    /// `TorProfileServiceFactory::IsTorDisabled`: ضيف أو
+    /// بروفايل غير عادي أو incognito معطّل/مفروض أو
+    /// إعداد `tor.tor_disabled` — أيٌّ منها يعطّل Tor.
+    /// (غياب عملية المتصفح في الأصل يعيد false؛ هنا
+    /// الحقل نفسه هو مصدر القرار المحلي.)
+    pub fn is_tor_disabled(
+        &self,
+        guest: bool,
+        regular_profile: bool,
+        incognito_disabled_or_forced: bool,
+    ) -> bool {
+        guest || !regular_profile || incognito_disabled_or_forced || self.tor_disabled
+    }
+
+    /// قرار `.onion` (http/https) كما throttle الأصل:
+    /// داخل Tor أو غير .onion يمر؛ رئيسي خارج Tor يُحجب
+    /// ويُعرض فتحه في Tor ما لم يكن معطّلًا؛ فرعي يُلغى.
+    /// ملحوظة حرفية: `tor.auto_onion_location` مسجّل
+    /// false لكنه يُمسح كمهجور منذ 03/2024
+    /// (`browser_prefs.cc`) فلا حقل حيًّا له هنا.
+    pub fn onion_navigation_decision(
+        &self,
+        is_tor_profile: bool,
+        is_main_frame: bool,
+        is_onion_url: bool,
+    ) -> OnionNavDecision {
+        if is_tor_profile || !is_onion_url {
+            return OnionNavDecision::Proceed;
+        }
+        if !is_main_frame {
+            return OnionNavDecision::CancelSubframe;
+        }
+        if self.tor_disabled {
+            OnionNavDecision::BlockNoOffer
+        } else {
+            OnionNavDecision::BlockOfferTor
+        }
+    }
+
+    /// `tor::ParseCustomProxy` (`tor_utils.cc`): منفذ
+    /// صفر مرفوض، IP حرفي فقط (لا اسم مضيف فلا DNS،
+    /// ولا أقواس)، IPv4-mapped يُحوَّل، IPv6 link-local
+    /// مرفوض (يحتاج zone)، والعام مرفوض لأن SOCKS5
+    /// غير مشفّر — loopback أو شبكة محلية فقط.
+    pub fn parse_custom_proxy(address: &str, port: u16) -> Option<(std::net::IpAddr, u16)> {
+        use std::net::IpAddr;
+        if port == 0 {
+            return None;
+        }
+        let ip: IpAddr = address.parse().ok()?;
+        let ip = match ip {
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => {
+                    // fe80::/10 link-local.
+                    if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                        return None;
+                    }
+                    IpAddr::V6(v6)
+                }
+            },
+            v4 => v4,
+        };
+        let local = match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    // CGNAT 100.64/10 محلي عند Chromium
+                    // (عناوين Tailscale) — اختبار الأصل
+                    // tor_utils_unittest.cc صراحة.
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 0x40)
+            }
+            IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        };
+        if local {
+            Some((ip, port))
+        } else {
+            None
+        }
     }
 
     /// تحقق سطر جسر بقواعد كريت tor المترجمة نفسها
@@ -150,6 +254,9 @@ impl TorService {
         profile_dir: &str,
         bridges: &[String],
     ) -> Result<TorLaunchPlan, TorError> {
+        if self.tor_disabled {
+            return Err(TorError::TorDisabled);
+        }
         let binary = self
             .binary_path
             .clone()
@@ -359,5 +466,110 @@ mod tests {
         assert!(TorService::proxy_allowed("127.0.0.2"));
         assert!(TorService::proxy_allowed("[::1]"));
         assert!(!TorService::proxy_allowed("0.0.0.0"));
+    }
+    // اختبارات DeepSeek (وحدة محدودة، بوابة حرفية
+    // في docs/TEAM12-PARITY-AR.md).
+    #[test]
+    fn team12_ds_tor_disabled_and_onion_decision() {
+        let mut tor = TorService::new();
+        assert!(!tor.tor_disabled);
+        assert_eq!(tor.custom_proxy_address, "");
+        assert_eq!(tor.binary_path, None);
+        assert_eq!(tor.custom_proxy_port, 0);
+
+        assert!(!tor.is_tor_disabled(false, true, false));
+        assert!(tor.is_tor_disabled(true, true, false));
+        assert!(tor.is_tor_disabled(false, false, false));
+        assert!(tor.is_tor_disabled(false, true, true));
+
+        assert_eq!(
+            tor.onion_navigation_decision(false, true, true),
+            OnionNavDecision::BlockOfferTor
+        );
+        assert_eq!(
+            tor.onion_navigation_decision(false, false, true),
+            OnionNavDecision::CancelSubframe
+        );
+        assert_eq!(
+            tor.onion_navigation_decision(true, true, true),
+            OnionNavDecision::Proceed
+        );
+        assert_eq!(
+            tor.onion_navigation_decision(false, true, false),
+            OnionNavDecision::Proceed
+        );
+
+        tor.binary_path = Some("/opt/onyx/tor".to_string());
+        tor.tor_disabled = true;
+
+        assert!(tor.is_tor_disabled(false, true, false));
+        assert_eq!(
+            tor.onion_navigation_decision(false, true, true),
+            OnionNavDecision::BlockNoOffer
+        );
+        assert_eq!(
+            tor.onion_navigation_decision(false, false, true),
+            OnionNavDecision::CancelSubframe
+        );
+        assert_eq!(
+            tor.onion_navigation_decision(true, true, true),
+            OnionNavDecision::Proceed
+        );
+        assert_eq!(
+            tor.onion_navigation_decision(false, true, false),
+            OnionNavDecision::Proceed
+        );
+        assert!(matches!(
+            tor.launch_plan("/tmp/team12_profile", &[]),
+            Err(TorError::TorDisabled)
+        ));
+    }
+
+    #[test]
+    fn team12_ds_tor_custom_proxy_literal() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        let port = 1080u16;
+
+        assert_eq!(TorService::parse_custom_proxy("192.168.1.5", 0), None);
+        assert_eq!(TorService::parse_custom_proxy("localhost", port), None);
+        assert_eq!(TorService::parse_custom_proxy("[::1]", port), None);
+
+        assert_eq!(
+            TorService::parse_custom_proxy("::ffff:192.168.1.5", port),
+            Some((IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)), port))
+        );
+        assert_eq!(TorService::parse_custom_proxy("fe80::1", port), None);
+
+        assert_eq!(TorService::parse_custom_proxy("8.8.8.8", port), None);
+        assert_eq!(
+            TorService::parse_custom_proxy("2606:4700:4700::1111", port),
+            None
+        );
+
+        assert_eq!(
+            TorService::parse_custom_proxy("192.168.1.5", port),
+            Some((IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)), port))
+        );
+        assert_eq!(
+            TorService::parse_custom_proxy("127.0.0.1", port),
+            Some((IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), port))
+        );
+        assert_eq!(
+            TorService::parse_custom_proxy("169.254.1.1", port),
+            Some((IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1)), port))
+        );
+
+        assert_eq!(
+            TorService::parse_custom_proxy("::1", port),
+            Some((IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1)), port))
+        );
+        assert_eq!(
+            TorService::parse_custom_proxy("fd00::1", port),
+            Some((IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)), port))
+        );
+
+        assert_eq!(TorService::parse_custom_proxy("0.0.0.0", port), None);
+        assert_eq!(TorService::parse_custom_proxy("::", port), None);
     }
 }

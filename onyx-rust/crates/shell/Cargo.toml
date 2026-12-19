@@ -60,7 +60,7 @@ onyx-rust-privacy = { path = "../privacy" }
 # يستدعيها `src/link_crates.rs`/`src/link_bridges.rs` في
 # مسارات تشغيل، لا إعادة تصدير. كلها صفر تبعيات خارجية،
 # فلا اعتماد شبكي/خارجي جديد. الخدمات الخادمية منها
-# (حساب/إعلانات/مكافآت/VPN/Talk/أسماء مستعارة) قراراتها
+# (حساب/إعلانات/مكافآت/Talk/أسماء مستعارة) قراراتها
 # المحلية فقط؛ أي فعل خدمي يحتاج مقابلنا الخاص (SPEC بند
 # 25) ولا تُستعمل نقاط Brave أو مفاتيحها أو وجهاتها.
 onyx-rust-account = { path = "../account" }
@@ -79,9 +79,8 @@ onyx-rust-search = { path = "../search" }
 onyx-rust-serp-metrics = { path = "../serp-metrics" }
 onyx-rust-talk = { path = "../talk" }
 onyx-rust-tor = { path = "../tor" }
-onyx-rust-vpn = { path = "../vpn" }
 onyx-rust-web-discovery = { path = "../web-discovery" }
-# TEAM7-INTEGRATION (SVC-HOST-01): مقابلات خدماتنا الست
+# TEAM7-INTEGRATION (SVC-HOST-01): مقابلات خدماتنا الخمس
 # عشرة (crates/services) اعتماد حقيقي يستدعيه
 # src/integration.rs وصفحة onyx://services، ببوابات
 # صريحة ولا وجهات/مفاتيح Brave (SPEC بندا 25/26).
@@ -93,8 +92,11 @@ onyx-rust-services = { path = "../services" }
 # + default_fonts، وإدخال x11/wayland هناك يسحب تبعيات عرض
 # لا وجود لها على الهدف. الجدولان في آخر الملف حتى لا
 # يبتلعا بقية [dependencies].
+# TEAM14: ‏0.34.3 أحدث تصحيح في أول خط يسقط ttf-parser
+# غير المُصان (RUSTSEC-2026-0192) من epaint لصالح skrifa؛
+# ‏0.33 ما زال يسحبه. نفس الـfeatures حرفيًا.
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "=0.32.3", default-features = false, features = [
+eframe = { version = "=0.34.3", default-features = false, features = [
     "glow",
     "x11",
     "wayland",
@@ -102,7 +104,7 @@ eframe = { version = "=0.32.3", default-features = false, features = [
 ] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-eframe = { version = "=0.32.3", default-features = false, features = [
+eframe = { version = "=0.34.3", default-features = false, features = [
     "glow",
     "default_fonts",
 ] }

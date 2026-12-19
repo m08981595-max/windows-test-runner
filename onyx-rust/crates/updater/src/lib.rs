@@ -106,6 +106,10 @@ pub mod mock_on_demand_updater;
 pub mod omaha_android;
 /// حدّ ربط `PrefService` و`PrefRegistrySimple` من Chromium.
 pub mod pref_service;
+/// عميل تحديث GitHub Releases عبر HTTPS قابل لنقل الاستضافة
+/// (SPEC بند 35-أ/36): نظيرنا الخاص، مانيفست موقّع Ed25519
+/// وبصمة SHA-256 وrollback محلي وفشل مغلق. ليست ترجمة حرفية.
+pub mod releases;
 /// جسر دمج shell (MERGE2): إعادة بناء من عندنا تفوّض
 /// للوحدات المترجمة، ليست ترجمة حرفية.
 pub mod shell_bridge;

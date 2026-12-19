@@ -38,6 +38,23 @@
 //! CDM مجلوب ولا حكم سحابي ولا توقيع محفظة في
 //! صفحة ولا PDFium مضمّن. كل نتيجة تحمل بوابتها
 //! بنوعها وسببها نصًا ثابتًا قابلًا للعرض/السجل.
+//!
+//! TEAM12: نقل HTTP حقيقي بمقبس لكن **loopback
+//! وحده** (`LoopbackHttpTransport`، بلا إعادة
+//! توجيه/ترميز، بمهلات وسقف حجم أثناء القراءة)؛
+//! HTTPS لخدمة مقابلنا ما زال غائبًا صراحة
+//! (`defect-https-update-transport-missing`) فلا
+//! خدمة سحابية مدّعاة. وقراءات الملفات في هذه
+//! الحدود محدودة الحجم/ملف عادي/بصمة متدفقة،
+//! وحكم تهديد برأس محتوى وحده للمفرط الحجم بلا
+//! بصمة جزئية تُقرأ بصمة كاملة.
+//!
+//! TEAM12-DRM-THREAT (بند 36): خطة CDM بسلوك
+//! Brave وافتراضاته (مطفأ/سؤال/Tor/منصة) وبوابة
+//! ترخيص رسمي وVMP بلا بديل وهمي، وعميل قائمة
+//! تهديد HTTPS موقّع Ed25519 من مصدر نظيرنا
+//! القابل للإعداد بموافقة صريحة قبل أي طلب،
+//! فشلًا مغلقًا (`docs/TEAM12-DRM-THREAT-AR.md`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -120,6 +137,90 @@ fn is_sha256_hex(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// قراءة ملف عادي بسقف صارم قبل/أثناء القراءة:
+/// الحجم من البيانات الوصفية أولًا ثم `take(cap+1)`
+/// فملف ينمو أثناء القراءة أو FIFO/جهاز لا يعلّق
+/// المضيف ولا يبتلع ذاكرة بلا حد (TEAM12).
+/// `None` لأي تجاوز/غير عادي/خطأ — فشل مغلق.
+pub fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    // الملف المفتوح نفسه عادي وبحجم ضمن السقف؛
+    // تبديل المسار بين الفحص والفتح لا يمر صامتًا.
+    let handle_meta = file.metadata().ok()?;
+    if !handle_meta.is_file() || handle_meta.len() > max_bytes {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if handle_meta.dev() != meta.dev() || handle_meta.ino() != meta.ino() {
+            return None;
+        }
+    }
+    let mut bytes = Vec::with_capacity(handle_meta.len() as usize);
+    file.by_ref()
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// نتيجة بصمة متدفقة: بصمة كاملة وحجم فعلي ورأس
+/// محتوى محفوظ للشمّ، بلا حمل الملف كله في الذاكرة.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamedHash {
+    pub sha256: String,
+    pub size: u64,
+    pub head: Vec<u8>,
+}
+
+/// بصمة SHA-256 متدفقة بسقف: تجاوز السقف أو خطأ
+/// قراءة = `None` (لا بصمة جزئية أبدًا). الرأس
+/// أول `head_bytes` بايتًا على الأكثر.
+pub fn hash_reader_bounded(
+    reader: &mut dyn std::io::Read,
+    max_bytes: u64,
+    head_bytes: usize,
+) -> Option<StreamedHash> {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    let mut head = Vec::with_capacity(head_bytes.min(8192));
+    let mut size: u64 = 0;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        size = size.checked_add(n as u64)?;
+        if size > max_bytes {
+            return None;
+        }
+        hasher.update(&buf[..n]);
+        if head.len() < head_bytes {
+            let take = (head_bytes - head.len()).min(n);
+            head.extend_from_slice(&buf[..take]);
+        }
+    }
+    Some(StreamedHash {
+        sha256: hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        size,
+        head,
+    })
 }
 
 // ---------- 1) CDM / Widevine: فحص محلي، جلب بوابة ----------
@@ -268,18 +369,30 @@ pub fn probe_cdm(profile_dir: &Path, platform: CdmPlatform) -> CdmProbe {
         return invalid("cdm-manifest-escapes-profile");
     }
     // مانيفست المكوّن: اسم Widevine وإصدار يطابق المجلد.
-    let manifest_text = match std::fs::read_to_string(&manifest_real) {
-        Ok(text) if text.len() <= 64 * 1024 => text,
-        _ => return invalid("cdm-manifest-missing-or-oversize"),
+    // قراءة محدودة/ملف عادي قبل التخصيص (TEAM12):
+    // مانيفست عملاق أو FIFO لا يُقرأ بلا حد.
+    let manifest_bytes = match read_regular_file_bounded(&manifest_real, 64 * 1024) {
+        Some(bytes) => bytes,
+        None => return invalid("cdm-manifest-missing-or-oversize"),
     };
-    let manifest: serde_json::Value = match serde_json::from_str(&manifest_text) {
+    let manifest_text = match std::str::from_utf8(&manifest_bytes) {
+        Ok(text) => text,
+        Err(_) => return invalid("cdm-manifest-invalid-json"),
+    };
+    let manifest: serde_json::Value = match serde_json::from_str(manifest_text) {
         Ok(value) => value,
         Err(_) => return invalid("cdm-manifest-invalid-json"),
     };
+    // اسم صارم لا احتواء: «NotWidevineEvil» لا يمر.
     let name_ok = manifest
         .get("name")
         .and_then(|v| v.as_str())
-        .map(|n| n.to_ascii_lowercase().contains("widevine"))
+        .map(|n| {
+            let n = n.trim().to_ascii_lowercase();
+            n == "widevine content decryption module"
+                || n == "widevinecdm"
+                || n.starts_with("widevine ")
+        })
         .unwrap_or(false);
     let manifest_version = manifest
         .get("version")
@@ -307,7 +420,6 @@ pub fn probe_cdm(profile_dir: &Path, platform: CdmPlatform) -> CdmProbe {
     // نفسه، وعلى Unix يطابق dev/ino المسار المحصور.
     // البصمة الناتجة تصف الموجود فقط؛ مصدر مرجع
     // موثوق لمقارنتها غير قائم (عيب صريح في التقرير).
-    use std::io::Read as _;
     let mut lib_file = match std::fs::File::open(&lib_real) {
         Ok(f) => f,
         Err(_) => return invalid("cdm-library-unreadable"),
@@ -324,27 +436,27 @@ pub fn probe_cdm(profile_dir: &Path, platform: CdmPlatform) -> CdmProbe {
         }
     }
     let size = lib_file.metadata().map(|m| m.len()).unwrap_or(0);
-    if !(CDM_MIN_LIB_BYTES..=CDM_MAX_LIB_BYTES).contains(&size) {
+    if !lib_file.metadata().map(|m| m.is_file()).unwrap_or(false)
+        || !(CDM_MIN_LIB_BYTES..=CDM_MAX_LIB_BYTES).contains(&size)
+    {
         return invalid("cdm-library-size-out-of-range");
     }
-    let mut bytes = Vec::with_capacity(size as usize);
-    if lib_file
-        .by_ref()
-        .take(CDM_MAX_LIB_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() as u64 != size
-    {
+    // بصمة متدفقة (TEAM12): لا حمل مكتبة حتى
+    // 64MiB في الذاكرة، والحجم الفعلي يطابق المعلن.
+    let Some(streamed) = hash_reader_bounded(&mut lib_file, CDM_MAX_LIB_BYTES, 4) else {
+        return invalid("cdm-library-unreadable");
+    };
+    if streamed.size != size {
         return invalid("cdm-library-unreadable");
     }
-    if !platform.magic_ok(&bytes) {
+    if !platform.magic_ok(&streamed.head) {
         return invalid("cdm-library-magic-mismatch");
     }
     CdmProbe::PresentUnverified {
         version,
         lib_path: lib_real,
         lib_size: size,
-        lib_sha256: sha256_hex(&bytes),
+        lib_sha256: streamed.sha256,
         // موجود محليًا لكن تسجيله في CEF وتفعيله
         // خطوة مضيف؛ التشغيل غير مدّعى هنا.
         gate: CapabilityGate::PendingHost,
@@ -375,6 +487,9 @@ pub enum ThreatReason {
     DangerousExtensionWithExecutableContent,
     StaleOrMissingList,
     EncryptedOrUnreadableContent,
+    /// محتوى أكبر من سقف البصمة: شمّ الرأس وحده
+    /// جرى، ولا بصمة كاملة فلا سماح/لا «لا إشارة».
+    ContentTooLargeToHash,
 }
 
 impl ThreatReason {
@@ -391,6 +506,7 @@ impl ThreatReason {
             }
             ThreatReason::StaleOrMissingList => "stale-or-missing-list",
             ThreatReason::EncryptedOrUnreadableContent => "unreadable-content",
+            ThreatReason::ContentTooLargeToHash => "content-too-large-to-hash",
         }
     }
 }
@@ -652,8 +768,58 @@ pub fn assess_local_threat(
     list: Option<&LocalThreatList>,
     now_unix: i64,
 ) -> LocalThreatVerdict {
-    let mut reasons = Vec::new();
     let sha256 = content.map(sha256_hex);
+    assess_local_threat_inner(
+        subject_url,
+        filename,
+        content,
+        sha256,
+        false,
+        list,
+        now_unix,
+    )
+}
+
+/// حكم برأس محتوى وحده (ملف أكبر من سقف البصمة،
+/// TEAM12): الشمّ والتمويه والمضيف يعملون، لكن
+/// بصمة الرأس لا تُحسب ولا تُطابَق قوائم أبدًا —
+/// `full_sha256` بصمة الملف كله من بصمة متدفقة
+/// إن وُجدت، وغيابها يجعل الحكم مجهولًا صريحًا
+/// (`ContentTooLargeToHash`) لا «لا إشارة» ولا
+/// سماحًا، حتى مع قائمة طازجة.
+pub fn assess_local_threat_head(
+    subject_url: &str,
+    filename: &str,
+    head: Option<&[u8]>,
+    full_sha256: Option<&str>,
+    list: Option<&LocalThreatList>,
+    now_unix: i64,
+) -> LocalThreatVerdict {
+    // بصمة مدّعاة غير صالحة الشكل تُهمل فشلًا
+    // مغلقًا (مجهول) لا تُطابَق.
+    let sha256 = full_sha256.filter(|h| is_sha256_hex(h)).map(str::to_string);
+    let incomplete = sha256.is_none();
+    assess_local_threat_inner(
+        subject_url,
+        filename,
+        head,
+        sha256,
+        incomplete,
+        list,
+        now_unix,
+    )
+}
+
+fn assess_local_threat_inner(
+    subject_url: &str,
+    filename: &str,
+    content: Option<&[u8]>,
+    sha256: Option<String>,
+    content_incomplete: bool,
+    list: Option<&LocalThreatList>,
+    now_unix: i64,
+) -> LocalThreatVerdict {
+    let mut reasons = Vec::new();
     let fresh = list.map(|l| l.is_fresh(now_unix)).unwrap_or(false);
 
     if let (Some(list), Some(hash)) = (list, sha256.as_deref()) {
@@ -712,6 +878,11 @@ pub fn assess_local_threat(
             gate: CapabilityGate::ReadyLocal,
         };
     }
+    // محتوى ناقص (رأس وحده بلا بصمة كاملة): مجهول
+    // صريح، لا يصل لسماح/لا-إشارة أدناه.
+    if content_incomplete {
+        reasons.push(ThreatReason::ContentTooLargeToHash);
+    }
     // امتداد خطير بمحتوى تنفيذي وحده تحذير مجهول
     // لا حجب قاطع: مثبتات شرعية كثيرة هكذا، والحسم
     // لمصدر حكم/مستخدم لا تخمين محلي.
@@ -769,6 +940,1018 @@ pub fn merge_threat_actions(
         ThreatAction::Allow
     } else {
         ThreatAction::UnknownNeverSafe
+    }
+}
+
+// ---------- 2ب) TEAM12-DRM-THREAT: CDM مرخّص وعميل تهديد موقّع ----------
+//
+// السلوك والإعدادات والافتراضات كما Brave من مصدره
+// (SPEC بند 36) بهوية ONYX ونظائرنا، بلا endpoints
+// ولا مفاتيح ولا هوية Brave/Google في الكود:
+// - Widevine مطفأ افتراضيًا (`widevine_opted_in=false`)
+//   والسؤال عند طلب موقع مفعّل افتراضيًا
+//   (`ask_widevine_install=true`)؛ قبول الطلب يفعّل
+//   عالميًا ورفضه مع «لا تسأل مجددًا» يطفئ السؤال،
+//   ونافذة Tor لا تعرض الطلب ولا تجلب المكوّن أبدًا،
+//   وLinux غير x64 لا يعرض الطلب (المكوّن غير متاح
+//   علنًا هناك في الأصل).
+// - حماية التصفح Standard افتراضيًا (قائمة محلية)،
+//   وEnhanced اختيار صريح، وOff إطفاء كامل؛ تقارير
+//   Safe Browsing الموسعة/Scout والفحص العميق
+//   مطفأة افتراضيًا في الأصل ولا تُفعَّل من عندنا.
+// قيود الترخيص/الخادم موثقة في
+// `docs/TEAM12-DRM-THREAT-AR.md`: لا CDM بلا ترخيص
+// رسمي، ولا بيانات لأي مصدر تهديد قبل موافقة صريحة.
+
+/// حالة ترخيص Widevine كما يثبتها بناء/إعداد
+/// التوزيع، لا مفتاح مستخدم: اتفاقية ترخيص رسمية
+/// مع Google وحدها تفتح مسار CDM، وعلى Windows/
+/// macOS يلزم فوقها اعتماد VMP (Verified Media
+/// Path) بتوقيع تقبله Widevine، وإلا رفضت خوادم
+/// تراخيص الإنتاج العميل غير الموثّق. الافتراضي
+/// عندنا `NotLicensed` حتى يقوم الترخيص فعلًا.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WidevineLicenseState {
+    NotLicensed,
+    /// مرخّص رسميًا بلا اعتماد VMP: يكفي حيث لا
+    /// VMP أصلًا (Linux)، ولا يكفي Windows/macOS.
+    LicensedWithoutVmp,
+    LicensedWithVmp,
+}
+
+impl WidevineLicenseState {
+    fn licensed(self) -> bool {
+        !matches!(self, WidevineLicenseState::NotLicensed)
+    }
+    fn sufficient_for(self, platform: CdmPlatform) -> bool {
+        match platform {
+            CdmPlatform::WindowsX64
+            | CdmPlatform::WindowsArm64
+            | CdmPlatform::MacX64
+            | CdmPlatform::MacArm64 => {
+                matches!(self, WidevineLicenseState::LicensedWithVmp)
+            }
+            CdmPlatform::LinuxX64 | CdmPlatform::LinuxArm64 => self.licensed(),
+        }
+    }
+}
+
+/// خطة CDM التالية كما سلوك الأصل، بلا بديل وهمي:
+/// كل خطة تقول من يملك الخطوة وبأي عيب صريح.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrmCdmPlan {
+    /// نافذة Tor: لا طلب ولا جلب مكوّن (الأصل).
+    BlockedTorProfile,
+    /// منصة بلا مكوّن علني (Linux غير x64): لا طلب.
+    BlockedUnsupportedPlatform,
+    /// اعرض طلب الموافقة كما الأصل قبل أي جلب.
+    ShowOptInPrompt,
+    /// رفض سابق مع «لا تسأل مجددًا»: حظر صامت.
+    BlockedDontAskAgain,
+    /// موافقة قائمة لكن لا ترخيص رسمي: لا جلب.
+    NeedsOfficialLicense,
+    /// مرخّص بلا VMP على Windows/macOS: لا تشغيل
+    /// إنتاجي موثّق حتى اعتماد VMP.
+    NeedsVmpCertification,
+    /// موافقة وترخيص كافٍ والمكوّن غائب: الجلب من
+    /// قناة مكوّنات CEF الرسمية وحدها عند المضيف.
+    NeedsOfficialCdmInstall,
+    /// مكوّن موجود محليًا: تسجيله/التحقق من حداثته
+    /// عند مضيف CEF، ولا ادعاء تشغيل هنا.
+    PendingHostRegistration,
+    /// مكوّن فاسد: لا استعمال؛ الإصلاح بإعادة جلب
+    /// رسمية وحدها إن سمحت الموافقة والترخيص.
+    BlockedInvalidComponent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrmCdmOutcome {
+    pub plan: DrmCdmPlan,
+    pub gate: CapabilityGate,
+    pub reason: &'static str,
+    pub defect: &'static str,
+    /// هل يجوز لمحدّث مكوّنات CEF أن يعمل لجلب/
+    /// تحديث CDM؟ CEF Alloy يجلب CDM بعد بدء
+    /// التشغيل افتراضيًا، فقبل موافقة المستخدم
+    /// وكفاية الترخيص يجب على المضيف إبقاء تحديث
+    /// المكوّنات معطّلًا لهذا المكوّن، وإلا خالف
+    /// افتراضي الأصل (مطفأ حتى الموافقة).
+    pub component_update_may_run: bool,
+    /// CDM المجلوب حديثًا يعمل بعد ثوانٍ على
+    /// Windows، وبعد إعادة تشغيل على بقية المنصات
+    /// (سلوك CEF والأصل على Linux).
+    pub restart_required: bool,
+}
+
+/// خطة DRM كاملة من الإعدادات والترخيص وفحص
+/// المكوّن المحلي. فشل مغلق: أي نقص موافقة/
+/// ترخيص/VMP يمنع الجلب والتشغيل معًا، والمكوّن
+/// الموجود وحده لا يصنع قدرة ولا يثبت ترخيصًا.
+pub fn drm_cdm_plan(
+    settings: &GateSettings,
+    is_tor_profile: bool,
+    platform: CdmPlatform,
+    license: WidevineLicenseState,
+    probe: &CdmProbe,
+) -> DrmCdmOutcome {
+    let outcome =
+        |plan, gate, reason, defect, component_update_may_run, restart_required| DrmCdmOutcome {
+            plan,
+            gate,
+            reason,
+            defect,
+            component_update_may_run,
+            restart_required,
+        };
+    if is_tor_profile {
+        return outcome(
+            DrmCdmPlan::BlockedTorProfile,
+            CapabilityGate::BlockedByDecision,
+            "drm-tor-profile-blocked",
+            "-",
+            false,
+            false,
+        );
+    }
+    // Linux غير x64: الأصل لا يعرض الطلب أصلًا.
+    let unsupported = matches!(platform, CdmPlatform::LinuxArm64);
+    if !settings.widevine_opted_in {
+        if unsupported {
+            return outcome(
+                DrmCdmPlan::BlockedUnsupportedPlatform,
+                CapabilityGate::BlockedByDecision,
+                "drm-platform-unsupported",
+                "defect-cdm-platform-unavailable",
+                false,
+                false,
+            );
+        }
+        if settings.ask_widevine_install {
+            return outcome(
+                DrmCdmPlan::ShowOptInPrompt,
+                CapabilityGate::PendingHost,
+                "drm-widevine-opt-in-required",
+                "defect-cdm-fetch-license-service-missing",
+                false,
+                false,
+            );
+        }
+        return outcome(
+            DrmCdmPlan::BlockedDontAskAgain,
+            CapabilityGate::BlockedByDecision,
+            "drm-widevine-dont-ask-again",
+            "-",
+            false,
+            false,
+        );
+    }
+    if !license.licensed() {
+        return outcome(
+            DrmCdmPlan::NeedsOfficialLicense,
+            CapabilityGate::NeedsOwnService,
+            "drm-widevine-license-missing",
+            "defect-cdm-license-missing",
+            false,
+            false,
+        );
+    }
+    if !license.sufficient_for(platform) {
+        return outcome(
+            DrmCdmPlan::NeedsVmpCertification,
+            CapabilityGate::NeedsOwnService,
+            "drm-widevine-vmp-certification-missing",
+            "defect-cdm-vmp-certification-missing",
+            false,
+            false,
+        );
+    }
+    let restart_required = !matches!(
+        platform,
+        CdmPlatform::WindowsX64 | CdmPlatform::WindowsArm64
+    );
+    match probe {
+        CdmProbe::Absent { .. } => outcome(
+            DrmCdmPlan::NeedsOfficialCdmInstall,
+            CapabilityGate::NeedsOwnService,
+            "cdm-absent-official-install-required",
+            "defect-cdm-fetch-license-service-missing",
+            true,
+            restart_required,
+        ),
+        CdmProbe::Invalid { .. } => outcome(
+            DrmCdmPlan::BlockedInvalidComponent,
+            CapabilityGate::BlockedByDecision,
+            "cdm-component-invalid-official-reinstall",
+            "defect-cdm-component-invalid",
+            true,
+            restart_required,
+        ),
+        CdmProbe::PresentUnverified { .. } => outcome(
+            DrmCdmPlan::PendingHostRegistration,
+            CapabilityGate::PendingHost,
+            "cdm-present-not-registered-by-host",
+            CDM_PRESENT_DEFECT,
+            true,
+            false,
+        ),
+    }
+}
+
+/// موافقة بيانات مصدر التهديد السحابي، صريحة
+/// ومتدرجة (SPEC بند 35-د): الافتراضي لا موافقة،
+/// فلا طلب شبكي أصلًا — حتى جلب قائمة بلا بيانات
+/// مستخدم ينتظر موافقة، لأن الطلب نفسه يكشف
+/// عنوان IP وتوقيته للمصدر. `EnhancedLookup`
+/// وحدها تسمح ببناء استعلام بصمة مختصر، ولا
+/// مستوى يسمح بإرسال رابط كامل أو اسم ملف أو
+/// محتوى أو تقارير موسعة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreatCloudConsent {
+    NotGranted,
+    /// جلب قائمة تهديد موقّعة فقط (Standard).
+    ListDownload,
+    /// جلب قائمة + استعلام بادئة بصمة (Enhanced).
+    EnhancedLookup,
+}
+
+impl ThreatCloudConsent {
+    pub fn allows_list_download(self) -> bool {
+        matches!(
+            self,
+            ThreatCloudConsent::ListDownload | ThreatCloudConsent::EnhancedLookup
+        )
+    }
+    pub fn allows_enhanced_lookup(self) -> bool {
+        matches!(self, ThreatCloudConsent::EnhancedLookup)
+    }
+}
+
+/// إعداد مصدر تهديد نظيرنا: أساس HTTPS قابل
+/// للتبديل بأي مضيف يقدّم نفس التخطيط
+/// (`manifest.json` + `manifest.json.sig` +
+/// `threat-list.txt`)، وقناة، ومفتاح عام Ed25519
+/// مثبّت للتحقق. لا أساس افتراضي في الكود ولا
+/// مفتاح إنتاجي مضمّن: غياب الإعداد بوابة خدمة
+/// صريحة، والمفتاح الصفري مرفوض فشلًا مغلقًا.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreatSourceConfig {
+    pub base_url: String,
+    pub channel: String,
+    pub public_key: [u8; 32],
+}
+
+/// نقل جلب تهديد قابل للحقن: الحقيقي HTTPS
+/// ([`HttpsThreatTransport`])، والاختبارات تحقن
+/// نقلًا عدّادًا يثبت صفر طلبات قبل الموافقة.
+pub trait ThreatTransport {
+    fn get(&mut self, url: &str, max_bytes: u64) -> Result<Vec<u8>, &'static str>;
+}
+
+/// نقل HTTPS حقيقي فوق نقل تحديث نظيرنا القائم
+/// (ureq + rustls بجذور webpki، https_only يشمل
+/// إعادة التوجيه، مهلة شاملة، حد حجم). حدّ صريح:
+/// وجهة إعادة التوجيه لا تُفحص ضد قائمة المضيفين
+/// الممنوعين في هذا النقل، فيبقى عيبًا معلنًا في
+/// نتيجة التثبيت حتى نقل بلا إعادة توجيه عند
+/// المضيف؛ التوقيع يجعل المحتوى موثوقًا رغم ذلك.
+pub struct HttpsThreatTransport {
+    inner: onyx_rust_updater::releases::HttpsTransport,
+}
+
+impl HttpsThreatTransport {
+    pub fn new(timeout: std::time::Duration) -> Self {
+        HttpsThreatTransport {
+            inner: onyx_rust_updater::releases::HttpsTransport::new(timeout),
+        }
+    }
+}
+
+impl ThreatTransport for HttpsThreatTransport {
+    fn get(&mut self, url: &str, max_bytes: u64) -> Result<Vec<u8>, &'static str> {
+        use onyx_rust_updater::releases::Transport as _;
+        // سبب ثابت واحد: نص خطأ النقل قد يحمل الرابط
+        // أو رد الخادم فلا يدخل سجلًا/واجهة.
+        self.inner
+            .get(url, max_bytes)
+            .map_err(|_| "threat-fetch-failed")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreatUpdateOutcome {
+    /// `installed`/`up-to-date`/`needs-consent`/
+    /// `needs-own-service`/`rejected`.
+    pub action: &'static str,
+    pub gate: CapabilityGate,
+    pub reason: &'static str,
+    pub defect: &'static str,
+    pub version: Option<String>,
+    pub sequence: Option<u64>,
+    pub list_version: Option<u64>,
+}
+
+fn threat_outcome(
+    action: &'static str,
+    gate: CapabilityGate,
+    reason: &'static str,
+    defect: &'static str,
+) -> ThreatUpdateOutcome {
+    ThreatUpdateOutcome {
+        action,
+        gate,
+        reason,
+        defect,
+        version: None,
+        sequence: None,
+        list_version: None,
+    }
+}
+
+/// حالة قائمة التهديد المثبتة: تسلسل آخر مانيفست
+/// مقبول وبصمة حمولته، لمنع إعادة تشغيل مانيفست
+/// قديم موقّع (رجوع إصدار من الشبكة ممنوع).
+fn installed_threat_state(profile_dir: &Path) -> Option<(u64, String)> {
+    let bytes = read_regular_file_bounded(&profile_dir.join("threat-list.version"), 4096)?;
+    let text = String::from_utf8(bytes).ok()?;
+    let mut lines = text.lines();
+    let sequence = lines.next()?.trim().parse::<u64>().ok()?;
+    let sha = lines.next()?.trim().to_string();
+    if is_sha256_hex(&sha) {
+        Some((sequence, sha))
+    } else {
+        None
+    }
+}
+
+fn installed_threat_list(profile_dir: &Path) -> Option<LocalThreatList> {
+    let bytes = read_regular_file_bounded(&profile_dir.join("threat-list.txt"), 4 * 1024 * 1024)?;
+    let text = String::from_utf8(bytes).ok()?;
+    LocalThreatList::parse(&text).ok()
+}
+
+/// تحديث قائمة تهديد من مصدر نظيرنا الموقّع.
+/// ترتيب الفشل المغلق مقصود: إعداد الحماية
+/// والموافقة والإعداد تُفحص كلها قبل أي طلب
+/// شبكي، فبلا موافقة صريحة صفر بايتات تخرج.
+/// المانيفست يُتحقق توقيعه Ed25519 قبل تحليله
+/// (عقد تحديث نظيرنا القائم)، والقناة والانتهاء
+/// والتسلسل الأحادية وبصمة الحمولة وحجمها
+/// وصرامة تحليل القائمة وطزاجتها شروط تثبيت،
+/// والتثبيت ذري فوق `threat-list.txt` الذي يقرأه
+/// حكم التهديد المحلي فعلًا. أي فشل يترك القائمة
+/// المثبتة كما هي.
+pub fn update_threat_list(
+    settings: &GateSettings,
+    config: Option<&ThreatSourceConfig>,
+    transport: Option<&mut dyn ThreatTransport>,
+    profile_dir: &Path,
+    now_unix: i64,
+) -> ThreatUpdateOutcome {
+    if settings.safe_browsing_mode == SafeBrowsingMode::Off {
+        return threat_outcome(
+            "rejected",
+            CapabilityGate::BlockedByDecision,
+            "threat-protection-off-by-setting",
+            "-",
+        );
+    }
+    if !settings.threat_cloud_consent.allows_list_download() {
+        return threat_outcome(
+            "needs-consent",
+            CapabilityGate::BlockedByDecision,
+            "threat-cloud-consent-required",
+            "defect-threat-source-consent-pending",
+        );
+    }
+    let (Some(config), Some(transport)) = (config, transport) else {
+        return threat_outcome(
+            "needs-own-service",
+            CapabilityGate::NeedsOwnService,
+            "threat-source-not-configured",
+            "defect-remote-threat-source-missing",
+        );
+    };
+    let rejected = |reason: &'static str| {
+        threat_outcome(
+            "rejected",
+            CapabilityGate::BlockedByDecision,
+            reason,
+            "defect-remote-threat-source-missing",
+        )
+    };
+    // أساس نظيرنا وحده: https، بلا بيانات اعتماد/
+    // استعلام/جزء، ولا مضيف Brave/Google/Chromium
+    // حتى لو مرّره إعداد فاسد (تحقق وجهة التحديث
+    // القائم + رفض الاستعلام هنا).
+    if config.base_url.contains('?')
+        || validate_update_endpoint(&config.base_url).is_err()
+        || !config.base_url.to_ascii_lowercase().starts_with("https://")
+    {
+        return rejected("threat-source-endpoint-invalid");
+    }
+    if config.channel.is_empty()
+        || config.channel.len() > 64
+        || !config
+            .channel
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return rejected("threat-source-channel-invalid");
+    }
+    if config.public_key == [0u8; 32] {
+        return rejected("threat-source-key-not-configured");
+    }
+    let base = config.base_url.trim_end_matches('/');
+    let manifest_bytes = match transport.get(
+        &format!("{base}/manifest.json"),
+        onyx_rust_updater::releases::MAX_MANIFEST_BYTES,
+    ) {
+        Ok(bytes) => bytes,
+        Err(reason) => return rejected(reason),
+    };
+    let signature_bytes = match transport.get(
+        &format!("{base}/manifest.json.sig"),
+        onyx_rust_updater::releases::MAX_SIGNATURE_BYTES,
+    ) {
+        Ok(bytes) => bytes,
+        Err(reason) => return rejected(reason),
+    };
+    let manifest = match onyx_rust_updater::releases::verify_and_parse_manifest(
+        &manifest_bytes,
+        &signature_bytes,
+        &config.public_key,
+    ) {
+        Ok(manifest) => manifest,
+        Err(onyx_rust_updater::releases::ReleaseError::BadSignature) => {
+            return rejected("threat-manifest-bad-signature")
+        }
+        Err(_) => return rejected("threat-manifest-invalid"),
+    };
+    if manifest.channel != config.channel {
+        return rejected("threat-manifest-channel-mismatch");
+    }
+    if now_unix < 0 || manifest.expires_at <= now_unix as u64 {
+        return rejected("threat-manifest-expired");
+    }
+    // حمولة واحدة معروفة الاسم والمنصة: مانيفست
+    // موقّع لمنتج آخر لا يوجّه الجلب لملف آخر.
+    let artifacts: Vec<_> = manifest
+        .artifacts
+        .iter()
+        .filter(|a| a.platform == "threat-list" && a.arch == "any")
+        .collect();
+    if artifacts.len() != 1 || artifacts[0].file_name != "threat-list.txt" {
+        return rejected("threat-manifest-artifact-invalid");
+    }
+    let artifact = artifacts[0];
+    if artifact.size == 0 || artifact.size > 4 * 1024 * 1024 {
+        return rejected("threat-payload-size-out-of-range");
+    }
+    // أحادية التسلسل وإصدار القائمة معًا: إعادة
+    // مانيفست قديم موقّع لا ترجع بالقائمة، وتكرار
+    // الحالي نفسه ببصمته «محدّث» بلا جلب حمولة.
+    let installed_list = installed_threat_list(profile_dir);
+    if let Some((last_sequence, last_sha)) = installed_threat_state(profile_dir) {
+        if manifest.sequence < last_sequence {
+            return rejected("threat-manifest-replay-rejected");
+        }
+        if manifest.sequence == last_sequence {
+            if artifact.sha256_hex == last_sha {
+                let mut out = threat_outcome(
+                    "up-to-date",
+                    CapabilityGate::ReadyLocal,
+                    "threat-list-up-to-date",
+                    "-",
+                );
+                out.version = Some(manifest.version.to_string());
+                out.sequence = Some(manifest.sequence);
+                out.list_version = installed_list.map(|l| l.version);
+                return out;
+            }
+            return rejected("threat-manifest-same-sequence-different-payload");
+        }
+    }
+    let payload = match transport.get(&format!("{base}/threat-list.txt"), artifact.size) {
+        Ok(bytes) => bytes,
+        Err(reason) => return rejected(reason),
+    };
+    if payload.len() as u64 != artifact.size {
+        return rejected("threat-payload-size-mismatch");
+    }
+    if sha256_hex(&payload) != artifact.sha256_hex {
+        return rejected("threat-payload-sha256-mismatch");
+    }
+    let Ok(payload_text) = std::str::from_utf8(&payload) else {
+        return rejected("threat-list-not-utf8");
+    };
+    let list = match LocalThreatList::parse(payload_text) {
+        Ok(list) => list,
+        Err(reason) => return rejected(reason),
+    };
+    if !list.is_fresh(now_unix) {
+        return rejected("threat-list-expired");
+    }
+    // إصدار المانيفست `<list_version>.0` حرفيًا:
+    // مانيفست وقائمة من إصدارين مختلفين لا يركّبان.
+    if manifest.version.to_string() != format!("{}.0", list.version) {
+        return rejected("threat-manifest-list-version-mismatch");
+    }
+    if let Some(installed) = &installed_list {
+        if list.version < installed.version {
+            return rejected("threat-list-downgrade-rejected");
+        }
+        if list.version == installed.version
+            && sha256_hex(&payload)
+                != installed_threat_state(profile_dir)
+                    .map(|(_, sha)| sha)
+                    .unwrap_or_default()
+        {
+            return rejected("threat-list-same-version-different-payload");
+        }
+    }
+    if std::fs::create_dir_all(profile_dir).is_err() {
+        return rejected("threat-install-write-failed");
+    }
+    if write_atomic_bytes(&profile_dir.join("threat-list.txt"), &payload).is_err() {
+        return rejected("threat-install-write-failed");
+    }
+    // حالة التسلسل بعد القائمة: فشلها يبقي قائمة
+    // موقّعة طازجة مثبتة ويُعلن، وأحادية إصدار
+    // القائمة أعلاه تمنع الرجوع رغم ذلك.
+    let state = format!("{}\n{}\n", manifest.sequence, artifact.sha256_hex);
+    if write_atomic_bytes(&profile_dir.join("threat-list.version"), state.as_bytes()).is_err() {
+        let mut out = rejected("threat-state-write-failed");
+        out.version = Some(manifest.version.to_string());
+        out.sequence = Some(manifest.sequence);
+        out.list_version = Some(list.version);
+        return out;
+    }
+    let mut out = threat_outcome(
+        "installed",
+        CapabilityGate::ReadyLocal,
+        "threat-list-installed-from-signed-source",
+        "defect-threat-https-redirect-host-unchecked",
+    );
+    out.version = Some(manifest.version.to_string());
+    out.sequence = Some(manifest.sequence);
+    out.list_version = Some(list.version);
+    out
+}
+
+/// استعلام Enhanced مختصر البيانات: بادئة بصمة
+/// 4 بايتات وحدها (مضيف الرابط أو بصمة ملف)، بلا
+/// رابط كامل ولا مسار ولا اسم ملف ولا محتوى ولا
+/// تقارير موسعة/فحص عميق. البناء محلي؛ إرساله
+/// لخدمة نظيرنا لم يقم بعد فيبقى عيبًا صريحًا
+/// عند المضيف، ولا يُبنى أصلًا بلا وضع Enhanced
+/// وموافقة `EnhancedLookup` معًا.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnhancedThreatQueryKind {
+    HostHashPrefix,
+    FileHashPrefix,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnhancedThreatQuery {
+    pub kind: EnhancedThreatQueryKind,
+    pub hash_prefix_hex: String,
+}
+
+pub fn enhanced_threat_query(
+    settings: &GateSettings,
+    subject_url: Option<&str>,
+    file_sha256: Option<&str>,
+) -> Result<EnhancedThreatQuery, &'static str> {
+    if settings.safe_browsing_mode != SafeBrowsingMode::Enhanced {
+        return Err("threat-enhanced-not-selected");
+    }
+    if !settings.threat_cloud_consent.allows_enhanced_lookup() {
+        return Err("threat-cloud-consent-required");
+    }
+    if let Some(hash) = file_sha256 {
+        if !is_sha256_hex(hash) {
+            return Err("threat-file-hash-invalid");
+        }
+        return Ok(EnhancedThreatQuery {
+            kind: EnhancedThreatQueryKind::FileHashPrefix,
+            hash_prefix_hex: hash[..8].to_string(),
+        });
+    }
+    let host = subject_url
+        .and_then(host_of_url)
+        .ok_or("threat-subject-host-invalid")?;
+    Ok(EnhancedThreatQuery {
+        kind: EnhancedThreatQueryKind::HostHashPrefix,
+        hash_prefix_hex: sha256_hex(host.as_bytes())[..8].to_string(),
+    })
+}
+
+#[cfg(test)]
+mod drm_threat_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    // مفتاح اختبار حتمي فقط (نفس مفتاح اختبارات
+    // عميل تحديث نظيرنا)، لا مفتاح إنتاج ولا
+    // مفتاح Brave/Google؛ المانيفستات موقّعة به
+    // مسبقًا لأن توقيع Ed25519 ليس تبعية مباشرة
+    // لهذا الكريت، والتحقق نفسه حقيقي كامل.
+    const TEST_PUBKEY_HEX: &str =
+        "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+    const GOOD_MANIFEST: &str = "{\"schema\":1,\"product\":\"onyx-rust\",\"channel\":\"threat-list\",\"version\":\"3.0\",\"sequence\":10,\"expires_at\":2000000000,\"artifacts\":[{\"platform\":\"threat-list\",\"arch\":\"any\",\"file_name\":\"threat-list.txt\",\"sha256\":\"29f8224e7282d8147ef807712f36aef5fb93fb45ebb8900be2bb86ac5d2d6aa0\",\"size\":143}]}";
+    const GOOD_SIG: &str = "9083346488290a2b1bfff735d7bdfdc71bc5086849dc52f040fc07eabc5a42b5a39283a480cd0def1afc1a74f610b1bc6ba2b6077ed92cd3f17ccf60dfbef400";
+    const REPLAY_MANIFEST: &str = "{\"schema\":1,\"product\":\"onyx-rust\",\"channel\":\"threat-list\",\"version\":\"2.0\",\"sequence\":9,\"expires_at\":2000000000,\"artifacts\":[{\"platform\":\"threat-list\",\"arch\":\"any\",\"file_name\":\"threat-list.txt\",\"sha256\":\"db664d2adba6237627d914ecaaa2e088830c35580c6c22101f812e30f443e0a4\",\"size\":125}]}";
+    const REPLAY_SIG: &str = "31c23f0799b4bab449897c68712ebea22bc720a60854ed80008a9ae4c7bf55b3eb2a8b9a41990d793581a2d3ce0f4408419bfac5c0e619f8cb8c0312ecacfa07";
+    const EXPIRED_MANIFEST: &str = "{\"schema\":1,\"product\":\"onyx-rust\",\"channel\":\"threat-list\",\"version\":\"3.0\",\"sequence\":11,\"expires_at\":1000,\"artifacts\":[{\"platform\":\"threat-list\",\"arch\":\"any\",\"file_name\":\"threat-list.txt\",\"sha256\":\"29f8224e7282d8147ef807712f36aef5fb93fb45ebb8900be2bb86ac5d2d6aa0\",\"size\":143}]}";
+    const EXPIRED_SIG: &str = "4291155cfc9efab994d43e3a774e984bab2f1e6ac44df42d2948b3189fb45d9eeb77c8652e1fcd3675aa2ee12611e8682af0984e3b8a5e4bcce273cf2381e600";
+    const WRONG_CHANNEL_MANIFEST: &str = "{\"schema\":1,\"product\":\"onyx-rust\",\"channel\":\"other\",\"version\":\"3.0\",\"sequence\":12,\"expires_at\":2000000000,\"artifacts\":[{\"platform\":\"threat-list\",\"arch\":\"any\",\"file_name\":\"threat-list.txt\",\"sha256\":\"29f8224e7282d8147ef807712f36aef5fb93fb45ebb8900be2bb86ac5d2d6aa0\",\"size\":143}]}";
+    const WRONG_CHANNEL_SIG: &str = "67fb44dace5331ec57881a3cbeb3b9c2c8c6f83b46f4d87eca458c61a5f28706b877760f7f1ca06e44937eb5ee82ca9bf7b0bd6ce56c5f42adef0223b24e080b";
+
+    fn list3() -> String {
+        format!(
+            "# onyx-threat-list v1\nversion: 3\nexpires: 2000000000\nsha256:{}\nhost:evil.example\n",
+            "a".repeat(64)
+        )
+    }
+
+    fn test_pubkey() -> [u8; 32] {
+        let mut key = [0u8; 32];
+        for (i, byte) in key.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&TEST_PUBKEY_HEX[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        key
+    }
+
+    fn config() -> ThreatSourceConfig {
+        ThreatSourceConfig {
+            base_url: "https://threat.onyx.example/".to_string(),
+            channel: "threat-list".to_string(),
+            public_key: test_pubkey(),
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingTransport {
+        files: HashMap<String, Vec<u8>>,
+        calls: Vec<String>,
+    }
+
+    impl CountingTransport {
+        fn serving(manifest: &str, sig: &str, payload: &[u8]) -> Self {
+            let base = "https://threat.onyx.example";
+            let mut files = HashMap::new();
+            files.insert(
+                format!("{base}/manifest.json"),
+                manifest.as_bytes().to_vec(),
+            );
+            files.insert(
+                format!("{base}/manifest.json.sig"),
+                format!("{sig}\n").into_bytes(),
+            );
+            files.insert(format!("{base}/threat-list.txt"), payload.to_vec());
+            CountingTransport {
+                files,
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl ThreatTransport for CountingTransport {
+        fn get(&mut self, url: &str, max_bytes: u64) -> Result<Vec<u8>, &'static str> {
+            self.calls.push(url.to_string());
+            match self.files.get(url) {
+                Some(bytes) if bytes.len() as u64 <= max_bytes => Ok(bytes.clone()),
+                Some(_) => Err("threat-fetch-oversize"),
+                None => Err("threat-fetch-failed"),
+            }
+        }
+    }
+
+    fn temp_profile(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("onyx-drm-threat-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn consented() -> GateSettings {
+        GateSettings {
+            threat_cloud_consent: ThreatCloudConsent::ListDownload,
+            ..GateSettings::default()
+        }
+    }
+
+    #[test]
+    fn drm_plan_brave_defaults_tor_platform_and_license_gates() {
+        let absent = CdmProbe::Absent {
+            gate: CapabilityGate::NeedsOwnService,
+        };
+        let defaults = GateSettings::default();
+        // افتراضي الأصل: مطفأ + سؤال، فطلب بلا جلب.
+        let out = drm_cdm_plan(
+            &defaults,
+            false,
+            CdmPlatform::WindowsX64,
+            WidevineLicenseState::LicensedWithVmp,
+            &absent,
+        );
+        assert_eq!(out.plan, DrmCdmPlan::ShowOptInPrompt);
+        assert!(!out.component_update_may_run);
+        // «لا تسأل مجددًا» وTor وLinux غير x64: لا طلب.
+        let dont_ask = GateSettings {
+            ask_widevine_install: false,
+            ..defaults
+        };
+        assert_eq!(
+            drm_cdm_plan(
+                &dont_ask,
+                false,
+                CdmPlatform::WindowsX64,
+                WidevineLicenseState::LicensedWithVmp,
+                &absent
+            )
+            .plan,
+            DrmCdmPlan::BlockedDontAskAgain
+        );
+        let opted = GateSettings {
+            widevine_opted_in: true,
+            ..defaults
+        };
+        assert_eq!(
+            drm_cdm_plan(
+                &opted,
+                true,
+                CdmPlatform::WindowsX64,
+                WidevineLicenseState::LicensedWithVmp,
+                &absent
+            )
+            .plan,
+            DrmCdmPlan::BlockedTorProfile
+        );
+        assert_eq!(
+            drm_cdm_plan(
+                &defaults,
+                false,
+                CdmPlatform::LinuxArm64,
+                WidevineLicenseState::LicensedWithoutVmp,
+                &absent
+            )
+            .plan,
+            DrmCdmPlan::BlockedUnsupportedPlatform
+        );
+        // موافقة بلا ترخيص رسمي: لا جلب ولا بديل.
+        let out = drm_cdm_plan(
+            &opted,
+            false,
+            CdmPlatform::WindowsX64,
+            WidevineLicenseState::NotLicensed,
+            &absent,
+        );
+        assert_eq!(out.plan, DrmCdmPlan::NeedsOfficialLicense);
+        assert!(!out.component_update_may_run);
+        // Windows بلا VMP لا يكفي، وLinux بلا VMP يكفي.
+        assert_eq!(
+            drm_cdm_plan(
+                &opted,
+                false,
+                CdmPlatform::WindowsX64,
+                WidevineLicenseState::LicensedWithoutVmp,
+                &absent
+            )
+            .plan,
+            DrmCdmPlan::NeedsVmpCertification
+        );
+        let out = drm_cdm_plan(
+            &opted,
+            false,
+            CdmPlatform::LinuxX64,
+            WidevineLicenseState::LicensedWithoutVmp,
+            &absent,
+        );
+        assert_eq!(out.plan, DrmCdmPlan::NeedsOfficialCdmInstall);
+        assert!(out.component_update_may_run && out.restart_required);
+        let out = drm_cdm_plan(
+            &opted,
+            false,
+            CdmPlatform::WindowsX64,
+            WidevineLicenseState::LicensedWithVmp,
+            &absent,
+        );
+        assert!(out.component_update_may_run && !out.restart_required);
+        // موجود محليًا وحده لا يصنع تشغيلًا مدّعى.
+        let present = CdmProbe::PresentUnverified {
+            version: "4.10.0.0".to_string(),
+            lib_path: PathBuf::from("/profile/WidevineCdm/lib"),
+            lib_size: 8192,
+            lib_sha256: "b".repeat(64),
+            gate: CapabilityGate::PendingHost,
+        };
+        let out = drm_cdm_plan(
+            &opted,
+            false,
+            CdmPlatform::WindowsX64,
+            WidevineLicenseState::LicensedWithVmp,
+            &present,
+        );
+        assert_eq!(out.plan, DrmCdmPlan::PendingHostRegistration);
+        assert_eq!(out.defect, CDM_PRESENT_DEFECT);
+    }
+
+    #[test]
+    fn threat_update_zero_requests_before_consent_or_valid_source() {
+        let profile = temp_profile("consent");
+        let payload = list3();
+        // بلا موافقة: صفر طلبات رغم مصدر سليم.
+        let mut transport = CountingTransport::serving(GOOD_MANIFEST, GOOD_SIG, payload.as_bytes());
+        let out = update_threat_list(
+            &GateSettings::default(),
+            Some(&config()),
+            Some(&mut transport),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.action, "needs-consent");
+        assert!(transport.calls.is_empty());
+        // حماية مطفأة بالإعداد: صفر طلبات ولو وافقت.
+        let off = GateSettings {
+            safe_browsing_mode: SafeBrowsingMode::Off,
+            ..consented()
+        };
+        let out = update_threat_list(&off, Some(&config()), Some(&mut transport), &profile, 1_000);
+        assert_eq!(out.reason, "threat-protection-off-by-setting");
+        assert!(transport.calls.is_empty());
+        // بلا مصدر مضبوط: بوابة خدمة، لا وجهة مخترعة.
+        let out = update_threat_list(&consented(), None, Some(&mut transport), &profile, 1_000);
+        assert_eq!(out.action, "needs-own-service");
+        assert!(transport.calls.is_empty());
+        // مضيف ممنوع ومفتاح صفري: رفض قبل أي طلب.
+        let mut bad = config();
+        bad.base_url = "https://sub.brave.com/".to_string();
+        let out = update_threat_list(
+            &consented(),
+            Some(&bad),
+            Some(&mut transport),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.reason, "threat-source-endpoint-invalid");
+        let mut bad = config();
+        bad.public_key = [0u8; 32];
+        let out = update_threat_list(
+            &consented(),
+            Some(&bad),
+            Some(&mut transport),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.reason, "threat-source-key-not-configured");
+        assert!(transport.calls.is_empty());
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn threat_update_installs_signed_and_rejects_replay_tamper_expiry_channel() {
+        let profile = temp_profile("install");
+        let payload = list3();
+        let mut transport = CountingTransport::serving(GOOD_MANIFEST, GOOD_SIG, payload.as_bytes());
+        let out = update_threat_list(
+            &consented(),
+            Some(&config()),
+            Some(&mut transport),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.action, "installed", "{out:?}");
+        assert_eq!(out.sequence, Some(10));
+        assert_eq!(out.list_version, Some(3));
+        assert_eq!(
+            std::fs::read_to_string(profile.join("threat-list.txt")).unwrap(),
+            payload
+        );
+        // تكرار الحالي: محدّث بلا جلب حمولة.
+        transport.calls.clear();
+        let out = update_threat_list(
+            &consented(),
+            Some(&config()),
+            Some(&mut transport),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.action, "up-to-date");
+        assert_eq!(transport.calls.len(), 2);
+        // إعادة مانيفست أقدم موقّع: رفض والقائمة كما هي.
+        let list2 = format!(
+            "# onyx-threat-list v1\nversion: 2\nexpires: 2000000000\nsha256:{}\n",
+            "a".repeat(64)
+        );
+        let mut replay = CountingTransport::serving(REPLAY_MANIFEST, REPLAY_SIG, list2.as_bytes());
+        let out = update_threat_list(
+            &consented(),
+            Some(&config()),
+            Some(&mut replay),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.reason, "threat-manifest-replay-rejected");
+        assert_eq!(
+            std::fs::read_to_string(profile.join("threat-list.txt")).unwrap(),
+            payload
+        );
+        // عبث بايت في المانيفست: توقيع فاسد.
+        let tampered = GOOD_MANIFEST.replacen("\"sequence\":10", "\"sequence\":19", 1);
+        let mut bad = CountingTransport::serving(&tampered, GOOD_SIG, payload.as_bytes());
+        let out = update_threat_list(
+            &consented(),
+            Some(&config()),
+            Some(&mut bad),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.reason, "threat-manifest-bad-signature");
+        // منتهٍ وقناة غلط: رفض رغم صحة التوقيع.
+        let mut expired =
+            CountingTransport::serving(EXPIRED_MANIFEST, EXPIRED_SIG, payload.as_bytes());
+        let out = update_threat_list(
+            &consented(),
+            Some(&config()),
+            Some(&mut expired),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.reason, "threat-manifest-expired");
+        let mut wrong = CountingTransport::serving(
+            WRONG_CHANNEL_MANIFEST,
+            WRONG_CHANNEL_SIG,
+            payload.as_bytes(),
+        );
+        let out = update_threat_list(
+            &consented(),
+            Some(&config()),
+            Some(&mut wrong),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.reason, "threat-manifest-channel-mismatch");
+        let _ = std::fs::remove_dir_all(&profile);
+
+        // حمولة معبوثة بنفس الحجم في بروفايل جديد: بصمة.
+        let profile = temp_profile("payload");
+        let evil = payload.replacen("evil.example", "evil.examplf", 1);
+        assert_eq!(evil.len(), payload.len());
+        let mut transport = CountingTransport::serving(GOOD_MANIFEST, GOOD_SIG, evil.as_bytes());
+        let out = update_threat_list(
+            &consented(),
+            Some(&config()),
+            Some(&mut transport),
+            &profile,
+            1_000,
+        );
+        assert_eq!(out.reason, "threat-payload-sha256-mismatch");
+        assert!(!profile.join("threat-list.txt").exists());
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn enhanced_query_needs_mode_and_consent_and_minimizes_data() {
+        let defaults = GateSettings::default();
+        assert_eq!(
+            defaults.threat_cloud_consent,
+            ThreatCloudConsent::NotGranted
+        );
+        assert!(!defaults.safe_browsing_extended_reporting);
+        assert!(!defaults.safe_browsing_deep_scanning);
+        // حتى بروفايل يطلب تقارير موسعة لا يفعّلها.
+        let parsed = GateSettings::parse_profile(
+            "onyx.gates.safe_browsing=enhanced\n\
+             onyx.gates.threat_cloud_consent=enhanced\n\
+             onyx.gates.safe_browsing_extended_reporting=true\n",
+        );
+        assert!(parsed.safe_browsing_extended_reporting);
+        assert!(!parsed.extended_reporting_effective());
+        assert_eq!(
+            enhanced_threat_query(&defaults, Some("https://evil.example/path?q=1"), None),
+            Err("threat-enhanced-not-selected")
+        );
+        let list_only = GateSettings {
+            safe_browsing_mode: SafeBrowsingMode::Enhanced,
+            threat_cloud_consent: ThreatCloudConsent::ListDownload,
+            ..defaults
+        };
+        assert_eq!(
+            enhanced_threat_query(&list_only, Some("https://evil.example/path"), None),
+            Err("threat-cloud-consent-required")
+        );
+        // بادئة 4 بايتات وحدها: لا مضيف ولا مسار فيها.
+        let query =
+            enhanced_threat_query(&parsed, Some("https://evil.example/path?q=secret"), None)
+                .unwrap();
+        assert_eq!(query.kind, EnhancedThreatQueryKind::HostHashPrefix);
+        assert_eq!(query.hash_prefix_hex.len(), 8);
+        assert!(!query.hash_prefix_hex.contains("evil"));
+        let hash = "c".repeat(64);
+        let query = enhanced_threat_query(&parsed, None, Some(&hash)).unwrap();
+        assert_eq!(query.hash_prefix_hex, "cccccccc");
     }
 }
 
@@ -1085,11 +2268,16 @@ pub fn inspect_pdf(bytes: &[u8]) -> Option<PdfInfo> {
     // الترويسة قد تسبقها بايتات قليلة بمواصفة PDF.
     let head = &bytes[..bytes.len().min(1024)];
     let header_at = head.windows(5).position(|w| w == b"%PDF-")?;
-    let version_bytes = &head[header_at + 5..(header_at + 8).min(head.len())];
-    let version = std::str::from_utf8(version_bytes).ok()?.to_string();
-    if !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+    // إصدار صارم `رقم.رقم` كاملًا داخل الترويسة:
+    // `...`/`1..`/مقطوع عند حد 1024 لا يمر (TEAM12).
+    let version_bytes = head.get(header_at + 5..header_at + 8)?;
+    if !(version_bytes[0].is_ascii_digit()
+        && version_bytes[1] == b'.'
+        && version_bytes[2].is_ascii_digit())
+    {
         return None;
     }
+    let version = std::str::from_utf8(version_bytes).ok()?.to_string();
     let tail = &bytes[bytes.len().saturating_sub(2048)..];
     if !tail.windows(5).any(|w| w == b"%%EOF") {
         return None;
@@ -1574,8 +2762,10 @@ impl UpdateManifest {
             || payload_path.len() > 256
             || payload_path.starts_with('/')
             || payload_path.contains("://")
-            || payload_path.contains('\\')
-            || payload_path.split('/').any(|p| p == ".." || p.is_empty())
+            || payload_path.contains(['\\', ':', '%', '?', '#'])
+            || payload_path
+                .split('/')
+                .any(|p| p == ".." || p == "." || p.is_empty())
         {
             return Err("update-manifest-payload-path-invalid");
         }
@@ -1649,11 +2839,266 @@ impl UpdateTransport for LocalDirTransport {
         if !real.starts_with(&root_real) {
             return Err("update-fetch-path-escape");
         }
-        let bytes = std::fs::read(&real).map_err(|_| "update-fetch-unreadable")?;
-        if bytes.len() > max_bytes {
+        // قراءة محدودة/ملف عادي (TEAM12): مرآة فيها
+        // ملف عملاق لا تُقرأ كاملة قبل رفض الحجم.
+        match read_regular_file_bounded(&real, max_bytes as u64) {
+            Some(bytes) => Ok(bytes),
+            None => {
+                if std::fs::metadata(&real)
+                    .map(|m| m.is_file() && m.len() > max_bytes as u64)
+                    .unwrap_or(false)
+                {
+                    Err("update-fetch-oversize")
+                } else {
+                    Err("update-fetch-unreadable")
+                }
+            }
+        }
+    }
+}
+
+/// هل الوجهة HTTP على loopback وحده (النقل الشبكي
+/// الوحيد المنفذ محليًا الآن)؟ تحقق الوجهة الكامل
+/// أولًا فلا وجهة Brave/Google ولا http بعيد.
+pub fn is_loopback_http_endpoint(url: &str) -> bool {
+    if validate_update_endpoint(url).is_err() {
+        return false;
+    }
+    let Some((scheme, _)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    // validate يرفض http لغير loopback أصلًا؛ هذا
+    // تأكيد ثانٍ صريح على المضيف المحلَّل نصيًا.
+    match host_of_url(url) {
+        Some(host) => {
+            host == "localhost"
+                || host == "::1"
+                || host
+                    .parse::<std::net::Ipv4Addr>()
+                    .map(|ip| ip.is_loopback())
+                    .unwrap_or(false)
+        }
+        None => false,
+    }
+}
+
+/// نقل تحديث شبكي حقيقي بمقبس TCP لكن **loopback
+/// وحده** (TEAM12): لمرآة/خدمة محلية على الجهاز
+/// نفسه واختبار خط الجلب كاملًا على سلك فعلي.
+/// HTTPS لخدمة مقابلنا المنشورة ما زال غائبًا
+/// (`update-transport-https-not-implemented`) فلا
+/// ادعاء مصدر سحابي. فشل مغلق صارم:
+/// - حل الاسم يجب أن يعطي عناوين loopback كلها
+///   (لا DNS rebinding لعنوان خارجي)، والاتصال
+///   بالعنوان المحلَّل مباشرة.
+/// - لا إعادة توجيه (غير 200 رفض)، لا chunked،
+///   لا ترميز محتوى، `Content-Length` واحد إلزامي
+///   ضمن السقف قبل قراءة الجسم، وترويسات بسقف.
+/// - مهلات اتصال/قراءة/كتابة، ومسار بلا ترميز
+///   مئوي هارب (`%2e/%2f/%5c/%00`).
+#[derive(Debug, Clone, Copy)]
+pub struct LoopbackHttpTransport {
+    pub connect_timeout: std::time::Duration,
+    pub io_timeout: std::time::Duration,
+}
+
+impl Default for LoopbackHttpTransport {
+    fn default() -> Self {
+        LoopbackHttpTransport {
+            connect_timeout: std::time::Duration::from_secs(5),
+            io_timeout: std::time::Duration::from_secs(10),
+        }
+    }
+}
+
+const UPDATE_HTTP_HEADER_MAX_BYTES: usize = 16 * 1024;
+
+impl UpdateTransport for LoopbackHttpTransport {
+    fn fetch(&mut self, url: &str, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
+        use std::io::{Read as _, Write as _};
+        validate_update_endpoint(url)?;
+        let (scheme, rest) = url.split_once("://").ok_or("update-endpoint-invalid")?;
+        if scheme.eq_ignore_ascii_case("https") {
+            return Err("update-transport-https-not-implemented");
+        }
+        if !is_loopback_http_endpoint(url) {
+            return Err("update-transport-loopback-only");
+        }
+        let (authority, path) = match rest.split_once('/') {
+            Some((authority, tail)) => (authority, format!("/{tail}")),
+            None => (rest, "/".to_string()),
+        };
+        if authority.is_empty()
+            || path.contains(['\\', '#'])
+            || path.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("update-endpoint-invalid");
+        }
+        // ترميز مئوي: صالح الشكل وحده، ولا هروب
+        // نقطة/شرطة/صفر يبدّل المسار عند الخادم.
+        let path_bytes = path.as_bytes();
+        let mut i = 0;
+        while i < path_bytes.len() {
+            if path_bytes[i] == b'%' {
+                let hex = path.get(i + 1..i + 3).ok_or("update-endpoint-invalid")?;
+                let value = u8::from_str_radix(hex, 16).map_err(|_| "update-endpoint-invalid")?;
+                if matches!(value, 0x00 | b'.' | b'/' | b'\\') {
+                    return Err("update-endpoint-invalid");
+                }
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        let host = host_of_url(url).ok_or("update-endpoint-invalid")?;
+        let port: u16 = {
+            // منفذ صريح من authority (IPv6 بأقواس).
+            let tail = if let Some(inner) = authority.strip_prefix('[') {
+                inner.split_once(']').map(|(_, t)| t).unwrap_or("")
+            } else {
+                authority
+                    .rsplit_once(':')
+                    .map(|(_, p)| p)
+                    .map(|p| {
+                        // لا منفذ إن كان ما بعد النقطتين
+                        // جزءًا من مضيف بلا منفذ أصلًا:
+                        // host_of_url تحقق من الشكل.
+                        if authority.matches(':').count() == 1 {
+                            p
+                        } else {
+                            ""
+                        }
+                    })
+                    .unwrap_or("")
+            };
+            let tail = tail.strip_prefix(':').unwrap_or(tail);
+            if tail.is_empty() {
+                80
+            } else {
+                tail.parse::<u16>().map_err(|_| "update-endpoint-invalid")?
+            }
+        };
+        // حلّ محصور: كل العناوين loopback وإلا رفض،
+        // فاسم محلي مُعاد ربطه لخارج الجهاز لا يمر.
+        let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port)
+            .to_socket_addrs_wrap()
+            .ok_or("update-fetch-connect-failed")?;
+        if addrs.is_empty() || !addrs.iter().all(|a| a.ip().is_loopback()) {
+            return Err("update-transport-loopback-only");
+        }
+        let mut stream = None;
+        for addr in &addrs {
+            if let Ok(s) = std::net::TcpStream::connect_timeout(addr, self.connect_timeout) {
+                stream = Some(s);
+                break;
+            }
+        }
+        let mut stream = stream.ok_or("update-fetch-connect-failed")?;
+        stream
+            .set_read_timeout(Some(self.io_timeout))
+            .map_err(|_| "update-fetch-connect-failed")?;
+        stream
+            .set_write_timeout(Some(self.io_timeout))
+            .map_err(|_| "update-fetch-connect-failed")?;
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\n\
+             User-Agent: ONYX-RUST-update/1\r\nAccept: */*\r\n\
+             Connection: close\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|_| "update-fetch-io-failed")?;
+        // ترويسات بسقف، بايتًا حتى نهاية CRLFCRLF.
+        let mut raw = Vec::with_capacity(4096);
+        let mut byte = [0u8; 1];
+        let header_end = loop {
+            if raw.len() > UPDATE_HTTP_HEADER_MAX_BYTES {
+                return Err("update-fetch-headers-oversize");
+            }
+            let n = stream
+                .read(&mut byte)
+                .map_err(|_| "update-fetch-io-failed")?;
+            if n == 0 {
+                return Err("update-fetch-io-failed");
+            }
+            raw.push(byte[0]);
+            if raw.ends_with(b"\r\n\r\n") {
+                break raw.len();
+            }
+        };
+        let header_text =
+            std::str::from_utf8(&raw[..header_end]).map_err(|_| "update-fetch-http-invalid")?;
+        let mut lines = header_text.lines();
+        let status_line = lines.next().ok_or("update-fetch-http-invalid")?;
+        let mut status_parts = status_line.split_whitespace();
+        let version = status_parts.next().unwrap_or("");
+        let status: u32 = status_parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or("update-fetch-http-invalid")?;
+        if version != "HTTP/1.1" && version != "HTTP/1.0" {
+            return Err("update-fetch-http-invalid");
+        }
+        if status != 200 {
+            // تحويل أو خطأ: لا اتباع، لا جسم يُقرأ.
+            return Err("update-fetch-http-status");
+        }
+        let mut content_length: Option<usize> = None;
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            let (name, value) = line.split_once(':').ok_or("update-fetch-http-invalid")?;
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            match name.as_str() {
+                "content-length" => {
+                    let parsed: usize = value.parse().map_err(|_| "update-fetch-http-invalid")?;
+                    if content_length.is_some_and(|prev| prev != parsed) {
+                        return Err("update-fetch-http-invalid");
+                    }
+                    content_length = Some(parsed);
+                }
+                "transfer-encoding" => return Err("update-fetch-chunked-unsupported"),
+                "content-encoding" if !value.eq_ignore_ascii_case("identity") => {
+                    return Err("update-fetch-encoding-unsupported")
+                }
+                "location" => return Err("update-fetch-redirect-rejected"),
+                _ => {}
+            }
+        }
+        let content_length = content_length.ok_or("update-fetch-http-invalid")?;
+        if content_length > max_bytes {
             return Err("update-fetch-oversize");
         }
-        Ok(bytes)
+        let mut body = vec![0u8; content_length];
+        stream
+            .read_exact(&mut body)
+            .map_err(|_| "update-fetch-io-failed")?;
+        // بايتات زائدة بعد الجسم المعلن: رد ملتبس يرفض.
+        let mut extra = [0u8; 1];
+        match stream.read(&mut extra) {
+            Ok(0) => Ok(body),
+            Ok(_) => Err("update-fetch-http-invalid"),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(body),
+            Err(_) => Err("update-fetch-io-failed"),
+        }
+    }
+}
+
+/// غلاف صغير لحل الأسماء حتى يبقى خطأ الحل سببًا
+/// ثابتًا واحدًا عند المنادي.
+trait ToSocketAddrsWrap {
+    fn to_socket_addrs_wrap(&self) -> Option<Vec<std::net::SocketAddr>>;
+}
+
+impl ToSocketAddrsWrap for (&str, u16) {
+    fn to_socket_addrs_wrap(&self) -> Option<Vec<std::net::SocketAddr>> {
+        use std::net::ToSocketAddrs as _;
+        self.to_socket_addrs().ok().map(|it| it.collect())
     }
 }
 
@@ -1699,7 +3144,8 @@ impl UpdateOutcome {
 }
 
 fn installed_version(profile_dir: &Path, kind: UpdateKind) -> Option<(String, String)> {
-    let text = std::fs::read_to_string(profile_dir.join(kind.sidecar_name())).ok()?;
+    let bytes = read_regular_file_bounded(&profile_dir.join(kind.sidecar_name()), 4096)?;
+    let text = String::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
     let version = lines.next()?.trim().to_string();
     let sha = lines.next()?.trim().to_string();
@@ -1833,6 +3279,18 @@ fn install_component(
         .ok_or("update-manifest-component-name-invalid")?;
     let dir = profile_dir.join("components").join(name);
     std::fs::create_dir_all(&dir).map_err(|_| "update-install-write-failed")?;
+    // مجلد مكوّن مزروع كرابط لخارج البروفايل لا
+    // تُكتب الحمولة عبره (TEAM12).
+    let (Ok(dir_real), Ok(profile_real)) = (
+        std::fs::canonicalize(&dir),
+        std::fs::canonicalize(profile_dir),
+    ) else {
+        return Err("update-install-write-failed");
+    };
+    if !dir_real.starts_with(&profile_real) {
+        return Err("update-install-path-escape");
+    }
+    let dir = dir_real;
     write_atomic_bytes(&dir.join("payload.bin"), payload)
         .map_err(|_| "update-install-write-failed")?;
     let sidecar = serde_json::json!({
@@ -1905,9 +3363,27 @@ pub fn fetch_and_install_update(
             _ => {}
         }
     }
-    let payload_url = match endpoint.rfind('/') {
-        Some(at) => format!("{}/{}", &endpoint[..at], manifest.payload_path),
-        None => return rejected("update-endpoint-invalid"),
+    // حمولة شقيقة المانيفست: مسار الوجهة يجب أن
+    // يحمل ملف مانيفست فعلًا؛ وجهة جذر بلا مسار
+    // (`https://host`) لا تخترع `https:/payload`.
+    let payload_url = {
+        let Some((scheme, rest)) = endpoint.split_once("://") else {
+            return rejected("update-endpoint-invalid");
+        };
+        let Some((authority, path)) = rest.split_once('/') else {
+            return rejected("update-endpoint-invalid");
+        };
+        if authority.is_empty() || path.is_empty() || path.ends_with('/') {
+            return rejected("update-endpoint-invalid");
+        }
+        match path.rfind('/') {
+            Some(at) => format!(
+                "{scheme}://{authority}/{}/{}",
+                &path[..at],
+                manifest.payload_path
+            ),
+            None => format!("{scheme}://{authority}/{}", manifest.payload_path),
+        }
     };
     if let Err(reason) = validate_update_endpoint(&payload_url) {
         return rejected(reason);
@@ -2798,6 +4274,329 @@ mod update_tests {
     }
 }
 
+#[cfg(test)]
+mod team12_tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("onyx-team12-gates-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn http_response(status: &str, headers: &[(&str, String)], body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {status}\r\n").into_bytes();
+        for (name, value) in headers {
+            out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+        }
+        out.extend_from_slice(b"Connection: close\r\n\r\n");
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn http_ok(body: &[u8]) -> Vec<u8> {
+        http_response(
+            "200 OK",
+            &[("Content-Length", body.len().to_string())],
+            body,
+        )
+    }
+
+    /// خادم loopback حقيقي بعدد اتصالات معلوم:
+    /// يرد بمسار الطلب ويسجل المسارات المطلوبة.
+    fn loopback_server(
+        routes: Vec<(&'static str, Vec<u8>)>,
+        connections: usize,
+    ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..connections {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap() == 0 {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let path = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                paths.push(path.clone());
+                let response = routes
+                    .iter()
+                    .find(|(route, _)| *route == path)
+                    .map(|(_, response)| response.clone())
+                    .unwrap_or_else(|| {
+                        http_response("404 Not Found", &[("Content-Length", "0".into())], b"")
+                    });
+                stream.write_all(&response).unwrap();
+            }
+            paths
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn loopback_http_installs_verified_blocklist_over_real_socket() {
+        let profile = temp_dir("loopback-profile");
+        let payload = format!("{}\n", "a".repeat(32));
+        let manifest = serde_json::json!({
+            "kind": "extension-blocklist",
+            "version": "1.0.0",
+            "issued_unix": 1_000,
+            "expires_unix": 9_999_999,
+            "payload_path": "blocklist.txt",
+            "payload_sha256": sha256_hex(payload.as_bytes()),
+            "payload_size": payload.len(),
+        })
+        .to_string();
+        let (port, server) = loopback_server(
+            vec![
+                ("/extension-blocklist.json", http_ok(manifest.as_bytes())),
+                ("/blocklist.txt", http_ok(payload.as_bytes())),
+            ],
+            2,
+        );
+        let endpoint = format!("http://127.0.0.1:{port}/extension-blocklist.json");
+        let mut transport = LoopbackHttpTransport::default();
+        let out = fetch_and_install_update(
+            UpdateKind::ExtensionBlocklist,
+            Some(&endpoint),
+            Some(&mut transport),
+            &profile,
+            2_000,
+        );
+        assert!(matches!(out, UpdateOutcome::Installed { .. }), "{out:?}");
+        assert_eq!(
+            std::fs::read_to_string(profile.join("extension-blocklist.txt")).unwrap(),
+            payload
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["/extension-blocklist.json", "/blocklist.txt"]
+        );
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn loopback_http_fails_closed_on_redirect_chunked_oversize_https() {
+        let (port, server) = loopback_server(
+            vec![
+                (
+                    "/redirect.json",
+                    http_response(
+                        "302 Found",
+                        &[
+                            ("Location", "https://brave.com/x".to_string()),
+                            ("Content-Length", "0".to_string()),
+                        ],
+                        b"",
+                    ),
+                ),
+                (
+                    "/chunked.json",
+                    http_response(
+                        "200 OK",
+                        &[("Transfer-Encoding", "chunked".to_string())],
+                        b"0\r\n\r\n",
+                    ),
+                ),
+                (
+                    "/oversize.json",
+                    http_response("200 OK", &[("Content-Length", "999999".to_string())], b""),
+                ),
+            ],
+            3,
+        );
+        let mut transport = LoopbackHttpTransport::default();
+        for (path, want) in [
+            ("redirect.json", "update-fetch-http-status"),
+            ("chunked.json", "update-fetch-chunked-unsupported"),
+            ("oversize.json", "update-fetch-oversize"),
+        ] {
+            let url = format!("http://127.0.0.1:{port}/{path}");
+            assert_eq!(transport.fetch(&url, 1024), Err(want), "{path}");
+        }
+        server.join().unwrap();
+        // بلا مقبس أصلًا: HTTPS غير منفذ، http بعيد
+        // ووجهة Brave ومسار هارب مرفوضة قبل الاتصال.
+        assert_eq!(
+            transport.fetch("https://updates.onyx.example/m.json", 1024),
+            Err("update-transport-https-not-implemented")
+        );
+        assert_eq!(
+            transport.fetch("http://example.com/m.json", 1024),
+            Err("update-endpoint-not-secure")
+        );
+        assert_eq!(
+            transport.fetch("https://brave.com/m.json", 1024),
+            Err("update-endpoint-forbidden-destination")
+        );
+        assert_eq!(
+            transport.fetch(&format!("http://127.0.0.1:{port}/%2e%2e/m.json"), 1024),
+            Err("update-endpoint-invalid")
+        );
+        assert!(is_loopback_http_endpoint(&format!(
+            "http://localhost:{port}/m.json"
+        )));
+        assert!(!is_loopback_http_endpoint(
+            "https://updates.onyx.example/m.json"
+        ));
+    }
+
+    #[test]
+    fn threat_head_without_full_hash_never_allows_or_clears() {
+        let content = b"full file content for allowlist";
+        let list = LocalThreatList::parse(&format!(
+            "version: 1\nexpires: 9999999\nallow-sha256:{}\n",
+            sha256_hex(content)
+        ))
+        .unwrap();
+        // رأس وحده: لا سماح بقائمة طازجة ولا لا-إشارة.
+        let verdict = assess_local_threat_head(
+            "https://files.example/doc.txt",
+            "doc.txt",
+            Some(&content[..8]),
+            None,
+            Some(&list),
+            1_000,
+        );
+        assert_eq!(verdict.action, LocalThreatAction::UnknownNeverSafe);
+        assert!(verdict
+            .reasons
+            .contains(&ThreatReason::ContentTooLargeToHash));
+        assert_eq!(verdict.sha256, None);
+        // بصمة كاملة صالحة من تدفق: السماح يعمل.
+        let verdict = assess_local_threat_head(
+            "https://files.example/doc.txt",
+            "doc.txt",
+            Some(&content[..8]),
+            Some(&sha256_hex(content)),
+            Some(&list),
+            1_000,
+        );
+        assert_eq!(verdict.action, LocalThreatAction::Allowlisted);
+        // بصمة مدّعاة فاسدة الشكل: مجهول لا مطابقة.
+        let verdict = assess_local_threat_head(
+            "https://files.example/doc.txt",
+            "doc.txt",
+            Some(&content[..8]),
+            Some("not-a-hash"),
+            Some(&list),
+            1_000,
+        );
+        assert_eq!(verdict.action, LocalThreatAction::UnknownNeverSafe);
+        // تمويه تنفيذي بالرأس وحده: حجب رغم النقص.
+        let verdict = assess_local_threat_head(
+            "https://files.example/invoice.pdf",
+            "invoice.pdf",
+            Some(b"MZ executable head"),
+            None,
+            Some(&list),
+            1_000,
+        );
+        assert_eq!(verdict.action, LocalThreatAction::Block);
+    }
+
+    #[test]
+    fn bounded_read_and_streamed_hash_reject_oversize() {
+        let dir = temp_dir("bounded");
+        let file = dir.join("data.bin");
+        std::fs::write(&file, vec![7u8; 4096]).unwrap();
+        assert_eq!(
+            read_regular_file_bounded(&file, 4096).map(|b| b.len()),
+            Some(4096)
+        );
+        assert_eq!(read_regular_file_bounded(&file, 4095), None);
+        assert_eq!(read_regular_file_bounded(&dir, 4096), None);
+        let data = vec![9u8; 10_000];
+        let mut cursor = std::io::Cursor::new(data.clone());
+        let streamed = hash_reader_bounded(&mut cursor, 10_000, 16).unwrap();
+        assert_eq!(streamed.sha256, sha256_hex(&data));
+        assert_eq!(streamed.size, 10_000);
+        assert_eq!(streamed.head, vec![9u8; 16]);
+        let mut cursor = std::io::Cursor::new(data);
+        assert_eq!(hash_reader_bounded(&mut cursor, 9_999, 16), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_version_and_manifest_payload_path_are_strict() {
+        for (header, ok) in [
+            ("%PDF-1.7", true),
+            ("%PDF-...", false),
+            ("%PDF-1..", false),
+            ("%PDF-x.y", false),
+        ] {
+            let mut bytes = format!("{header}\n").into_bytes();
+            bytes.resize(64, b' ');
+            bytes.extend_from_slice(b"%%EOF");
+            assert_eq!(inspect_pdf(&bytes).is_some(), ok, "{header}");
+        }
+        for payload_path in [
+            "%2e%2e/escape.bin",
+            "C:/escape.bin",
+            "./x.bin",
+            "x.bin?y",
+            "a//b",
+        ] {
+            let manifest = serde_json::json!({
+                "kind": "component", "version": "1.0.0",
+                "issued_unix": 1_000, "expires_unix": 9_999_999,
+                "payload_path": payload_path,
+                "payload_sha256": "a".repeat(64), "payload_size": 10,
+                "component_name": "dict",
+            });
+            assert_eq!(
+                UpdateManifest::parse(&manifest.to_string(), UpdateKind::Component),
+                Err("update-manifest-payload-path-invalid"),
+                "{payload_path}"
+            );
+        }
+    }
+
+    #[test]
+    fn cdm_manifest_name_strict_and_oversize_rejected() {
+        let profile = temp_dir("cdm-strict");
+        let dir = profile.join("WidevineCdm").join("1.0.0");
+        let lib_dir = dir.join("_platform_specific").join("linux_x64");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let mut lib = vec![0u8; 8192];
+        lib[..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        std::fs::write(lib_dir.join("libwidevinecdm.so"), &lib).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            "{\"name\":\"NotWidevineEvil\",\"version\":\"1.0.0\"}",
+        )
+        .unwrap();
+        match probe_cdm(&profile, CdmPlatform::LinuxX64) {
+            CdmProbe::Invalid { reason, .. } => {
+                assert_eq!(reason, "cdm-manifest-name-mismatch")
+            }
+            other => panic!("expected invalid name, got {other:?}"),
+        }
+        std::fs::write(dir.join("manifest.json"), vec![b'x'; 70 * 1024]).unwrap();
+        match probe_cdm(&profile, CdmPlatform::LinuxX64) {
+            CdmProbe::Invalid { reason, .. } => {
+                assert_eq!(reason, "cdm-manifest-missing-or-oversize")
+            }
+            other => panic!("expected oversize manifest, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+}
+
 // ---------- إعدادات البوابات (SPEC بند 32) ----------
 
 /// إعدادات الأسطح الستة بمعاني Brave الوظيفية
@@ -2837,9 +4636,18 @@ pub struct GateSettings {
     pub widevine_opted_in: bool,
     pub ask_widevine_install: bool,
     pub safe_browsing_mode: SafeBrowsingMode,
+    /// موافقة بيانات مصدر التهديد (TEAM12): لا
+    /// موافقة افتراضيًا فلا طلب شبكي قبل صريحها.
+    pub threat_cloud_consent: ThreatCloudConsent,
+    /// تقارير Safe Browsing الموسعة/Scout: مطفأة
+    /// افتراضيًا كما الأصل، وفعلها الفعلي مطفأ
+    /// دائمًا عندنا (الأصل يمنع خيار تفعيلها).
+    pub safe_browsing_extended_reporting: bool,
+    /// الفحص العميق للتنزيلات: مطفأ افتراضيًا كما
+    /// الأصل، ولا محتوى ملف يُرسل عندنا بأي حال.
+    pub safe_browsing_deep_scanning: bool,
     pub wallet_provider_enabled: bool,
     pub wallet_default_provider: WalletDefaultProvider,
-    pub pdf_viewer_enabled: bool,
     pub pdf_open_behavior: PdfOpenBehavior,
     pub component_updates_enabled: bool,
     pub psst_enabled: bool,
@@ -2851,9 +4659,11 @@ impl Default for GateSettings {
             widevine_opted_in: false,
             ask_widevine_install: true,
             safe_browsing_mode: SafeBrowsingMode::Standard,
+            threat_cloud_consent: ThreatCloudConsent::NotGranted,
+            safe_browsing_extended_reporting: false,
+            safe_browsing_deep_scanning: false,
             wallet_provider_enabled: true,
             wallet_default_provider: WalletDefaultProvider::OnyxWallet,
-            pdf_viewer_enabled: true,
             pdf_open_behavior: PdfOpenBehavior::OpenInBrowser,
             component_updates_enabled: true,
             psst_enabled: true,
@@ -2880,6 +4690,15 @@ impl GateSettings {
                     }
                     ("onyx.gates.safe_browsing", "off") => {
                         settings.safe_browsing_mode = SafeBrowsingMode::Off
+                    }
+                    ("onyx.gates.threat_cloud_consent", "none") => {
+                        settings.threat_cloud_consent = ThreatCloudConsent::NotGranted
+                    }
+                    ("onyx.gates.threat_cloud_consent", "list") => {
+                        settings.threat_cloud_consent = ThreatCloudConsent::ListDownload
+                    }
+                    ("onyx.gates.threat_cloud_consent", "enhanced") => {
+                        settings.threat_cloud_consent = ThreatCloudConsent::EnhancedLookup
                     }
                     ("onyx.gates.wallet_default_provider", "onyx") => {
                         settings.wallet_default_provider = WalletDefaultProvider::OnyxWallet
@@ -2920,8 +4739,13 @@ impl GateSettings {
                         SafeBrowsingMode::Off
                     }
                 }
+                "onyx.gates.safe_browsing_extended_reporting" => {
+                    settings.safe_browsing_extended_reporting = parsed
+                }
+                "onyx.gates.safe_browsing_deep_scanning" => {
+                    settings.safe_browsing_deep_scanning = parsed
+                }
                 "onyx.gates.wallet_provider" => settings.wallet_provider_enabled = parsed,
-                "onyx.gates.pdf_viewer" => settings.pdf_viewer_enabled = parsed,
                 "onyx.gates.component_updates" => settings.component_updates_enabled = parsed,
                 "onyx.gates.psst" => settings.psst_enabled = parsed,
                 _ => {}
@@ -2932,6 +4756,25 @@ impl GateSettings {
 
     pub fn download_protection_enabled(&self) -> bool {
         self.safe_browsing_mode != SafeBrowsingMode::Off
+    }
+
+    /// التقارير الموسعة فعليًا: مطفأة دائمًا كما
+    /// الأصل (خيار تفعيلها ممنوع وتقاريرها محجوبة)،
+    /// فحتى قيمة بروفايل `true` لا ترسل شيئًا.
+    pub fn extended_reporting_effective(&self) -> bool {
+        false
+    }
+
+    /// تحديث قائمة التهديد محترمًا للإعدادات
+    /// والموافقة: بلا موافقة/مصدر لا طلب شبكي.
+    pub fn update_threat_list(
+        &self,
+        config: Option<&ThreatSourceConfig>,
+        transport: Option<&mut dyn ThreatTransport>,
+        profile_dir: &Path,
+        now_unix: i64,
+    ) -> ThreatUpdateOutcome {
+        update_threat_list(self, config, transport, profile_dir, now_unix)
     }
 
     /// خطة مزوّد محفظة محترمة للإعداد: مطفأ = لا
@@ -2958,13 +4801,9 @@ impl GateSettings {
         dpi: u32,
         work_dir: &Path,
     ) -> PdfRasterOutcome {
-        if !self.pdf_viewer_enabled || self.pdf_open_behavior == PdfOpenBehavior::Download {
+        if self.pdf_open_behavior == PdfOpenBehavior::Download {
             return PdfRasterOutcome::Rejected {
-                reason: if self.pdf_viewer_enabled {
-                    "pdf-download-by-setting"
-                } else {
-                    "pdf-viewer-disabled-by-setting"
-                },
+                reason: "pdf-download-by-setting",
                 gate: CapabilityGate::BlockedByDecision,
             };
         }
@@ -3009,21 +4848,21 @@ mod settings_tests {
             WalletDefaultProvider::OnyxWallet
         );
         assert_eq!(defaults.pdf_open_behavior, PdfOpenBehavior::OpenInBrowser);
-        assert!(defaults.wallet_provider_enabled && defaults.pdf_viewer_enabled);
+        assert!(defaults.wallet_provider_enabled);
         assert!(defaults.component_updates_enabled && defaults.psst_enabled);
 
         let parsed = GateSettings::parse_profile(
             "brave.widevine_opted_in=true\n\
              onyx.gates.wallet_provider=false\n\
-             onyx.gates.pdf_viewer=banana\n\
+             onyx.gates.pdf_open_behavior=banana\n\
              onyx.gates.safe_browsing=enhanced\n\
              onyx.gates.wallet_default_provider=extension\n\
              unknown.key=false\n",
         );
         assert!(parsed.widevine_opted_in);
         assert!(!parsed.wallet_provider_enabled);
-        // قيمة فاسدة تبقى على الافتراضي لا تنقلب صامتًا.
-        assert!(parsed.pdf_viewer_enabled);
+        // قيمة فاسدة تبقى على افتراضي الأصل (فتح) لا تنقلب صامتًا.
+        assert_eq!(parsed.pdf_open_behavior, PdfOpenBehavior::OpenInBrowser);
         assert_eq!(parsed.safe_browsing_mode, SafeBrowsingMode::Enhanced);
         assert_eq!(
             parsed.wallet_default_provider,
@@ -3039,13 +4878,13 @@ mod settings_tests {
             )
             .is_none());
         let off = GateSettings {
-            pdf_viewer_enabled: false,
+            pdf_open_behavior: PdfOpenBehavior::Download,
             component_updates_enabled: false,
             ..GateSettings::default()
         };
         match off.rasterize_pdf(b"junk", 0, 72, Path::new("/tmp")) {
             PdfRasterOutcome::Rejected { reason, gate } => {
-                assert_eq!(reason, "pdf-viewer-disabled-by-setting");
+                assert_eq!(reason, "pdf-download-by-setting");
                 assert_eq!(gate, CapabilityGate::BlockedByDecision);
             }
             other => panic!("expected setting rejection, got {other:?}"),

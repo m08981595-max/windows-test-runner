@@ -53,6 +53,25 @@ pub const TAB_INACTIVE_BG: Rgb = BACKGROUND;
 pub const TAB_INACTIVE_TEXT: Rgb = TEXT_MUTED;
 pub const TAB_HOVER_BG: Rgb = SURFACE;
 pub const TAB_HOVER_TEXT: Rgb = WHITE;
+/// حد حبة التبويب النشط الذهبي الكامل (TEAM12): الهدف
+/// المعتمد حبة بحد ذهبي حولها لا خط سفلي وحده؛ غير
+/// النشط بلا حد وفاصله BORDER عند الحاجة.
+pub const TAB_ACTIVE_BORDER: Rgb = ACCENT;
+pub const TAB_SEPARATOR: Rgb = BORDER;
+/// قائمة داكنة بهوية ONYX (TEAM12) بدل قائمة CEF
+/// البيضاء في Alloy/Linux: سطح مرتفع قليلًا عن الخلفية،
+/// مرور أفتح، حد محايد وخط ذهبي علوي عند المضيف/HTML.
+pub const MENU_BG: Rgb = Rgb(20, 20, 20);
+pub const MENU_HOVER_BG: Rgb = SURFACE_HOVER;
+pub const MENU_BORDER: Rgb = Rgb(58, 58, 58);
+pub const MENU_TEXT: Rgb = WHITE;
+pub const MENU_SHORTCUT: Rgb = TEXT_MUTED;
+pub const MENU_SEPARATOR: Rgb = Rgb(44, 44, 44);
+pub const MENU_DISABLED_TEXT: Rgb = Rgb(110, 110, 110);
+/// بطاقة widget في NTP: زجاج داكن فوق الخلفية السوداء؛
+/// حدها الذهبي الشفاف في CSS، والسطح هنا أساسها الصلب.
+pub const NTP_WIDGET_BG: Rgb = SURFACE;
+pub const NTP_WIDGET_BORDER: Rgb = MENU_BORDER;
 
 impl Rgb {
     /// إضاءة نسبية WCAG ‏2.x.
@@ -79,7 +98,7 @@ impl Rgb {
 }
 
 /// كل ألوان الهوية، لاختبار حيادها دفعة واحدة.
-pub const PALETTE: [Rgb; 18] = [
+pub const PALETTE: [Rgb; 29] = [
     BLACK,
     WHITE,
     BACKGROUND,
@@ -98,6 +117,17 @@ pub const PALETTE: [Rgb; 18] = [
     TAB_HOVER_TEXT,
     ACCENT,
     TAB_ACTIVE_ACCENT,
+    TAB_ACTIVE_BORDER,
+    TAB_SEPARATOR,
+    MENU_BG,
+    MENU_HOVER_BG,
+    MENU_BORDER,
+    MENU_TEXT,
+    MENU_SHORTCUT,
+    MENU_SEPARATOR,
+    MENU_DISABLED_TEXT,
+    NTP_WIDGET_BG,
+    NTP_WIDGET_BORDER,
 ];
 
 #[cfg(test)]
@@ -127,6 +157,12 @@ mod tests {
             (TEXT_MUTED, SURFACE),
             (ACCENT, BACKGROUND),
             (BLACK, ACCENT),
+            // TEAM12: قائمة داكنة وwidgets NTP مقروءة أيضًا.
+            (MENU_TEXT, MENU_BG),
+            (MENU_TEXT, MENU_HOVER_BG),
+            (MENU_SHORTCUT, MENU_BG),
+            (TEXT, NTP_WIDGET_BG),
+            (TEXT_MUTED, NTP_WIDGET_BG),
         ] {
             assert!(
                 fg.contrast_ratio(bg) >= 4.5,

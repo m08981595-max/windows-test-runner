@@ -23,7 +23,6 @@ onyx-rust-p3a = { path = "../p3a" }
 onyx-rust-web-discovery = { path = "../web-discovery" }
 onyx-rust-psst = { path = "../psst" }
 onyx-rust-email-aliases = { path = "../email-aliases" }
-onyx-rust-vpn = { path = "../vpn" }
 onyx-rust-tor = { path = "../tor" }
 onyx-rust-rewards = { path = "../rewards" }
 onyx-rust-ads = { path = "../ads" }

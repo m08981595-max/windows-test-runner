@@ -3,6 +3,7 @@ name = "onyx-rust-panic-abort-test"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "اختبارات معزولة لإنهاء العملية كما NOTREACHED/CHECK في Brave الأصلي (SPEC بند 20)"
 
 [dependencies]

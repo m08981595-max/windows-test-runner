@@ -112,9 +112,19 @@ impl SystemCnameResolver {
         let disabled = std::env::var("ONYX_DISABLE_CNAME_UNCLOAK")
             .map(|v| v == "1")
             .unwrap_or(false);
-        let nameservers = std::fs::read_to_string("/etc/resolv.conf")
-            .map(|text| parse_resolv_conf(&text))
-            .unwrap_or_default();
+        // TEAM12: تجاوز بيئي صريح لخادم الأسماء
+        // (تشخيص/إثبات محلي بخادم DNS عندنا؛ يضعه مشغّل
+        // العملية وحده كما ONYX_DISABLE_CNAME_UNCLOAK).
+        // قيمة فاسدة = تجاهل والرجوع لresolv.conf.
+        let nameservers = std::env::var("ONYX_CNAME_NAMESERVER")
+            .ok()
+            .and_then(|v| v.trim().parse::<SocketAddr>().ok())
+            .map(|addr| vec![addr])
+            .unwrap_or_else(|| {
+                std::fs::read_to_string("/etc/resolv.conf")
+                    .map(|text| parse_resolv_conf(&text))
+                    .unwrap_or_default()
+            });
         Self::with_nameservers(nameservers, QUERY_TIMEOUT, disabled)
     }
 

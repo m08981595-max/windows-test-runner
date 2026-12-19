@@ -57,6 +57,10 @@ pub mod omnibox;
 pub mod pages_stage45;
 pub mod pages_stage6;
 pub mod pages_stage7;
+/// TEAM12-PDF: قرار PDF بمعاني Brave/Chromium حرفيًا
+/// (فتح/تنزيل/بحث/تنقل/طباعة) بهوية ONYX
+/// (`docs/TEAM12-PDF-AR.md`).
+pub mod pdf_viewer;
 pub mod profile;
 pub mod shields_engine;
 /// حكم نمو PSS لsoak (H5) بحد صارم — وحدة Sol مراجعة.
@@ -68,6 +72,9 @@ pub mod start_page;
 pub mod theme;
 pub mod vault;
 pub mod visual_parity;
+/// TEAM12-WALLET: توقيع/RPC/حقن إطار فرعي آمن
+/// لمزوّد المحفظة بقواعد Brave (`docs/TEAM12-WALLET-AR.md`).
+pub mod wallet_signing;
 pub mod wallet_stage5;
 
 pub use browser::{BrowserState, HistoryEntry, Tab, TabId};

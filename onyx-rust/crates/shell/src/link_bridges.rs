@@ -164,20 +164,19 @@ impl LinkRuntime {
     }
 
     /// بدء البروفايل: حاويات افتراضية بقرار كريتها،
-    /// ومحرك بحث افتراضي من بيانات search، وبوابتا
-    /// VPN/Talk الخدميتان صريحتين. يعيد ملخصًا للواجهة.
+    /// ومحرك بحث افتراضي من بيانات search، وبوابة
+    /// Talk الخدمية صريحة (لا VPN: بند 38).
     pub fn on_startup(
         &mut self,
         container_names: [String; 4],
         container_colors: Option<DefaultContainerColors>,
-    ) -> (Vec<String>, String, ServiceGate, ServiceGate) {
+    ) -> (Vec<String>, String, ServiceGate) {
         let containers = self
             .linked
             .on_containers_startup(container_names, container_colors);
         let (engine_name, _, _) = self.linked.default_search_engine();
-        let (_, _, vpn_gate) = self.linked.on_vpn_surface(false, false, false, true);
         let (_, _, talk_gate) = self.linked.on_talk_surface(true, false, true);
-        (containers, engine_name, vpn_gate, talk_gate)
+        (containers, engine_name, talk_gate)
     }
 
     /// تنقّل رئيسي لموقع: إعدادات الموقع المحسومة من
@@ -869,10 +868,10 @@ mod tests {
         let (kept, pruned) = runtime.on_history_load(&text, now, -1);
         assert_eq!((kept, pruned), (2, 0));
 
-        let (containers, engine, vpn_gate, talk_gate) =
+        let (containers, engine, talk_gate) =
             runtime.on_startup(["أ", "ب", "ج", "د"].map(String::from), None);
         assert!(containers.is_empty()); // بلا ألوان Nala: صريح
         assert_eq!(engine, "DuckDuckGo");
-        let _ = (vpn_gate, talk_gate);
+        let _ = talk_gate;
     }
 }

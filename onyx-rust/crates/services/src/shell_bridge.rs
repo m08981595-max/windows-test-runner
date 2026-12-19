@@ -87,9 +87,9 @@ fn row_meta(id: ServiceId) -> (&'static str, &'static str, Surface, &'static str
         ),
         ServiceId::P3a => (
             "إحصاء مجهول",
-            "قياس اختياري بلا هوية",
+            "قياس مجهول بلا هوية — مفعّل افتراضيًا كما الأصل",
             Surface::Settings,
-            "إدارة الموافقة",
+            "إدارة جمع البيانات",
         ),
         ServiceId::WebDiscovery => (
             "اكتشاف الويب",
@@ -109,7 +109,6 @@ fn row_meta(id: ServiceId) -> (&'static str, &'static str, Surface, &'static str
             Surface::Settings,
             "إنشاء اسم مستعار",
         ),
-        ServiceId::Vpn => ("VPN", "اتصال خاص بمناطقنا", Surface::Toolbar, "اتصال"),
         ServiceId::Tor => (
             "نافذة Tor",
             "تصفح عبر شبكة Tor",
@@ -186,7 +185,6 @@ pub fn primary_action_target(id: ServiceId) -> Option<&'static str> {
         ServiceId::News => Some("onyx://news"),
         ServiceId::Search => Some("onyx://search"),
         ServiceId::Tor => Some("onyx://tor"),
-        ServiceId::Vpn => Some("onyx://vpn"),
         ServiceId::Rewards => Some("onyx://rewards"),
         ServiceId::Account
         | ServiceId::Talk
@@ -199,7 +197,7 @@ pub fn primary_action_target(id: ServiceId) -> Option<&'static str> {
     }
 }
 
-/// تهيئة الصفوف الستة عشر من قرارات صريحة ووجهتي
+/// تهيئة الصفوف الخمسة عشر من قرارات صريحة ووجهتي
 /// الترجمة/المساعد المضبوطتين في البروفايل (TF-10):
 /// لا تفعيل جماعي ولا موافقة مستنتجة من وجهة. وجهة
 /// مرفوضة (Brave/شكل فاسد) تسقط لغير مهيأة صراحة
@@ -237,7 +235,39 @@ pub fn decision_from_config_values(enabled: &str, consent: &str) -> ServiceDecis
     }
 }
 
-/// تهيئة الست عشرة من قرارات صريحة ووجهة لكل خدمة
+/// قرار خدمة من قيم إعداداتها الخام بافتراضيات
+/// الأصل (TEAM12): P3A مفعّل افتراضيًا في Brave
+/// Browser فغياب القيمة = مفعّل و`"0"` الصريحة
+/// وحدها إطفاء؛ وSync مطفأ افتراضيًا ولا يبدأ إلا
+/// ببدء/انضمام سلسلة. لا موافقة ثانية لأيٍّ منهما
+/// في الأصل: مفتاح P3A وبدء سلسلة Sync هما التحكم
+/// الوحيد، فالموافقة تتبع التفعيل ولا تُخترع بوابة
+/// إضافية. بقية الخدمات بقرارين صريحين كما كانت.
+pub fn decision_from_config_values_for(
+    id: ServiceId,
+    enabled: &str,
+    consent: &str,
+) -> ServiceDecision {
+    match id {
+        ServiceId::P3a => {
+            let on = enabled != "0";
+            ServiceDecision {
+                enabled: on,
+                consent: on,
+            }
+        }
+        ServiceId::Sync => {
+            let on = enabled == "1";
+            ServiceDecision {
+                enabled: on,
+                consent: on,
+            }
+        }
+        _ => decision_from_config_values(enabled, consent),
+    }
+}
+
+/// تهيئة الخمس عشرة من قرارات صريحة ووجهة لكل خدمة
 /// (تعميم TEAM9): وجهة مرفوضة تسقط لغير مهيأة صراحة
 /// مع بقاء القرار، فلا نجاح مخفي ولا موافقة مستنتجة.
 pub fn configure_from_decisions_with_endpoints(
@@ -249,14 +279,22 @@ pub fn configure_from_decisions_with_endpoints(
         let endpoint = endpoints(id);
         let endpoint = endpoint.as_deref().map(str::trim).filter(|e| !e.is_empty());
         let decision = decisions(id);
+        // Sync/P3A بلا موافقة ثانية كما الأصل (انظر
+        // `decision_from_config_values_for`): أي قرار
+        // وارد من أي مستدعٍ تُشتق موافقته من تفعيله.
+        let consent = if matches!(id, ServiceId::Sync | ServiceId::P3a) {
+            decision.enabled
+        } else {
+            decision.consent
+        };
         if services
             .registry
-            .configure(id, endpoint, decision.enabled, decision.consent)
+            .configure(id, endpoint, decision.enabled, consent)
             .is_err()
         {
             let _ = services
                 .registry
-                .configure(id, None, decision.enabled, decision.consent);
+                .configure(id, None, decision.enabled, consent);
         }
     }
     services.rows()
@@ -313,7 +351,7 @@ pub struct PageModel {
     pub primary_enabled: bool,
 }
 
-/// نماذج الصفحات الست عشرة من حالة المقابلات الحالية.
+/// نماذج الصفحات الخمس عشرة من حالة المقابلات الحالية.
 pub fn page_models(services: &OwnServices) -> Vec<PageModel> {
     ServiceId::ALL
         .iter()
@@ -328,7 +366,7 @@ pub fn page_models(services: &OwnServices) -> Vec<PageModel> {
             ) = match id {
                 ServiceId::Sync => (
                     true,
-                    Some("سلسلة وخادم صندوق أعمى محليان؛ النشر قرار تشغيل"),
+                    Some("سلسلة بلا حساب وخادم صندوق أعمى محليان؛ مطفأة حتى بدء/انضمام صريح، والنشر قرار تشغيل"),
                     None,
                 ),
                 ServiceId::Translate => (
@@ -378,7 +416,11 @@ pub fn page_models(services: &OwnServices) -> Vec<PageModel> {
                     Some("بيان موقع وتثبيت ذري محليان؛ الاستضافة قرار تشغيل"),
                     None,
                 ),
-                ServiceId::P3a => (true, Some("أسئلة معلنة وتدلاء محلي؛ مطفأ افتراضيًا"), None),
+                ServiceId::P3a => (
+                    true,
+                    Some("أسئلة معلنة وتدلاء محلي؛ مفعّل افتراضيًا كما الأصل ولا إرسال بلا وجهة مقابلنا"),
+                    None,
+                ),
                 ServiceId::WebDiscovery => (
                     true,
                     Some("معاينة حرفية محلية؛ الغرض والمجمّع قرار عبد الله"),
@@ -397,15 +439,6 @@ pub fn page_models(services: &OwnServices) -> Vec<PageModel> {
                     true,
                     Some("توليد على نطاق مهيأ؛ البريد الفعلي قرار تشغيل"),
                     None,
-                ),
-                ServiceId::Vpn => (
-                    !services.vpn.regions().is_empty(),
-                    Some("آلة حالة واعتماد محليان؛ النفق والمناطق قرار كلفة"),
-                    if services.vpn.regions().is_empty() {
-                        Some("لا مناطق مهيأة — خوادم المناطق قرار عبد الله")
-                    } else {
-                        None
-                    },
                 ),
                 ServiceId::Tor => (
                     services.tor.binary_path.is_some(),
@@ -464,7 +497,6 @@ pub struct OwnServices {
     pub p3a: crate::p3a::P3aService,
     pub web_discovery: crate::web_discovery::WebDiscoveryService,
     pub email_aliases: crate::email_aliases::EmailAliasesService,
-    pub vpn: crate::vpn::VpnService,
     pub tor: crate::tor::TorService,
     pub rewards: crate::rewards::RewardsService,
     pub ads: crate::ads::AdsService,
@@ -523,10 +555,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sixteen_rows_fail_closed_by_default() {
+    fn fifteen_rows_fail_closed_by_default() {
         let services = OwnServices::new();
         let rows = services.rows();
-        assert_eq!(rows.len(), 16);
+        assert_eq!(rows.len(), 15);
         assert!(rows.iter().all(|r| r.gate == Gate::DisabledByDecision));
         assert!(rows.iter().all(|r| !r.title.contains("Brave")));
     }
@@ -586,6 +618,54 @@ mod tests {
     }
 
     #[test]
+    fn team12_sync_p3a_brave_default_decisions() {
+        // P3A: غياب القيمة = مفعّل كما الأصل، و"0"
+        // الصريحة وحدها إطفاء؛ لا موافقة ثانية.
+        assert_eq!(
+            decision_from_config_values_for(ServiceId::P3a, "", ""),
+            ServiceDecision {
+                enabled: true,
+                consent: true
+            }
+        );
+        assert_eq!(
+            decision_from_config_values_for(ServiceId::P3a, "0", "1"),
+            ServiceDecision {
+                enabled: false,
+                consent: false
+            }
+        );
+        // Sync: مطفأ حتى opt-in صريح.
+        assert_eq!(
+            decision_from_config_values_for(ServiceId::Sync, "", "1"),
+            ServiceDecision {
+                enabled: false,
+                consent: false
+            }
+        );
+        assert_eq!(
+            decision_from_config_values_for(ServiceId::Sync, "1", ""),
+            ServiceDecision {
+                enabled: true,
+                consent: true
+            }
+        );
+        // وجهة P3A مضبوطة + افتراضي الأصل = جاهز؛
+        // وبلا وجهة = غير مهيأ لا إرسال.
+        let mut services = OwnServices::new();
+        services.rows_with_endpoints(
+            &|id| (id == ServiceId::P3a).then(|| "http://localhost:8443".to_string()),
+            &|id| decision_from_config_values_for(id, "", ""),
+        );
+        assert_eq!(services.registry.gate(ServiceId::P3a), Gate::ReadyLocal);
+        assert_eq!(
+            services.registry.gate(ServiceId::Sync),
+            Gate::DisabledByDecision
+        );
+        assert!(services.p3a.enabled_in_settings);
+    }
+
+    #[test]
     fn configured_local_service_row_becomes_ready() {
         let mut services = OwnServices::new();
         services
@@ -605,7 +685,7 @@ mod tests {
         let mut services = OwnServices::new();
         // افتراضيًا مطفأة بقرار: لا زر مفعّل ولو محلي جاهز.
         let models = services.page_models();
-        assert_eq!(models.len(), 16);
+        assert_eq!(models.len(), 15);
         assert!(models.iter().all(|m| !m.primary_enabled));
         assert!(models.iter().all(|m| !m.server_ready));
         let tor = models.iter().find(|m| m.service == ServiceId::Tor).unwrap();
@@ -634,8 +714,8 @@ mod tests {
         // Brave لأي خدمة تسقط لغير مهيأة.
         services.rows_with_endpoints(
             &|id| {
-                Some(if id == ServiceId::Vpn {
-                    "https://vpn.brave.com".to_string()
+                Some(if id == ServiceId::Talk {
+                    "https://talk.brave.com".to_string()
                 } else {
                     "http://localhost:8443".to_string()
                 })
@@ -651,10 +731,18 @@ mod tests {
             .find(|m| m.service == ServiceId::Sync)
             .unwrap();
         assert!(sync.server_ready && sync.primary_enabled);
-        let vpn = models.iter().find(|m| m.service == ServiceId::Vpn).unwrap();
-        assert_eq!(vpn.gate, Gate::NotConfigured);
-        assert!(!vpn.server_ready);
-        assert_eq!(endpoint_config_key(ServiceId::Vpn), "service_vpn_endpoint");
+        let talk = models
+            .iter()
+            .find(|m| m.service == ServiceId::Talk)
+            .unwrap();
+        assert_eq!(talk.gate, Gate::NotConfigured);
+        assert!(!talk.server_ready);
+        assert_eq!(
+            endpoint_config_key(ServiceId::Talk),
+            "service_talk_endpoint"
+        );
+        assert!(ServiceId::from_key("vpn").is_none());
+        assert!(ServiceId::from_code(13).is_none());
         assert_eq!(
             decision_from_config_values("1", "yes"),
             ServiceDecision {

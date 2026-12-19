@@ -3,7 +3,7 @@
 //! عارض مؤقت (egui/eframe) فوق منطق المكتبة النقي: تبويبات
 //! وشريط عنوان وصفحة بداية قابلة للاستعمال فعلًا (فتح/إغلاق/
 //! تنقّل/رجوع/تقدم/بحث/اختصارات/اختصارات لوحة مفاتيح)، بهوية
-//! سوداء وبيضاء. عرض صفحات الويب نفسه عمل Chromium الذي لم
+//! سوداء وذهبية (بندا 32/33). عرض صفحات الويب نفسه عمل Chromium الذي لم
 //! يُربط بعد؛ التنقّل لرابط خارجي يُحسم ويُحفظ ويُعرض مكانه
 //! بصراحة بدل ادعاء عرض لم يحدث.
 //!
@@ -26,14 +26,19 @@
 
 use eframe::egui::{
     self, Align, Button, CentralPanel, Color32, FontData, FontDefinitions, FontFamily, Id, Key,
-    Layout, RichText, ScrollArea, Sense, Stroke, TextEdit, TopBottomPanel, Vec2, Visuals,
+    Layout, Panel, RichText, ScrollArea, Sense, Stroke, TextEdit, Vec2, Visuals,
 };
 use onyx_rust_shell::browser::BrowserState;
 use onyx_rust_shell::data_stage4::{HistoryStore, HISTORY_RETENTION_DEFAULT_DAYS};
 use onyx_rust_shell::omnibox::{InternalPage, NavigationTarget};
 use onyx_rust_shell::shields_engine::{host_of, BlockCounters, ShieldsPanelData, SiteSettings};
-use onyx_rust_shell::start_page::{render_start_page_html, DEFAULT_SHORTCUTS};
+use onyx_rust_shell::start_page::{
+    render_start_page_html_with, NtpView, NtpWidgets, DEFAULT_SHORTCUTS,
+};
 use onyx_rust_shell::theme::{self, Rgb};
+use onyx_rust_shell::visual_parity::{
+    app_menu_items_ar, render_dark_menu_html, render_tab_strip_html, tab_pill_style,
+};
 use onyx_rust_shields::{
     AdBlockMode, AutoShredMode, CookieBlockMode, FarblingLevel, FingerprintMode, HttpsUpgradeMode,
 };
@@ -111,8 +116,43 @@ fn main() -> eframe::Result {
         println!("{} {}", theme::PRODUCT_NAME, env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // أسطح VIS بلا نافذة للفحص/اللقطات (TEAM12):
+    // --dump-start-page [--clock=08:54 --period=م
+    //   --greeting=...] و--dump-dark-menu و--dump-tab-strip.
+    // الساعة مدخلة صراحة فلا وقت وهمي في المخرجات.
+    let arg_value = |name: &str| {
+        args.iter()
+            .find_map(|a| a.strip_prefix(name).map(str::to_owned))
+            .unwrap_or_default()
+    };
     if args.iter().any(|a| a == "--dump-start-page") {
-        print!("{}", render_start_page_html(&DEFAULT_SHORTCUTS));
+        let clock = arg_value("--clock=");
+        let period = arg_value("--period=");
+        let greeting = arg_value("--greeting=");
+        let view = NtpView {
+            clock: &clock,
+            period: &period,
+            greeting: &greeting,
+            stats: (0, 0, 0),
+            widgets: NtpWidgets::default(),
+        };
+        print!("{}", render_start_page_html_with(&DEFAULT_SHORTCUTS, &view));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--dump-dark-menu") {
+        print!("{}", render_dark_menu_html(&app_menu_items_ar(), true, 800));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--dump-tab-strip") {
+        print!(
+            "{}",
+            render_tab_strip_html(
+                &["تبويب جديد", "Wikipedia", "GitHub", "YouTube"],
+                0,
+                true,
+                1280,
+            )
+        );
         return Ok(());
     }
 
@@ -187,7 +227,7 @@ fn install_theme(ctx: &egui::Context) {
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, color(theme::WHITE));
     visuals.widgets.active.bg_fill = color(theme::WHITE);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, color(theme::BLACK));
-    visuals.selection.bg_fill = color(theme::WHITE);
+    visuals.selection.bg_fill = color(theme::ACCENT);
     visuals.selection.stroke = Stroke::new(1.0_f32, color(theme::BLACK));
     ctx.set_visuals(visuals);
 }
@@ -306,7 +346,7 @@ impl ShellApp {
                 RichText::new("RUST")
                     .strong()
                     .size(15.0)
-                    .background_color(color(theme::WHITE))
+                    .background_color(color(theme::ACCENT))
                     .color(color(theme::BLACK)),
             );
             ui.add_space(10.0);
@@ -322,9 +362,16 @@ impl ShellApp {
                         } else {
                             RichText::new(title).color(color(theme::TEXT_MUTED))
                         };
-                        let mut button = Button::new(text).min_size(Vec2::new(150.0, 30.0));
-                        if active {
-                            button = button.fill(color(theme::TAB_ACTIVE_BG));
+                        // حبة تبويب TEAM12: أسلوب visual_parity
+                        // نفسه (نشط مرتفع بحد ذهبي كامل ونصف
+                        // قطر Brave ‏8، غير نشط ذائب في الشريط).
+                        let pill = tab_pill_style(active, false);
+                        let mut button = Button::new(text)
+                            .min_size(Vec2::new(150.0, 32.0))
+                            .fill(color(pill.bg))
+                            .corner_radius(pill.radius as f32);
+                        if let Some(border) = pill.border {
+                            button = button.stroke(Stroke::new(1.0_f32, color(border)));
                         }
                         if ui.add(button).clicked() {
                             activate = Some(index);
@@ -627,19 +674,19 @@ impl ShellApp {
                     RichText::new(" RUST ")
                         .strong()
                         .size(52.0)
-                        .background_color(color(theme::WHITE))
+                        .background_color(color(theme::ACCENT))
                         .color(color(theme::BLACK)),
                 );
             });
             ui.add_space(10.0);
             ui.label(
-                RichText::new("Your browser — black and white")
+                RichText::new("Your browser — black and gold")
                     .size(16.0)
                     .color(color(theme::TEXT_MUTED)),
             );
             ui.add_space(30.0);
             ui.horizontal(|ui| {
-                let width = 640.0_f32.min(ui.available_width() - 40.0);
+                let width = 540.0_f32.min(ui.available_width() - 40.0); // بحث Brave NTP
                 ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
                 let search = TextEdit::singleline(&mut self.search)
                     .hint_text("Search or type a URL")
@@ -649,7 +696,7 @@ impl ShellApp {
                 if ui
                     .add(
                         Button::new(RichText::new("Search").strong().color(color(theme::BLACK)))
-                            .fill(color(theme::WHITE))
+                            .fill(color(theme::ACCENT))
                             .min_size(Vec2::new(96.0, 30.0)),
                     )
                     .clicked()
@@ -804,9 +851,13 @@ impl ShellApp {
 }
 
 impl eframe::App for ShellApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.handle_shortcuts(ctx);
-        TopBottomPanel::top("chrome").show(ctx, |ui| {
+    // TEAM14: eframe 0.34 استبدل App::update بـApp::ui
+    // وTopBottomPanel::show بـPanel::show_inside؛ نفس
+    // اللوحات والمحتوى والترتيب بلا تغيير وظيفة.
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_shortcuts(&ctx);
+        Panel::top("chrome").show_inside(ui, |ui| {
             ui.add_space(6.0);
             self.tab_strip(ui);
             ui.add_space(6.0);
@@ -814,7 +865,7 @@ impl eframe::App for ShellApp {
             self.bookmarks_bar(ui);
             ui.add_space(6.0);
         });
-        TopBottomPanel::bottom("status").show(ctx, |ui| {
+        Panel::bottom("status").show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -835,7 +886,7 @@ impl eframe::App for ShellApp {
                 });
             });
         });
-        CentralPanel::default().show(ctx, |ui| {
+        CentralPanel::default().show_inside(ui, |ui| {
             let url = self.state.active_tab().url().to_owned();
             match url.as_str() {
                 "onyx://newtab" => self.start_page(ui),

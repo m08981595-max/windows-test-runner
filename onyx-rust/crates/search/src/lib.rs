@@ -76,6 +76,9 @@ pub mod brave_prepopulated_engines;
 pub mod brave_search_features;
 pub mod brave_search_pref_names;
 pub mod brave_search_utils;
+/// بحث Google تنقّلًا باختيار المستخدم أو Custom Search
+/// الرسمي لعملاء حاليين فقط، فشل مغلق (فريق 12).
+pub mod google_official;
 pub mod omnibox_buildflags;
 pub mod promotion_utils;
 pub mod search_engine_provider_util;

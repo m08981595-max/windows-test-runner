@@ -26,7 +26,7 @@ use crate::vault::{
     autofill_allowed, origin_of, read_sealed_file, sealed_needs_upgrade, write_sealed_atomic,
     PasswordEntry, PasswordVault, AUTOFILL_PRIVATE_WINDOWS_PREF, PASSWORD_FILL_ENABLED_PREF,
 };
-use crate::wallet_stage5::EvmWallet;
+use crate::wallet_stage5::{EvmWallet, LegacyTx};
 
 // S6-01: حالة الأسرار المفتوحة لكل مجلد بيانات (بروفايل/
 // خاصة) لا عالمية في العملية؛ فتح خزنة A لا يظهر في B.
@@ -45,8 +45,27 @@ static VAULTS: std::sync::OnceLock<Mutex<HashMap<String, VaultState>>> = std::sy
 static WALLETS: std::sync::OnceLock<Mutex<HashMap<String, WalletState>>> =
     std::sync::OnceLock::new();
 static NOTICES: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
-/// قفل تلقائي بعد 5 دقائق خمول (S45-06/07).
-const AUTO_LOCK_SECS: i64 = 300;
+/// قفل تلقائي: افتراض Brave عشر دقائق
+/// (`kDefaultWalletAutoLockMinutes`)، قابل ضبط
+/// بمفتاح `onyx.wallet.auto_lock_minutes` (1..1440).
+const AUTO_LOCK_SECS: i64 = 600;
+
+fn wallet_auto_lock_secs(dir: &Path) -> i64 {
+    std::fs::read_to_string(dir.join("profile.txt"))
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .filter_map(|line| {
+                    let (key, value) = line.split_once('=')?;
+                    (key.trim() == "onyx.wallet.auto_lock_minutes")
+                        .then(|| value.trim().parse::<i64>().ok())
+                        .flatten()
+                })
+                .next_back()
+        })
+        .map(|minutes| minutes.clamp(1, 1440) * 60)
+        .unwrap_or(AUTO_LOCK_SECS)
+}
 
 fn dir_key(dir: &Path) -> String {
     dir.to_string_lossy().into_owned()
@@ -93,7 +112,7 @@ fn enforce_auto_lock() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|(_, st)| now - st.unlocked_at > AUTO_LOCK_SECS)
+        .filter(|(k, st)| now - st.unlocked_at > wallet_auto_lock_secs(Path::new(k)))
         .map(|(k, _)| k.clone())
         .collect();
     for k in expired {
@@ -262,6 +281,57 @@ pub fn unlock_wallet(dir: &Path, password: &str) -> Option<String> {
         },
     );
     Some(address)
+}
+
+/// TEAM12-WALLET: توقيع من محفظة البروفايل المفتوحة
+/// وحدها بعد موافقة نافذة المضيف على الملخص
+/// (`wallet_signing` حاكم الموافقة والأصل؛ هنا
+/// المفتاح لا يغادر حالة الخزنة). عنوان متوقع غير
+/// عنوان المفتوحة = `None` بلا توقيع، والقفل
+/// التلقائي يُنفَّذ قبل كل توقيع.
+fn with_unlocked_wallet<T>(
+    dir: &Path,
+    expected_address: &str,
+    sign: impl FnOnce(&EvmWallet) -> Option<T>,
+) -> Option<T> {
+    enforce_auto_lock();
+    let guard = wallets().lock().unwrap();
+    let state = guard.get(&dir_key(dir))?;
+    let address = state.wallet.address().ok()?;
+    if !address.eq_ignore_ascii_case(expected_address) {
+        return None;
+    }
+    sign(&state.wallet)
+}
+
+pub fn unlocked_wallet_sign_message_bytes(
+    dir: &Path,
+    expected_address: &str,
+    message: &[u8],
+) -> Option<String> {
+    with_unlocked_wallet(dir, expected_address, |wallet| {
+        wallet.sign_message_bytes(message, true).ok()
+    })
+}
+
+pub fn unlocked_wallet_sign_digest(
+    dir: &Path,
+    expected_address: &str,
+    digest: &[u8; 32],
+) -> Option<String> {
+    with_unlocked_wallet(dir, expected_address, |wallet| {
+        wallet.sign_digest(digest, true).ok()
+    })
+}
+
+pub fn unlocked_wallet_sign_legacy_tx(
+    dir: &Path,
+    expected_address: &str,
+    tx: &LegacyTx,
+) -> Option<String> {
+    with_unlocked_wallet(dir, expected_address, |wallet| {
+        wallet.sign_legacy_tx(tx, true).ok()
+    })
 }
 
 const STYLE: &str = "<style>body{font-family:sans-serif;background:#0a0a0c;color:#f5f5f7;\
@@ -768,7 +838,34 @@ fn wallet_page(dir: &Path, params: &HashMap<String, String>) -> String {
     // الرصيد لا يأتي من query قابلة للتزوير (S45-07):
     // بلا عميل RPC لا رقم يعرض أصلًا.
     let _ = params;
-    let balance = "<p class=muted>الرصيد يحتاج عميل RPC شبكة — غير مبني بعد، فلا رقم يعرض.</p>";
+    let chain_id = crate::wallet_signing::selected_chain_id(dir);
+    let rpc_host = crate::wallet_signing::configured_rpc_endpoint(dir)
+        .map(|endpoint| {
+            endpoint
+                .split("://")
+                .nth(1)
+                .and_then(|rest| rest.split(['/', '?']).next())
+                .unwrap_or("-")
+                .to_string()
+        })
+        .unwrap_or_else(|| "غير مضبوطة".into());
+    let balance = format!(
+        "<p class=muted>السلسلة المختارة: {} ({}) · مضيف RPC: {}</p>\
+         <form action=\"onyx://wallet\" method=post>\
+         <input type=hidden name=action value=rpc-save>\
+         <input name=chain_id placeholder=\"chain id عشري\" size=12 value=\"{}\"> \
+         <input name=rpc_url type=password autocomplete=off placeholder=\"نقطة RPC خاصة بك (https أو loopback)\" size=40>\
+         <label><input type=checkbox name=activate value=1 checked> التبديل لها</label> \
+         <button>حفظ RPC</button></form>\
+         <form action=\"onyx://wallet\" method=post>\
+         <input type=hidden name=action value=chain-switch>\
+         <input name=chain_id placeholder=\"chain id مضبوطة\" size=12> \
+         <button>تبديل السلسلة</button></form>",
+        chain_id,
+        crate::wallet_signing::chain_id_hex(chain_id),
+        esc(&rpc_host),
+        chain_id
+    );
     let sig_html = if sig.is_empty() {
         String::new()
     } else {
@@ -798,7 +895,10 @@ fn is_secret_action(page: &str, action: &str) -> bool {
     matches!(
         (page, action),
         ("passwords", "create" | "unlock" | "add")
-            | ("wallet", "create" | "import" | "unlock" | "sign-message")
+            | (
+                "wallet",
+                "create" | "import" | "unlock" | "sign-message" | "rpc-save" | "chain-switch"
+            )
     )
 }
 
@@ -1469,6 +1569,34 @@ fn handle_action_channel(
                     set_notice(profile_dir, "كلمة مرور خاطئة — لم تُفتح المحفظة.");
                     "WALLET_UNLOCK_FAILED".into()
                 }
+            }
+        }
+        ("wallet", "rpc-save") => {
+            let chain_id: u64 = get("chain_id").trim().parse().unwrap_or(0);
+            if crate::wallet_signing::save_rpc_config(
+                profile_dir,
+                chain_id,
+                get("rpc_url").trim(),
+                get("activate") == "1",
+            ) {
+                set_notice(profile_dir, "حُفظت نقطة RPC الخاصة بك.");
+                "WALLET_RPC_SAVED".into()
+            } else {
+                set_notice(
+                    profile_dir,
+                    "رفض: نقطة RPC غير صالحة (https أو http loopback فقط).",
+                );
+                "WALLET_RPC_REJECTED".into()
+            }
+        }
+        ("wallet", "chain-switch") => {
+            let chain_id: u64 = get("chain_id").trim().parse().unwrap_or(0);
+            if crate::wallet_signing::set_selected_chain(profile_dir, chain_id) {
+                set_notice(profile_dir, format!("بُدّلت السلسلة إلى {chain_id}."));
+                "WALLET_CHAIN_SWITCHED".into()
+            } else {
+                set_notice(profile_dir, "رفض: سلسلة بلا نقطة RPC مضبوطة منك.");
+                "WALLET_CHAIN_SWITCH_REJECTED".into()
             }
         }
         ("wallet", "lock") => {

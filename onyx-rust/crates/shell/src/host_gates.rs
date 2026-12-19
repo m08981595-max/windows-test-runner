@@ -27,22 +27,31 @@
 //! من مرآة مجلد محلية مضبوطة في البروفايل عبر خط
 //! TEAM10 كاملًا، وبلا مرآة/وجهة مقابلنا بوابة
 //! خدمة صريحة. لا نشر خدمة ولا جهاز ولا تثبيت.
+//!
+//! TEAM12: DRM لأصل آمن وحده (EME سياق آمن)،
+//! قراءات PDF/تهديد/قائمة/بروفايل محدودة الحجم
+//! وملف عادي وبصمة متدفقة وحجر بلا دهس ملف قائم،
+//! وجلب من نقل HTTP loopback حقيقي عند ضبط وجهة
+//! loopback بلا مرآة — HTTPS/خدمة سحابية ما زالا
+//! بوابة صريحة، لا ادعاء DRM مشغّل ولا PDF مضمّن.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::gates::{
-    assess_local_threat, classify_wallet_method, key_system_gate, probe_cdm, secure_origin,
+    classify_wallet_method, drm_cdm_plan, key_system_gate, probe_cdm, secure_origin,
     validate_wallet_request, wallet_error_js, wallet_response_js, CapabilityGate, CdmPlatform,
-    CdmProbe, GateSettings, LocalThreatAction, LocalThreatList, PdfRasterOutcome, UpdateKind,
-    UpdateOutcome, WalletMethodClass,
+    CdmProbe, DrmCdmOutcome, DrmCdmPlan, GateSettings, LocalThreatAction, LocalThreatList,
+    PdfOpenBehavior, PdfRasterOutcome, UpdateKind, UpdateOutcome, WalletMethodClass,
+    WidevineLicenseState,
 };
 use crate::stage6_core::write_atomic_bytes;
 use crate::wallet_stage5::sha256_hex;
 
-/// سلسلة افتراضية وحيدة اليوم: لا خدمة RPC مقابلنا
-/// بعد، فتبديل السلسلة بوابة لا وعد شبكة.
+/// سلسلة افتراضية قبل أي تبديل مضبوط من المستخدم
+/// (Ethereum mainnet كما Brave)؛ المختارة الفعلية
+/// من `selected_chain_id_local`.
 pub const WALLET_CHAIN_ID_HEX: &str = "0x1";
 /// uuid إعلان EIP-6963 ثابت لهوية المزوّد (مشتق
 /// بصمة اسم ثابتة، لا سر ولا معرّف مستخدم).
@@ -59,23 +68,71 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// نص `profile.txt` بقراءة محدودة (TEAM12):
+/// ملف عملاق/غير عادي = لا نص، فإعدادات افتراضية
+/// فشلًا مغلقًا (لا موافقة DRM مخترعة) ولا وجهة.
+fn profile_text(profile_dir: &Path) -> Option<String> {
+    let bytes =
+        crate::gates::read_regular_file_bounded(&profile_dir.join("profile.txt"), 1024 * 1024)?;
+    String::from_utf8(bytes).ok()
+}
+
 /// إعدادات البوابات من `profile.txt` البروفايل نفسه
 /// الذي يقرأه المضيف؛ غياب الملف = افتراضات الأصل.
 pub fn gate_settings(profile_dir: &Path) -> GateSettings {
-    let text = std::fs::read_to_string(profile_dir.join("profile.txt")).unwrap_or_default();
+    let text = profile_text(profile_dir).unwrap_or_default();
     GateSettings::parse_profile(&text)
 }
 
+/// خطة DRM الحالية لبروفايل: ترخيص Widevine الرسمي
+/// غير قائم عندنا اليوم (`NotLicensed` هو الواقع، لا
+/// إعداد مستخدم يصنعه)، فالخطة تمنع جلب CDM وتشغيله
+/// معًا حتى يقوم الترخيص واعتماد VMP حيث يلزم
+/// (TEAM12-DRM-THREAT). المضيف يقرأ
+/// `component_update_may_run` وحده إذنًا لمحدّث
+/// مكوّنات CEF؛ `false` يعني تعطيله عند الإقلاع حتى
+/// لا يجلب CEF ‏CDM قبل موافقة وترخيص كافٍ.
+pub fn drm_plan_for_profile(profile_dir: &Path, is_tor_profile: bool) -> DrmCdmOutcome {
+    let settings = gate_settings(profile_dir);
+    let probe = probe_cdm(profile_dir, CdmPlatform::current());
+    drm_cdm_plan(
+        &settings,
+        is_tor_profile,
+        CdmPlatform::current(),
+        WidevineLicenseState::NotLicensed,
+        &probe,
+    )
+}
+
+/// سلوك فتح PDF الثنائي من إعداد البروفايل نفسه
+/// (افتراضي الأصل: فتح داخل المتصفح).
+pub fn pdf_open_behavior(profile_dir: &Path) -> PdfOpenBehavior {
+    gate_settings(profile_dir).pdf_open_behavior
+}
+
 fn profile_value(profile_dir: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(profile_dir.join("profile.txt")).ok()?;
+    // آخر قيمة تفوز كما قراءة wallet_signing، حتى لا
+    // يرى سطحان قيمة مختلفة لمفتاح مكرر (TEAM13).
+    let text = profile_text(profile_dir)?;
+    let mut value = None;
     for line in text.lines() {
         if let Some((k, v)) = line.split_once('=') {
             if k.trim() == key && !v.trim().is_empty() {
-                return Some(v.trim().to_string());
+                value = Some(v.trim().to_string());
             }
         }
     }
-    None
+    value
+}
+
+/// سلسلة مختارة من البروفايل (افتراض 1 كما Brave)؛
+/// مسار console/connect كان يثبّت 0x1 حتى بعد تبديل
+/// سلسلة بموافقة نافذة (TEAM13).
+fn selected_chain_id_local(profile_dir: &Path) -> u64 {
+    profile_value(profile_dir, "onyx.wallet.chain_id")
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|chain| *chain > 0)
+        .unwrap_or(1)
 }
 
 /// أصل رابط (`scheme://authority`) إن كان أصلًا
@@ -84,8 +141,37 @@ fn profile_value(profile_dir: &Path, key: &str) -> Option<String> {
 pub fn origin_of_url(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
-    let origin = format!("{}://{}", scheme.to_ascii_lowercase(), authority);
-    secure_origin(&origin).then_some(origin)
+    let scheme = scheme.to_ascii_lowercase();
+    let raw = format!("{scheme}://{authority}");
+    if !secure_origin(&raw) {
+        return None;
+    }
+    // TEAM13: تطبيع أصل كما المتصفح (مضيف صغير
+    // الحروف، نقطة أخيرة وIPv6 مطبّعة بـhost_of_url،
+    // منفذ افتراضي محذوف) حتى لا تنكسر موافقة أصل
+    // أو مطابقة إطار فرعي باختلاف شكلي وحده
+    // (EXAMPLE.com:443 مقابل example.com).
+    let host = crate::gates::host_of_url(&raw)?;
+    let port = if let Some(inner) = authority.strip_prefix('[') {
+        inner
+            .split_once(']')
+            .and_then(|(_, tail)| tail.strip_prefix(':'))
+    } else {
+        authority.rsplit_once(':').map(|(_, port)| port)
+    };
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 };
+    let port = port.and_then(|port| port.parse::<u16>().ok());
+    let host_part = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    Some(match port {
+        Some(port) if port != default_port => {
+            format!("{scheme}://{host_part}:{port}")
+        }
+        _ => format!("{scheme}://{host_part}"),
+    })
 }
 
 // ---------- حقن المزوّد عند المضيف ----------
@@ -109,136 +195,149 @@ pub fn wallet_injection(
     is_main_frame: bool,
     is_private: bool,
 ) -> WalletInjection {
-    let rejected = |reason: &'static str, origin: String| WalletInjection {
+    let rejected = |reason: &'static str| WalletInjection {
         js: String::new(),
         gate: CapabilityGate::BlockedByDecision,
         reason,
-        origin,
+        origin: String::new(),
     };
-    if !is_main_frame {
-        return rejected("wallet-subframe-not-injected", String::new());
-    }
     if is_private {
-        return rejected("wallet-private-not-injected", String::new());
+        return rejected("wallet-private-not-injected");
+    }
+    if !is_main_frame {
+        return rejected("wallet-subframe-not-injected");
     }
     let Some(origin) = origin_of_url(url) else {
-        return rejected("wallet-origin-not-secure", String::new());
+        return rejected("wallet-origin-not-secure");
     };
     let settings = gate_settings(profile_dir);
-    match settings.wallet_plan(&origin, WALLET_CHAIN_ID_HEX, WALLET_ANNOUNCE_UUID) {
-        Some(plan) => WalletInjection {
-            js: plan.injection_js,
-            // الحقن نفسه ينفذه المضيف فورًا بعد هذا
-            // القرار؛ القدرة قائمة محليًا لا PendingHost.
-            gate: CapabilityGate::ReadyLocal,
-            reason: "eip1193-6963-injected-by-host",
+    let chain_hex = format!("0x{:x}", selected_chain_id_local(profile_dir));
+    let Some(plan) = settings.wallet_plan(&origin, &chain_hex, WALLET_ANNOUNCE_UUID) else {
+        return WalletInjection {
             origin,
-        },
-        None => rejected("wallet-provider-disabled-by-setting", origin),
+            ..rejected("wallet-provider-disabled-by-setting")
+        };
+    };
+    WalletInjection {
+        js: plan.injection_js,
+        gate: CapabilityGate::ReadyLocal,
+        reason: "eip1193-6963-injected-by-host",
+        origin,
     }
 }
 
 // ---------- موافقات الأصل ----------
 
-/// موافقات محفوظة: سطر `origin<TAB>unix` لكل أصل،
-/// تحليل صارم (سطر فاسد يُسقط وحده لا يفتح بابًا)،
-/// سقف عدد، وكتابة ذرية 0600 عبر مسار الخزنة.
-fn load_approvals(profile_dir: &Path) -> BTreeSet<String> {
-    let Ok(text) = std::fs::read_to_string(profile_dir.join(APPROVALS_FILE)) else {
-        return BTreeSet::new();
+/// موافقات جلسة (مرة واحدة/خاصة): ذاكرة فقط،
+/// مفتاحها مجلد البروفايل + الأصل فلا ترث خاصةٌ
+/// موافقةَ عادية ولا العكس.
+static SESSION_APPROVALS: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+fn load_approved_origins(profile_dir: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Some(bytes) =
+        crate::gates::read_regular_file_bounded(&profile_dir.join(APPROVALS_FILE), 256 * 1024)
+    else {
+        return out;
     };
-    if text.len() > 256 * 1024 {
-        return BTreeSet::new();
+    let Ok(text) = String::from_utf8(bytes) else {
+        return out;
+    };
+    for line in text.lines() {
+        // صيغة الملف الأصلية: أصل<TAB>وقت الموافقة؛
+        // سطر بلا وقت مقبول أيضًا. تحليل صارم: ما ليس
+        // أصلًا آمنًا مسلسلًا يُتجاهل وحده.
+        let origin = line.split('\t').next().unwrap_or("").trim();
+        if secure_origin(origin) && out.len() < MAX_APPROVALS {
+            out.insert(origin.to_string());
+        }
     }
-    text.lines()
-        .filter_map(|line| {
-            let (origin, at) = line.split_once('\t')?;
-            let at: i64 = at.trim().parse().ok()?;
-            (at > 0 && secure_origin(origin.trim())).then(|| origin.trim().to_string())
-        })
-        .take(MAX_APPROVALS)
-        .collect()
+    out
 }
 
-fn save_approvals(profile_dir: &Path, approvals: &BTreeSet<String>) -> bool {
-    let now = now_unix();
-    let text: String = approvals
-        .iter()
-        .take(MAX_APPROVALS)
-        .map(|origin| format!("{origin}\t{now}\n"))
-        .collect();
+fn save_approved_origins(profile_dir: &Path, origins: &BTreeSet<String>) -> bool {
+    let mut text = String::new();
+    for origin in origins.iter().take(MAX_APPROVALS) {
+        text.push_str(origin);
+        text.push('\t');
+        text.push_str(&now_unix().to_string());
+        text.push('\n');
+    }
     write_atomic_bytes(&profile_dir.join(APPROVALS_FILE), text.as_bytes()).is_ok()
 }
 
-/// موافقات جلسة (مرة واحدة/خاصة): ذاكرة العملية
-/// بمفتاح (بروفايل، أصل)، لا قرص إطلاقًا.
-fn session_approvals() -> &'static Mutex<BTreeSet<(String, String, bool)>> {
-    static SESSION: Mutex<BTreeSet<(String, String, bool)>> = Mutex::new(BTreeSet::new());
-    &SESSION
-}
-
-fn origin_approved(profile_dir: &Path, origin: &str, is_private: bool) -> bool {
-    let key = (
+fn session_key(profile_dir: &Path, origin: &str) -> (String, String) {
+    (
         profile_dir.to_string_lossy().into_owned(),
         origin.to_string(),
-        is_private,
-    );
-    if session_approvals()
+    )
+}
+
+/// هل الأصل موافق عليه؟ خاصة: جلسة فقط ولا تقرأ
+/// ملف العادية أبدًا. عادية: ملف متذكّر أو جلسة.
+pub fn origin_approved(profile_dir: &Path, origin: &str, is_private: bool) -> bool {
+    if SESSION_APPROVALS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(&key)
+        .map(|set| set.contains(&session_key(profile_dir, origin)))
+        .unwrap_or(false)
     {
         return true;
     }
-    // خاصة لا تقرأ موافقات العادية المحفوظة أبدًا.
-    !is_private && load_approvals(profile_dir).contains(origin)
+    !is_private && load_approved_origins(profile_dir).contains(origin)
 }
 
-fn approve_origin(profile_dir: &Path, origin: &str, remember: bool, is_private: bool) -> bool {
+/// غلاف TEAM12 لتوقيع المحفظة: نفس قرار الموافقة
+/// الحي، لا نسخة ثانية تنحرف عنه.
+pub fn wallet_origin_approved(profile_dir: &Path, origin: &str, is_private: bool) -> bool {
+    origin_approved(profile_dir, origin, is_private)
+}
+
+fn record_approval(profile_dir: &Path, origin: &str, remember: bool, is_private: bool) {
     if remember && !is_private {
-        let mut approvals = load_approvals(profile_dir);
-        if approvals.len() >= MAX_APPROVALS && !approvals.contains(origin) {
-            return false;
+        let mut origins = load_approved_origins(profile_dir);
+        if origins.len() < MAX_APPROVALS || origins.contains(origin) {
+            origins.insert(origin.to_string());
+            if save_approved_origins(profile_dir, &origins) {
+                return;
+            }
         }
-        approvals.insert(origin.to_string());
-        if !save_approvals(profile_dir, &approvals) {
-            return false;
-        }
+        // فشل الحفظ/السقف: جلسة فقط، لا ادعاء تذكّر.
     }
-    session_approvals()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert((
-            profile_dir.to_string_lossy().into_owned(),
-            origin.to_string(),
-            is_private,
-        ));
-    true
+    if let Ok(mut set) = SESSION_APPROVALS.lock() {
+        set.insert(session_key(profile_dir, origin));
+    }
 }
 
-fn revoke_origin(profile_dir: &Path, origin: &str, is_private: bool) {
-    session_approvals()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&(
-            profile_dir.to_string_lossy().into_owned(),
-            origin.to_string(),
-            is_private,
-        ));
+fn revoke_approval(profile_dir: &Path, origin: &str, is_private: bool) {
+    if let Ok(mut set) = SESSION_APPROVALS.lock() {
+        set.remove(&session_key(profile_dir, origin));
+    }
     if !is_private {
-        let mut approvals = load_approvals(profile_dir);
-        if approvals.remove(origin) {
-            let _ = save_approvals(profile_dir, &approvals);
+        let mut origins = load_approved_origins(profile_dir);
+        if origins.remove(origin) {
+            let _ = save_approved_origins(profile_dir, &origins);
         }
     }
 }
 
-// ---------- طلبات معلّقة بانتظار موافقة المضيف ----------
+// ---------- طلبات المزوّد المعلّقة ----------
 
-#[derive(Debug, Clone)]
-struct PendingWallet {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalletHostOutcome {
+    /// `respond` (js رد) أو `prompt` (نافذة موافقة).
+    pub action: &'static str,
+    pub gate: CapabilityGate,
+    pub reason: &'static str,
+    pub origin: String,
+    pub method: String,
+    pub pending_id: u64,
+    pub browser_id: i64,
+    pub js: String,
+}
+
+struct PendingApproval {
     id: u64,
-    profile_dir: PathBuf,
+    profile_dir: String,
     origin: String,
     browser_id: i64,
     page_request_ids: Vec<u64>,
@@ -247,66 +346,61 @@ struct PendingWallet {
     created_unix: i64,
 }
 
-fn pending() -> &'static Mutex<Vec<PendingWallet>> {
-    static PENDING: Mutex<Vec<PendingWallet>> = Mutex::new(Vec::new());
-    &PENDING
+struct PendingState {
+    next_id: u64,
+    pending: Vec<PendingApproval>,
 }
 
-fn next_pending_id() -> u64 {
-    static NEXT: Mutex<u64> = Mutex::new(1);
-    let mut guard = NEXT.lock().unwrap_or_else(|e| e.into_inner());
-    let id = *guard;
-    *guard += 1;
-    id
-}
+static PENDING: Mutex<PendingState> = Mutex::new(PendingState {
+    next_id: 1,
+    pending: Vec::new(),
+});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WalletHostOutcome {
-    /// `respond` (js جاهز) / `prompt` (نافذة موافقة).
-    pub action: &'static str,
-    pub gate: CapabilityGate,
-    pub reason: &'static str,
-    pub origin: String,
-    pub method: String,
-    /// معرّف معلّق عند `prompt` وحده.
-    pub pending_id: u64,
-    pub browser_id: i64,
-    /// سكربت رد يُنفَّذ في إطار الطلب؛ فارغ عند prompt.
-    pub js: String,
-}
-
-fn respond(
+#[allow(clippy::too_many_arguments)]
+fn wallet_outcome(
+    action: &'static str,
+    reason: &'static str,
     origin: String,
     method: &str,
     browser_id: i64,
-    reason: &'static str,
+    pending_id: u64,
     js: String,
 ) -> WalletHostOutcome {
     WalletHostOutcome {
-        action: "respond",
-        gate: CapabilityGate::ReadyLocal,
+        action,
+        gate: if action == "prompt" {
+            CapabilityGate::PendingHost
+        } else {
+            CapabilityGate::ReadyLocal
+        },
         reason,
         origin,
         method: method.to_string(),
-        pending_id: 0,
+        pending_id,
         browser_id,
         js,
     }
 }
 
-fn accounts_js(page_id: u64, address: Option<&str>) -> String {
-    let result = match address {
-        Some(address) => serde_json::json!([address]).to_string(),
+fn accounts_json(address: Option<&str>) -> String {
+    match address {
+        Some(addr) => format!("[\"{addr}\"]"),
         None => "[]".to_string(),
-    };
-    wallet_response_js(page_id, &result).unwrap_or_default()
+    }
 }
 
-/// معالجة طلب مزوّد وصل المضيف. `address` من
-/// محفظة مفتوحة فعلًا (يمررها المنادي من حالة
-/// الخزنة) و`wallet_exists` يفرّق مقفلة عن غائبة.
-/// فصلها عن حالة الخزنة يجعل منطق الموافقة قابلًا
-/// لاختبار وحدة بلا مفاتيح حقيقية.
+fn emit_accounts_js(address: Option<&str>) -> String {
+    format!(
+        "window.__onyxWalletEmit&&window.__onyxWalletEmit('accountsChanged',{});",
+        accounts_json(address)
+    )
+}
+
+/// طلب مزوّد حي (قناة console: معرّف وطريقة فقط،
+/// params لا تغادر الصفحة). ما يُنفَّذ محليًا بلا
+/// RPC: سلسلة/حسابات موافق عليها/إلغاء؛ التوقيع
+/// والمعاملة وقراءة الشبكة رفض صريح 4200 هنا
+/// (سطح التوقيع الموثوق في `wallet_signing`).
 #[allow(clippy::too_many_arguments)]
 pub fn wallet_host_request(
     profile_dir: &Path,
@@ -315,203 +409,123 @@ pub fn wallet_host_request(
     page_request_id: u64,
     method: &str,
     is_private: bool,
-    address: Option<&str>,
+    unlocked_address: Option<&str>,
     wallet_exists: bool,
 ) -> WalletHostOutcome {
-    let origin = origin_of_url(url).unwrap_or_default();
-    let error = |code: i32, message: &str, reason: &'static str| {
-        respond(
-            origin.clone(),
+    let respond_error = |origin: String, code: i32, reason: &'static str| {
+        wallet_outcome(
+            "respond",
+            reason,
+            origin,
             method,
             browser_id,
-            reason,
-            wallet_error_js(page_request_id, code, message),
+            0,
+            wallet_error_js(page_request_id, code, reason),
         )
     };
-    if origin.is_empty() {
-        return error(4100, "origin is not secure", "wallet-origin-not-secure");
-    }
     if is_private {
-        return error(
-            4100,
-            "wallet is not available in private browsing",
-            "wallet-private-not-injected",
-        );
+        return respond_error(String::new(), 4100, "wallet-private-window");
     }
-    let settings = gate_settings(profile_dir);
-    if !settings.wallet_provider_enabled
-        || settings.wallet_default_provider != crate::gates::WalletDefaultProvider::OnyxWallet
-    {
-        return error(
-            4100,
-            "ONYX RUST Wallet is disabled by setting",
-            "wallet-provider-disabled-by-setting",
-        );
-    }
-    // تصنيف TEAM10 حاكم: ممنوع/مجهول رفض فوري،
-    // وparams لا تصلنا أصلًا فلا تحقق حجم هنا.
+    let Some(origin) = origin_of_url(url) else {
+        return respond_error(String::new(), 4100, "wallet-origin-not-secure");
+    };
     let verdict = validate_wallet_request(&origin, method, None);
     match verdict.class {
         WalletMethodClass::Forbidden => {
-            return error(4200, "method is forbidden", "wallet-method-forbidden")
+            return respond_error(origin, 4200, "wallet-method-forbidden");
         }
         WalletMethodClass::Unknown => {
-            return error(-32601, "method not found", "wallet-method-unknown")
+            return respond_error(origin, -32601, "wallet-method-unknown");
         }
         _ => {}
     }
-    let approved = origin_approved(profile_dir, &origin, is_private);
+    let approved = origin_approved(profile_dir, &origin, false);
+    let respond = |reason: &'static str, result_json: &str| {
+        wallet_outcome(
+            "respond",
+            reason,
+            origin.clone(),
+            method,
+            browser_id,
+            0,
+            wallet_response_js(page_request_id, result_json).unwrap_or_default(),
+        )
+    };
     match method {
         "eth_chainId" => respond(
-            origin,
-            method,
-            browser_id,
             "wallet-chain-id-local",
-            wallet_response_js(page_request_id, &format!("\"{WALLET_CHAIN_ID_HEX}\""))
-                .unwrap_or_default(),
+            &format!("\"0x{:x}\"", selected_chain_id_local(profile_dir)),
         ),
         "net_version" => respond(
-            origin,
-            method,
-            browser_id,
             "wallet-network-version-local",
-            wallet_response_js(page_request_id, "\"1\"").unwrap_or_default(),
+            &format!("\"{}\"", selected_chain_id_local(profile_dir)),
         ),
-        "web3_clientVersion" => respond(
-            origin,
-            method,
-            browser_id,
-            "wallet-client-version-local",
-            wallet_response_js(page_request_id, "\"ONYX RUST Wallet/1\"").unwrap_or_default(),
-        ),
-        "wallet_getCapabilities" => respond(
-            origin,
-            method,
-            browser_id,
-            "wallet-capabilities-local",
-            wallet_response_js(page_request_id, "{}").unwrap_or_default(),
-        ),
+        "web3_clientVersion" => {
+            respond("wallet-client-version-local", "\"ONYX RUST Wallet/0.1.0\"")
+        }
+        "wallet_getCapabilities" => respond("wallet-capabilities-local", "{}"),
         "eth_accounts" => {
-            // حساب يُكشف لأصل موافق عليه ومحفظة
-            // مفتوحة معًا فقط؛ غير ذلك قائمة فارغة
-            // كما EIP-1193، لا خطأ ولا تسريب وجود.
-            let visible = if approved { address } else { None };
-            respond(
-                origin,
-                method,
-                browser_id,
-                if visible.is_some() {
-                    "wallet-accounts-approved"
-                } else {
-                    "wallet-accounts-none"
-                },
-                accounts_js(page_request_id, visible),
-            )
+            let address = if approved { unlocked_address } else { None };
+            respond("wallet-accounts", &accounts_json(address))
         }
         "wallet_getPermissions" => {
             let result = if approved {
-                match address {
-                    Some(address) => serde_json::json!([{
-                        "parentCapability": "eth_accounts",
-                        "caveats": [{
-                            "type": "restrictReturnedAccounts",
-                            "value": [address]
-                        }]
-                    }])
-                    .to_string(),
-                    None => "[]".to_string(),
-                }
+                "[{\"parentCapability\":\"eth_accounts\"}]"
             } else {
-                "[]".to_string()
+                "[]"
             };
-            respond(
-                origin,
-                method,
-                browser_id,
-                "wallet-permissions-local",
-                wallet_response_js(page_request_id, &result).unwrap_or_default(),
-            )
+            respond("wallet-permissions", result)
         }
         "wallet_revokePermissions" => {
-            // إلغاء يقلل الوصول وحده: بلا موافقة،
-            // ويُعلم الصفحة بفراغ الحسابات فورًا.
-            revoke_origin(profile_dir, &origin, is_private);
-            let mut js = wallet_response_js(page_request_id, "null").unwrap_or_default();
-            js.push_str("window.__onyxWalletEmit&&window.__onyxWalletEmit('accountsChanged',[]);");
-            respond(origin, method, browser_id, "wallet-permissions-revoked", js)
+            revoke_approval(profile_dir, &origin, false);
+            let mut out = respond("wallet-permissions-revoked", "null");
+            out.js = format!("{}{}", emit_accounts_js(None), out.js);
+            out
         }
         "eth_requestAccounts" | "wallet_requestPermissions" => {
-            // أصل موافق عليه ومحفظة موجودة مقفلة:
-            // نافذة المضيف نفسها تفتحها بكلمة مرور،
-            // فلا خطأ 4100 بلا طريق فتح (TEAM11).
-            if approved && !(address.is_none() && wallet_exists) {
-                return match address {
-                    Some(address) => {
-                        let js = if method == "wallet_requestPermissions" {
-                            let result = serde_json::json!([{
-                                "parentCapability": "eth_accounts",
-                                "caveats": [{
-                                    "type": "restrictReturnedAccounts",
-                                    "value": [address]
-                                }]
-                            }])
-                            .to_string();
-                            wallet_response_js(page_request_id, &result).unwrap_or_default()
-                        } else {
-                            accounts_js(page_request_id, Some(address))
-                        };
-                        respond(origin, method, browser_id, "wallet-accounts-approved", js)
-                    }
-                    None => error(
-                        4100,
-                        if wallet_exists {
-                            "wallet is locked; unlock ONYX RUST Wallet"
-                        } else {
-                            "no wallet yet; create one in ONYX RUST Wallet"
-                        },
-                        if wallet_exists {
-                            "wallet-locked"
-                        } else {
-                            "wallet-missing"
-                        },
-                    ),
-                };
+            if approved {
+                if let Some(address) = unlocked_address {
+                    return respond("wallet-accounts", &accounts_json(Some(address)));
+                }
             }
-            // موافقة أصل صريحة: تعليق الطلب لنافذة
-            // المضيف. تكرار نفس المتصفح/الأصل يلتحق
-            // بالمعلّق نفسه فلا نوافذ متراكبة.
+            // تعليق للموافقة: تكرار الطلب نفسه يلتحق
+            // بالمعلّق القائم، والسقف/المهلة فشل مغلق.
             let now = now_unix();
-            let mut guard = pending().lock().unwrap_or_else(|e| e.into_inner());
-            guard.retain(|p| now - p.created_unix <= PENDING_TTL_SECS);
-            if let Some(existing) = guard.iter_mut().find(|p| {
-                p.browser_id == browser_id && p.origin == origin && p.profile_dir == profile_dir
+            let Ok(mut state) = PENDING.lock() else {
+                return respond_error(origin, 4100, "wallet-pending-unavailable");
+            };
+            state
+                .pending
+                .retain(|p| now - p.created_unix <= PENDING_TTL_SECS);
+            let dir_key = profile_dir.to_string_lossy().into_owned();
+            if let Some(existing) = state.pending.iter_mut().find(|p| {
+                p.profile_dir == dir_key
+                    && p.origin == origin
+                    && p.browser_id == browser_id
+                    && !p.is_private
             }) {
                 if !existing.page_request_ids.contains(&page_request_id) {
                     existing.page_request_ids.push(page_request_id);
                 }
-                return WalletHostOutcome {
-                    action: "prompt",
-                    gate: CapabilityGate::PendingHost,
-                    reason: "wallet-origin-approval-pending",
+                let id = existing.id;
+                return wallet_outcome(
+                    "prompt",
+                    "wallet-origin-approval-required",
                     origin,
-                    method: method.to_string(),
-                    pending_id: existing.id,
+                    method,
                     browser_id,
-                    js: String::new(),
-                };
-            }
-            if guard.len() >= MAX_PENDING {
-                drop(guard);
-                return error(
-                    4001,
-                    "too many pending wallet requests",
-                    "wallet-pending-full",
+                    id,
+                    String::new(),
                 );
             }
-            let id = next_pending_id();
-            guard.push(PendingWallet {
+            if state.pending.len() >= MAX_PENDING {
+                return respond_error(origin, -32002, "wallet-approval-pending-limit");
+            }
+            let id = state.next_id;
+            state.next_id += 1;
+            state.pending.push(PendingApproval {
                 id,
-                profile_dir: profile_dir.to_path_buf(),
+                profile_dir: dir_key,
                 origin: origin.clone(),
                 browser_id,
                 page_request_ids: vec![page_request_id],
@@ -519,165 +533,143 @@ pub fn wallet_host_request(
                 is_private,
                 created_unix: now,
             });
-            WalletHostOutcome {
-                action: "prompt",
-                gate: CapabilityGate::PendingHost,
-                reason: "wallet-origin-approval-pending",
+            wallet_outcome(
+                "prompt",
+                "wallet-origin-approval-required",
                 origin,
-                method: method.to_string(),
-                pending_id: id,
+                method,
                 browser_id,
-                js: String::new(),
-            }
+                id,
+                String::new(),
+            )
         }
         _ => {
-            // قراءة RPC/توقيع/معاملة/تبديل سلسلة:
-            // مصنفة معروفة لكن لا خدمة RPC مقابلنا
-            // ولا سطح توقيع على params موثوقة بعد.
-            // رفض صريح 4200، لا موافقة ثم فشل.
+            // قراءة شبكية/توقيع/معاملة/تبديل سلسلة:
+            // لا تنفيذ على قناة params غير موثوقة.
+            let _ = wallet_exists;
             let _ = classify_wallet_method(method);
-            error(
-                4200,
-                "method is not available in ONYX RUST Wallet yet",
-                "wallet-method-not-available-locally",
-            )
+            respond_error(origin, 4200, "wallet-method-unsupported-surface")
         }
     }
 }
 
-/// حسم موافقة أصل من نافذة المضيف. `decision`:
-/// `approve-once` / `approve-remember` / `reject`.
-/// `address` بعد فتح المحفظة إن لزم (كلمة المرور
-/// تُعالج عند المنادي ولا تصل هنا ولا تُسجَّل).
-/// موافقة بلا عنوان (مقفلة/غائبة) لا تسجل أصلًا
-/// وترفض 4100، فلا موافقة صامتة لحساب مستقبلي.
+/// حسم نافذة موافقة الأصل: رفض/إغلاق 4001 لكل
+/// طلب ملتحق، وموافقة بلا محفظة مفتوحة 4100 بلا
+/// تسجيل أصل، وموافقة مفتوحة تكشف الحساب وتُعلم
+/// `accountsChanged`/`connect`.
 pub fn wallet_host_resolve(
     profile_dir: &Path,
     pending_id: u64,
     decision: &str,
-    address: Option<&str>,
+    unlocked_address: Option<&str>,
     wallet_exists: bool,
 ) -> WalletHostOutcome {
-    let now = now_unix();
-    let entry = {
-        let mut guard = pending().lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|p| now - p.created_unix <= PENDING_TTL_SECS);
-        let pos = guard
-            .iter()
-            .position(|p| p.id == pending_id && p.profile_dir == profile_dir);
-        pos.map(|pos| guard.remove(pos))
+    let pending = PENDING.lock().ok().and_then(|mut state| {
+        let now = now_unix();
+        state
+            .pending
+            .retain(|p| now - p.created_unix <= PENDING_TTL_SECS);
+        let pos = state.pending.iter().position(|p| p.id == pending_id)?;
+        Some(state.pending.remove(pos))
+    });
+    let Some(pending) = pending else {
+        return wallet_outcome(
+            "respond",
+            "wallet-pending-not-found",
+            String::new(),
+            "",
+            0,
+            0,
+            String::new(),
+        );
     };
-    let Some(entry) = entry else {
-        return WalletHostOutcome {
-            action: "respond",
-            gate: CapabilityGate::BlockedByDecision,
-            reason: "wallet-pending-unknown-or-expired",
-            origin: String::new(),
-            method: String::new(),
-            pending_id: 0,
-            browser_id: 0,
-            js: String::new(),
-        };
-    };
-    let resolve_all = |make: &dyn Fn(u64) -> String| -> String {
-        entry
+    // حسم من بروفايل غير بروفايل الطلب لا يمسّ المعلّق.
+    if pending.profile_dir != profile_dir.to_string_lossy() {
+        return wallet_outcome(
+            "respond",
+            "wallet-pending-profile-mismatch",
+            String::new(),
+            &pending.method,
+            pending.browser_id,
+            0,
+            String::new(),
+        );
+    }
+    let dir = Path::new(&pending.profile_dir);
+    if decision != "approve" && decision != "approve-remember" {
+        let js = pending
             .page_request_ids
             .iter()
-            .map(|id| make(*id))
+            .map(|id| wallet_error_js(*id, 4001, "wallet-user-rejected"))
             .collect::<Vec<_>>()
-            .join("")
-    };
-    if decision == "reject" {
-        let js = resolve_all(&|id| wallet_error_js(id, 4001, "user rejected the request"));
-        return respond(
-            entry.origin,
-            &entry.method,
-            entry.browser_id,
-            "wallet-origin-rejected-by-user",
+            .join("");
+        return wallet_outcome(
+            "respond",
+            "wallet-user-rejected",
+            pending.origin,
+            &pending.method,
+            pending.browser_id,
+            0,
             js,
         );
     }
-    if decision != "approve-once" && decision != "approve-remember" {
-        let js = resolve_all(&|id| wallet_error_js(id, 4001, "user rejected the request"));
-        return respond(
-            entry.origin,
-            &entry.method,
-            entry.browser_id,
-            "wallet-decision-invalid",
-            js,
-        );
-    }
-    let Some(address) = address else {
-        let js = resolve_all(&|id| {
-            wallet_error_js(
-                id,
-                4100,
-                if wallet_exists {
-                    "wallet is locked; unlock ONYX RUST Wallet"
-                } else {
-                    "no wallet yet; create one in ONYX RUST Wallet"
-                },
-            )
-        });
-        return respond(
-            entry.origin,
-            &entry.method,
-            entry.browser_id,
-            if wallet_exists {
-                "wallet-locked"
-            } else {
-                "wallet-missing"
-            },
+    let Some(address) = unlocked_address else {
+        let js = pending
+            .page_request_ids
+            .iter()
+            .map(|id| wallet_error_js(*id, 4100, "wallet-locked"))
+            .collect::<Vec<_>>()
+            .join("");
+        return wallet_outcome(
+            "respond",
+            "wallet-locked",
+            pending.origin,
+            &pending.method,
+            pending.browser_id,
+            0,
             js,
         );
     };
-    if !approve_origin(
-        profile_dir,
-        &entry.origin,
-        decision == "approve-remember",
-        entry.is_private,
-    ) {
-        let js = resolve_all(&|id| wallet_error_js(id, 4100, "approval could not be saved"));
-        return respond(
-            entry.origin,
-            &entry.method,
-            entry.browser_id,
-            "wallet-approval-save-failed",
+    if !wallet_exists {
+        let js = pending
+            .page_request_ids
+            .iter()
+            .map(|id| wallet_error_js(*id, 4100, "wallet-not-created"))
+            .collect::<Vec<_>>()
+            .join("");
+        return wallet_outcome(
+            "respond",
+            "wallet-not-created",
+            pending.origin,
+            &pending.method,
+            pending.browser_id,
+            0,
             js,
         );
     }
-    let mut js = resolve_all(&|id| {
-        if entry.method == "wallet_requestPermissions" {
-            let result = serde_json::json!([{
-                "parentCapability": "eth_accounts",
-                "caveats": [{
-                    "type": "restrictReturnedAccounts",
-                    "value": [address]
-                }]
-            }])
-            .to_string();
-            wallet_response_js(id, &result).unwrap_or_default()
-        } else {
-            accounts_js(id, Some(address))
+    let remember = decision == "approve-remember";
+    record_approval(dir, &pending.origin, remember, pending.is_private);
+    let mut js = emit_accounts_js(Some(address));
+    js.push_str(&format!(
+        "window.__onyxWalletEmit&&window.__onyxWalletEmit('connect',{{chainId:'0x{:x}'}});",
+        selected_chain_id_local(dir)
+    ));
+    for id in &pending.page_request_ids {
+        if let Some(response) = wallet_response_js(*id, &accounts_json(Some(address))) {
+            js.push_str(&response);
         }
-    });
-    js.push_str(&format!(
-        "window.__onyxWalletEmit&&window.__onyxWalletEmit('accountsChanged',{});",
-        serde_json::json!([address])
-    ));
-    js.push_str(&format!(
-        "window.__onyxWalletEmit&&window.__onyxWalletEmit('connect',{});",
-        serde_json::json!({"chainId": WALLET_CHAIN_ID_HEX})
-    ));
-    respond(
-        entry.origin,
-        &entry.method,
-        entry.browser_id,
-        if decision == "approve-remember" {
+    }
+    wallet_outcome(
+        "respond",
+        if remember {
             "wallet-origin-approved-remembered"
         } else {
             "wallet-origin-approved-once"
         },
+        pending.origin,
+        &pending.method,
+        pending.browser_id,
+        0,
         js,
     )
 }
@@ -712,18 +704,36 @@ fn boundary(
 }
 
 /// حد DRM الحي: نظام مفاتيح غير Widevine رفض،
-/// وWidevine بفحص CDM محلي حقيقي + إعداد موافقة.
-/// موجود وموافق عليه يبقى `PendingHost`: رؤوس CEF
-/// الحالية بلا API تسجيل Widevine، ومحدّث مكوّنات
-/// Chromium وجهته Google فلا يُستدعى (بند 25).
+/// وWidevine بخطة TEAM12 الكاملة (موافقة/ترخيص/
+/// VMP/منصة/فحص CDM). بلا ترخيص رسمي قائم لا
+/// جلب ولا تشغيل ولا إذن محدّث مكوّنات، ولو وُجد
+/// مكوّن على القرص.
 pub fn drm_boundary(profile_dir: &Path, origin: &str, key_system: &str) -> BoundaryOutcome {
+    // أصل غير آمن لا يُصدى خامًا في الحقول/السجل.
+    let safe_origin = if secure_origin(origin) {
+        origin.to_string()
+    } else {
+        String::new()
+    };
     if key_system_gate(key_system) == CapabilityGate::BlockedByDecision {
         return boundary(
             "blocked",
             CapabilityGate::BlockedByDecision,
             "drm-key-system-unsupported",
             "defect-drm-key-system-unsupported",
-            vec![("origin", origin.to_string())],
+            vec![("origin", safe_origin)],
+        );
+    }
+    // EME سياق آمن وحده (TEAM12): http بعيد/أصل
+    // فارغ/فاسد لا prompt ولا تشغيل معلّق، حتى لو
+    // وُجد CDM وموافقة عامة في البروفايل.
+    if !secure_origin(origin) {
+        return boundary(
+            "blocked",
+            CapabilityGate::BlockedByDecision,
+            "drm-origin-not-secure",
+            "defect-cdm-fetch-license-service-missing",
+            vec![("origin", safe_origin)],
         );
     }
     let settings = gate_settings(profile_dir);
@@ -733,51 +743,51 @@ pub fn drm_boundary(profile_dir: &Path, origin: &str, key_system: &str) -> Bound
         CdmProbe::Absent { .. } => ("absent", String::new()),
         CdmProbe::Invalid { reason, .. } => (*reason, String::new()),
     };
+    let plan = drm_cdm_plan(
+        &settings,
+        false,
+        CdmPlatform::current(),
+        WidevineLicenseState::NotLicensed,
+        &probe,
+    );
+    let plan_name = match plan.plan {
+        DrmCdmPlan::BlockedTorProfile => "blocked-tor-profile",
+        DrmCdmPlan::BlockedUnsupportedPlatform => "blocked-unsupported-platform",
+        DrmCdmPlan::ShowOptInPrompt => "show-opt-in-prompt",
+        DrmCdmPlan::BlockedDontAskAgain => "blocked-dont-ask-again",
+        DrmCdmPlan::NeedsOfficialLicense => "needs-official-license",
+        DrmCdmPlan::NeedsVmpCertification => "needs-vmp-certification",
+        DrmCdmPlan::NeedsOfficialCdmInstall => "needs-official-cdm-install",
+        DrmCdmPlan::PendingHostRegistration => "pending-host-registration",
+        DrmCdmPlan::BlockedInvalidComponent => "blocked-invalid-component",
+    };
     let fields = vec![
-        ("origin", origin.to_string()),
+        ("origin", safe_origin),
         ("cdm", cdm_state.to_string()),
         ("cdm_version", version),
         (
             "widevine_opted_in",
             (settings.widevine_opted_in as i32).to_string(),
         ),
+        ("drm_plan", plan_name.to_string()),
+        (
+            "component_update_may_run",
+            (plan.component_update_may_run as i32).to_string(),
+        ),
+        (
+            "restart_required",
+            (plan.restart_required as i32).to_string(),
+        ),
     ];
-    if !settings.widevine_opted_in {
-        return boundary(
-            if settings.ask_widevine_install {
-                "show-opt-in-prompt"
-            } else {
-                "blocked"
-            },
-            CapabilityGate::PendingHost,
-            "drm-widevine-opt-in-required",
-            "defect-cdm-fetch-license-service-missing",
-            fields,
-        );
-    }
-    match probe {
-        CdmProbe::PresentUnverified { .. } => boundary(
-            "play-pending-cdm-register",
-            CapabilityGate::PendingHost,
-            "cdm-present-not-registered-by-host",
-            crate::gates::CDM_PRESENT_DEFECT,
-            fields,
-        ),
-        CdmProbe::Absent { .. } => boundary(
-            "needs-own-service",
-            CapabilityGate::NeedsOwnService,
-            "cdm-absent-fetch-needs-license-service",
-            "defect-cdm-fetch-license-service-missing",
-            fields,
-        ),
-        CdmProbe::Invalid { reason, .. } => boundary(
-            "blocked",
-            CapabilityGate::NeedsOwnService,
-            reason,
-            "defect-cdm-fetch-license-service-missing",
-            fields,
-        ),
-    }
+    let action = match plan.plan {
+        DrmCdmPlan::ShowOptInPrompt => "show-opt-in-prompt",
+        DrmCdmPlan::PendingHostRegistration => "play-pending-cdm-register",
+        DrmCdmPlan::NeedsOfficialLicense
+        | DrmCdmPlan::NeedsVmpCertification
+        | DrmCdmPlan::NeedsOfficialCdmInstall => "needs-own-service",
+        _ => "blocked",
+    };
+    boundary(action, plan.gate, plan.reason, plan.defect, fields)
 }
 
 /// BMP 24-bit من RGB خام (صفوف مقلوبة وحشو 4):
@@ -846,18 +856,37 @@ pub fn pdf_boundary(profile_dir: &Path, url: &str) -> BoundaryOutcome {
             )
         }
     };
-    let decoded = percent_decode_path(path_text);
-    let path = Path::new(&decoded);
-    let Ok(bytes) = std::fs::read(path) else {
+    // استعلام/جزء خام في رابط ملف ليس مسارًا:
+    // يجب ترميزه مئويًا إن كان جزءًا من الاسم.
+    if path_text.contains(['?', '#', '\\'])
+        || path_text
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
         return boundary(
             "rejected",
             CapabilityGate::BlockedByDecision,
-            "pdf-file-unreadable",
+            "pdf-file-url-invalid",
+            "defect-bundled-pdf-engine-missing",
+            vec![],
+        );
+    }
+    let Some(decoded) = percent_decode_path(path_text) else {
+        return boundary(
+            "rejected",
+            CapabilityGate::BlockedByDecision,
+            "pdf-file-url-invalid",
             "defect-bundled-pdf-engine-missing",
             vec![],
         );
     };
-    if bytes.len() > 64 * 1024 * 1024 {
+    let path = Path::new(&decoded);
+    // ملف عادي وحجم قبل القراءة (TEAM12): عملاق/
+    // FIFO/جهاز لا يُقرأ كاملًا ثم يُرفض.
+    let oversize = std::fs::metadata(path)
+        .map(|m| m.is_file() && m.len() > 64 * 1024 * 1024)
+        .unwrap_or(false);
+    if oversize {
         return boundary(
             "rejected",
             CapabilityGate::BlockedByDecision,
@@ -866,6 +895,15 @@ pub fn pdf_boundary(profile_dir: &Path, url: &str) -> BoundaryOutcome {
             vec![],
         );
     }
+    let Some(bytes) = crate::gates::read_regular_file_bounded(path, 64 * 1024 * 1024) else {
+        return boundary(
+            "rejected",
+            CapabilityGate::BlockedByDecision,
+            "pdf-file-unreadable",
+            "defect-bundled-pdf-engine-missing",
+            vec![],
+        );
+    };
     let work_dir = profile_dir.join("pdf-work");
     let _ = std::fs::create_dir_all(&work_dir);
     match settings.rasterize_pdf(&bytes, 0, 96, &work_dir) {
@@ -914,35 +952,118 @@ pub fn pdf_boundary(profile_dir: &Path, url: &str) -> BoundaryOutcome {
     }
 }
 
-fn percent_decode_path(text: &str) -> String {
+/// فك ترميز مسار ملف صارم (TEAM12): هروب مئوي
+/// فاسد/ناقص، أو صفر/تحكم بعد الفك، أو UTF-8
+/// فاسد = `None` فشلًا مغلقًا، لا استبدال lossy
+/// قد يطابق مسارًا آخر غير المقصود.
+fn percent_decode_path(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-            if let Ok(value) = u8::from_str_radix(hex, 16) {
-                out.push(value);
-                i += 3;
-                continue;
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            let value = u8::from_str_radix(hex, 16).ok()?;
+            if value == 0 || value.is_ascii_control() {
+                return None;
             }
+            out.push(value);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
-        out.push(bytes[i]);
-        i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    let decoded = String::from_utf8(out).ok()?;
+    if decoded.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(decoded)
 }
 
 /// قائمة تهديد محلية من البروفايل إن وُجدت وسليمة؛
 /// فاسدة = لا قائمة مع سبب، لا قائمة نصف مقروءة.
 pub fn load_threat_list(profile_dir: &Path) -> (Option<LocalThreatList>, &'static str) {
-    let Ok(text) = std::fs::read_to_string(profile_dir.join("threat-list.txt")) else {
-        return (None, "threat-list-absent");
+    // قراءة محدودة قبل التحليل (TEAM12): قائمة
+    // عملاقة لا تُقرأ كاملة ليرفضها سقف التحليل.
+    let path = profile_dir.join("threat-list.txt");
+    let Some(bytes) = crate::gates::read_regular_file_bounded(&path, 4 * 1024 * 1024) else {
+        return if std::fs::metadata(&path)
+            .map(|m| m.is_file() && m.len() > 4 * 1024 * 1024)
+            .unwrap_or(false)
+        {
+            (None, "threat-list-oversize")
+        } else {
+            (None, "threat-list-absent")
+        };
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return (None, "threat-list-not-utf8");
     };
     match LocalThreatList::parse(&text) {
         Ok(list) => (Some(list), "threat-list-loaded"),
         Err(reason) => (None, reason),
     }
+}
+
+/// رأس ملف عادي بسقف بايتات للشمّ وحده.
+fn read_file_head(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    if !std::fs::metadata(path)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = Vec::with_capacity(max_bytes);
+    file.by_ref()
+        .take(max_bytes as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(head)
+}
+
+/// حجر بلا دهس (TEAM12): رابط صلب لاسم حجر غير
+/// موجود (يفشل ذريًا إن وُجد) ثم إزالة الأصل؛
+/// اسم مشغول يجرّب لاحقة مرقمة، ولا `rename`
+/// يدهس ملف مستخدم قائمًا بصمت.
+fn quarantine_no_overwrite(real: &Path) -> Option<PathBuf> {
+    let base = real.with_extension(format!(
+        "{}.onyx-blocked",
+        real.extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "bin".to_string())
+    ));
+    for attempt in 0..100u32 {
+        let target = if attempt == 0 {
+            base.clone()
+        } else {
+            let mut name = base.as_os_str().to_owned();
+            name.push(format!(".{attempt}"));
+            PathBuf::from(name)
+        };
+        match std::fs::hard_link(real, &target) {
+            Ok(()) => {
+                if std::fs::remove_file(real).is_ok() {
+                    return Some(target);
+                }
+                let _ = std::fs::remove_file(&target);
+                return None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // نظام ملفات بلا روابط صلبة (FAT): إعادة
+            // تسمية لهدف تأكدنا غيابه توًا وحده.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::Unsupported
+                    && std::fs::symlink_metadata(&target).is_err() =>
+            {
+                return std::fs::rename(real, &target).ok().map(|()| target);
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// حد تهديد حي لتنزيل مكتمل: حكم محلي بمحتوى
@@ -969,7 +1090,7 @@ pub fn threat_file_boundary(
             vec![],
         );
     };
-    if !real.starts_with(&dir_real) {
+    if !real.starts_with(&dir_real) || real == dir_real {
         return boundary(
             "unknown-never-safe",
             CapabilityGate::ReadyLocal,
@@ -988,15 +1109,68 @@ pub fn threat_file_boundary(
             vec![],
         );
     }
-    // محتوى بحد 64MiB للبصمة/السحر (حكم على خيط
-    // واجهة المضيف فلا قراءة/بصمة غير محدودة)؛ أكبر منه حكم
-    // بلا محتوى (مضيف/اسم) مع سبب صريح لا سماح.
-    let content = match std::fs::metadata(&real) {
-        Ok(meta) if meta.len() <= 64 * 1024 * 1024 => std::fs::read(&real).ok(),
-        _ => None,
-    };
+    // ملف عادي وحده (TEAM12): FIFO/جهاز داخل مجلد
+    // التنزيل لا يعلّق الحكم بقراءة لا تنتهي.
+    let meta = std::fs::metadata(&real).ok();
+    if !meta.as_ref().map(|m| m.is_file()).unwrap_or(false) {
+        return boundary(
+            "unknown-never-safe",
+            CapabilityGate::ReadyLocal,
+            "threat-file-not-regular",
+            "defect-remote-threat-source-missing",
+            vec![],
+        );
+    }
+    let file_len = meta.map(|m| m.len()).unwrap_or(0);
+    // الاسم على القرص هو ما سيفتحه المستخدم؛ اسم
+    // ممرر مختلف الامتداد لا يخفي تمويهًا (TEAM12).
+    let disk_name = real
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| filename.to_string());
     let (list, list_reason) = load_threat_list(profile_dir);
-    let verdict = assess_local_threat(url, filename, content.as_deref(), list.as_ref(), now_unix());
+    // بصمة متدفقة بسقف 64MiB بلا حمل الملف؛ أكبر
+    // منه رأس 8KiB للشمّ وحكم مجهول صريح بلا
+    // بصمة جزئية (كان بلا محتوى أصلًا فيفلت تمويه
+    // تنفيذي عملاق من الشمّ).
+    const THREAT_HASH_MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let verdict = if file_len <= THREAT_HASH_MAX_BYTES {
+        match std::fs::File::open(&real).ok().and_then(|mut f| {
+            crate::gates::hash_reader_bounded(&mut f, THREAT_HASH_MAX_BYTES, 8192)
+        }) {
+            Some(streamed) => crate::gates::assess_local_threat_head(
+                url,
+                &disk_name,
+                Some(&streamed.head),
+                Some(&streamed.sha256),
+                list.as_ref(),
+                now_unix(),
+            ),
+            // نمو/خطأ أثناء البصمة: رأس وحده إن أمكن.
+            None => {
+                let head = read_file_head(&real, 8192);
+                crate::gates::assess_local_threat_head(
+                    url,
+                    &disk_name,
+                    head.as_deref(),
+                    None,
+                    list.as_ref(),
+                    now_unix(),
+                )
+            }
+        }
+    } else {
+        let head = read_file_head(&real, 8192);
+        crate::gates::assess_local_threat_head(
+            url,
+            &disk_name,
+            head.as_deref(),
+            None,
+            list.as_ref(),
+            now_unix(),
+        )
+    };
     let reasons = verdict
         .reasons
         .iter()
@@ -1010,21 +1184,14 @@ pub fn threat_file_boundary(
     ];
     match verdict.action {
         LocalThreatAction::Block => {
-            let quarantine = real.with_extension(format!(
-                "{}.onyx-blocked",
-                real.extension()
-                    .map(|e| e.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "bin".to_string())
-            ));
-            let quarantined = std::fs::rename(&real, &quarantine).is_ok();
+            let quarantine = quarantine_no_overwrite(&real);
+            let quarantined = quarantine.is_some();
             let mut fields = fields;
             fields.push((
                 "quarantine",
-                if quarantined {
-                    quarantine.to_string_lossy().into_owned()
-                } else {
-                    String::new()
-                },
+                quarantine
+                    .map(|q| q.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
             ));
             boundary(
                 if quarantined {
@@ -1064,10 +1231,12 @@ pub fn threat_file_boundary(
 
 /// حد جلب حي: مرآة مجلد محلية مضبوطة في البروفايل
 /// (`onyx.gates.update_mirror_dir` + وجهة
-/// `onyx.gates.update_endpoint` تُتحقق ولا تُجلب
-/// شبكيًا) تمر بخط TEAM10 كاملًا وتثبّت فعلًا.
-/// بلا ضبط = بوابة خدمة مقابلنا صريحة، لا وجهة
-/// Brave/Google ولا نقل شبكي مخترع.
+/// `onyx.gates.update_endpoint`) أو وجهة HTTP
+/// loopback بلا مرآة عبر نقل مقبس حقيقي (TEAM12)،
+/// وكلاهما يمر بخط TEAM10 كاملًا ويثبّت فعلًا.
+/// وجهة HTTPS بلا مرآة = بوابة صريحة (نقل HTTPS
+/// لخدمة مقابلنا لم يقم)، وبلا ضبط = بوابة خدمة،
+/// ووجهة Brave/Google مرفوضة حتى بلا مرآة.
 pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
     let kind = match kind_label {
         "extension-blocklist" => UpdateKind::ExtensionBlocklist,
@@ -1089,7 +1258,7 @@ pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
     };
     let endpoint = profile_value(profile_dir, "onyx.gates.update_endpoint");
     let mirror = profile_value(profile_dir, "onyx.gates.update_mirror_dir");
-    let (Some(endpoint), Some(mirror)) = (endpoint, mirror) else {
+    let Some(endpoint) = endpoint else {
         return boundary(
             "needs-own-service",
             CapabilityGate::NeedsOwnService,
@@ -1098,19 +1267,58 @@ pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
             vec![("kind", kind.label().to_string())],
         );
     };
+    // وجهة ممنوعة/فاسدة تُرفض صراحة حتى بلا مرآة
+    // (كانت تُخفى خلف بوابة خدمة عامة).
+    if let Err(reason) = crate::gates::validate_update_endpoint(&endpoint) {
+        return boundary(
+            "rejected",
+            CapabilityGate::BlockedByDecision,
+            reason,
+            defect,
+            vec![("kind", kind.label().to_string())],
+        );
+    }
     // مانيفست كل نوع بمسار ثابت تحت الوجهة المضبوطة.
     let manifest_url = format!("{}/{}.json", endpoint.trim_end_matches('/'), kind.label());
     let settings = gate_settings(profile_dir);
-    let mut transport = crate::gates::LocalDirTransport {
-        root: PathBuf::from(mirror),
+    let (outcome, source, installed_defect) = if let Some(mirror) = mirror {
+        let mut transport = crate::gates::LocalDirTransport {
+            root: PathBuf::from(mirror),
+        };
+        (
+            settings.fetch_update(
+                kind,
+                Some(&manifest_url),
+                Some(&mut transport),
+                profile_dir,
+                now_unix(),
+            ),
+            "local-mirror",
+            "defect-network-update-transport-missing",
+        )
+    } else if crate::gates::is_loopback_http_endpoint(&manifest_url) {
+        let mut transport = crate::gates::LoopbackHttpTransport::default();
+        (
+            settings.fetch_update(
+                kind,
+                Some(&manifest_url),
+                Some(&mut transport),
+                profile_dir,
+                now_unix(),
+            ),
+            "loopback-http",
+            "defect-https-update-transport-missing",
+        )
+    } else {
+        // HTTPS صحيحة الشكل لكن نقلها/خدمتها غائبان.
+        return boundary(
+            "needs-own-service",
+            CapabilityGate::NeedsOwnService,
+            "https-update-transport-not-implemented",
+            "defect-https-update-transport-missing",
+            vec![("kind", kind.label().to_string())],
+        );
     };
-    let outcome = settings.fetch_update(
-        kind,
-        Some(&manifest_url),
-        Some(&mut transport),
-        profile_dir,
-        now_unix(),
-    );
     match outcome {
         UpdateOutcome::Installed {
             version,
@@ -1120,20 +1328,33 @@ pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
         } => boundary(
             "installed-verified",
             gate,
-            "installed-from-local-mirror",
-            "defect-network-update-transport-missing",
+            if source == "loopback-http" {
+                "installed-from-loopback-http"
+            } else {
+                "installed-from-local-mirror"
+            },
+            installed_defect,
             vec![
                 ("kind", kind.label().to_string()),
                 ("version", version),
                 ("sha256", payload_sha256),
+                ("transport", source.to_string()),
             ],
         ),
         UpdateOutcome::UpToDate { version, gate, .. } => boundary(
             "up-to-date-verified",
             gate,
-            "up-to-date-from-local-mirror",
-            "defect-network-update-transport-missing",
-            vec![("kind", kind.label().to_string()), ("version", version)],
+            if source == "loopback-http" {
+                "up-to-date-from-loopback-http"
+            } else {
+                "up-to-date-from-local-mirror"
+            },
+            installed_defect,
+            vec![
+                ("kind", kind.label().to_string()),
+                ("version", version),
+                ("transport", source.to_string()),
+            ],
         ),
         UpdateOutcome::NeedsOwnService { gate, .. } => boundary(
             "needs-own-service",
@@ -1158,7 +1379,35 @@ pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
 /// (TEAM11) مع عيب سطح التوقيع/RPC الباقي صريحًا.
 pub fn host_gate_report(profile_dir: &Path) -> String {
     let settings = gate_settings(profile_dir);
-    let drm = drm_boundary(profile_dir, "", "com.widevine.alpha");
+    // سطر DRM من حالة البروفايل وحدها بلا أصل طلب
+    // مخترع (TEAM12): التقرير ليس طلب EME، وطلب
+    // حقيقي بأصل فارغ يُحظر في `drm_boundary`.
+    let probe = probe_cdm(profile_dir, CdmPlatform::current());
+    let (drm_gate, drm_reason, drm_defect) = if !settings.widevine_opted_in {
+        (
+            CapabilityGate::PendingHost,
+            "drm-widevine-opt-in-required",
+            "defect-cdm-fetch-license-service-missing",
+        )
+    } else {
+        match &probe {
+            CdmProbe::PresentUnverified { .. } => (
+                CapabilityGate::PendingHost,
+                "cdm-present-not-registered-by-host",
+                crate::gates::CDM_PRESENT_DEFECT,
+            ),
+            CdmProbe::Absent { .. } => (
+                CapabilityGate::NeedsOwnService,
+                "cdm-absent-fetch-needs-license-service",
+                "defect-cdm-fetch-license-service-missing",
+            ),
+            CdmProbe::Invalid { reason, .. } => (
+                CapabilityGate::NeedsOwnService,
+                *reason,
+                "defect-cdm-fetch-license-service-missing",
+            ),
+        }
+    };
     let (list, list_reason) = load_threat_list(profile_dir);
     let threat_gate = if settings.download_protection_enabled() {
         CapabilityGate::ReadyLocal
@@ -1168,10 +1417,56 @@ pub fn host_gate_report(profile_dir: &Path) -> String {
     let wallet_on = settings.wallet_provider_enabled
         && settings.wallet_default_provider == crate::gates::WalletDefaultProvider::OnyxWallet;
     let pdf_renderer = crate::gates::find_system_pdf_renderer().is_some();
-    let mirror = profile_value(profile_dir, "onyx.gates.update_mirror_dir").is_some()
-        && profile_value(profile_dir, "onyx.gates.update_endpoint").is_some();
+    // حالة نقل الجلب المضبوط فعلًا: مرآة بوجهة
+    // صالحة، أو loopback HTTP، أو HTTPS بلا نقل،
+    // أو وجهة ممنوعة، أو لا ضبط.
+    let endpoint = profile_value(profile_dir, "onyx.gates.update_endpoint");
+    let mirror = profile_value(profile_dir, "onyx.gates.update_mirror_dir").is_some();
+    #[derive(Clone, Copy, PartialEq)]
+    enum FetchConfig {
+        Mirror,
+        Loopback,
+        HttpsNoTransport,
+        Invalid(&'static str),
+        None,
+    }
+    let fetch_config = match &endpoint {
+        None => FetchConfig::None,
+        Some(endpoint) => match crate::gates::validate_update_endpoint(endpoint) {
+            Err(reason) => FetchConfig::Invalid(reason),
+            Ok(()) if mirror => FetchConfig::Mirror,
+            Ok(()) if crate::gates::is_loopback_http_endpoint(endpoint) => FetchConfig::Loopback,
+            Ok(()) => FetchConfig::HttpsNoTransport,
+        },
+    };
+    let fetch_line = |service_defect: &'static str| match fetch_config {
+        FetchConfig::Mirror => (
+            CapabilityGate::ReadyLocal,
+            "local-mirror-configured",
+            "defect-network-update-transport-missing",
+        ),
+        FetchConfig::Loopback => (
+            CapabilityGate::ReadyLocal,
+            "loopback-http-configured",
+            "defect-https-update-transport-missing",
+        ),
+        FetchConfig::HttpsNoTransport => (
+            CapabilityGate::NeedsOwnService,
+            "https-update-transport-not-implemented",
+            "defect-https-update-transport-missing",
+        ),
+        FetchConfig::Invalid(reason) => (CapabilityGate::BlockedByDecision, reason, service_defect),
+        FetchConfig::None => (
+            CapabilityGate::NeedsOwnService,
+            "no-own-service-endpoint-or-mirror",
+            service_defect,
+        ),
+    };
+    let (lists_gate, lists_reason, lists_defect) =
+        fetch_line("defect-lists-components-service-missing");
+    let (psst_gate, psst_reason, psst_defect) = fetch_line("defect-psst-update-service-missing");
     let lines = [
-        ("cdm-widevine", drm.gate, drm.reason, drm.defect),
+        ("cdm-widevine", drm_gate, drm_reason, drm_defect),
         (
             "threat-verdict",
             threat_gate,
@@ -1216,41 +1511,19 @@ pub fn host_gate_report(profile_dir: &Path) -> String {
         ),
         (
             "extension-lists-components-fetch",
-            if mirror {
-                CapabilityGate::ReadyLocal
-            } else {
-                CapabilityGate::NeedsOwnService
-            },
-            if mirror {
-                "local-mirror-configured"
-            } else {
-                "no-own-service-endpoint-or-mirror"
-            },
-            if mirror {
-                "defect-network-update-transport-missing"
-            } else {
-                "defect-lists-components-service-missing"
-            },
+            lists_gate,
+            lists_reason,
+            lists_defect,
         ),
         (
             "psst-update",
-            if mirror && settings.psst_enabled {
-                CapabilityGate::ReadyLocal
-            } else if !settings.psst_enabled {
+            if !settings.psst_enabled {
                 CapabilityGate::BlockedByDecision
             } else {
-                CapabilityGate::NeedsOwnService
+                psst_gate
             },
-            if mirror {
-                "local-mirror-configured"
-            } else {
-                "no-own-service-endpoint-or-mirror"
-            },
-            if mirror {
-                "defect-network-update-transport-missing"
-            } else {
-                "defect-psst-update-service-missing"
-            },
+            psst_reason,
+            psst_defect,
         ),
     ];
     let mut out = String::new();
@@ -1280,6 +1553,23 @@ mod tests {
     }
 
     const ADDR: &str = "0x1111111111111111111111111111111111111111";
+
+    #[test]
+    fn origin_normalization_matches_browser_origin() {
+        // TEAM13: اختلاف شكلي وحده لا يصنع أصلًا آخر.
+        for (url, origin) in [
+            ("https://EXAMPLE.com:443/page", "https://example.com"),
+            ("https://example.com.:0443/", "https://example.com"),
+            ("http://LOCALHOST:80/app", "http://localhost"),
+            ("http://127.0.0.1:8545/", "http://127.0.0.1:8545"),
+            ("https://[0:0:0:0:0:0:0:1]:443/", "https://[::1]"),
+            ("https://dapp.example:8443/", "https://dapp.example:8443"),
+        ] {
+            assert_eq!(origin_of_url(url).as_deref(), Some(origin), "{url}");
+        }
+        assert!(origin_of_url("https://user@dapp.example/").is_none());
+        assert!(origin_of_url("http://dapp.example/").is_none());
+    }
 
     #[test]
     fn injection_gates_main_frame_private_setting_and_origin() {
@@ -1451,7 +1741,7 @@ mod tests {
         std::fs::write(dir.join("profile.txt"), "brave.widevine_opted_in=true\n").unwrap();
         let out = drm_boundary(&dir, "https://video.example", "com.widevine.alpha");
         assert_eq!(out.gate, CapabilityGate::NeedsOwnService);
-        assert_eq!(out.defect, "defect-cdm-fetch-license-service-missing");
+        assert_eq!(out.defect, "defect-cdm-license-missing");
         // PDF بعيد: بوابة بلا جلب؛ محلي فاسد: رفض.
         let out = pdf_boundary(&dir, "https://example.com/doc.pdf");
         assert_eq!(out.action, "remote-pdf-pending-host");
@@ -1577,5 +1867,190 @@ mod tests {
         // مرة ثانية: محدّث بالبصمة نفسها بلا كتابة جديدة.
         let out = fetch_boundary(&dir, "extension-blocklist");
         assert_eq!(out.action, "up-to-date-verified");
+    }
+
+    #[test]
+    fn team12_drm_insecure_origin_and_pdf_url_fail_closed() {
+        let dir = temp_dir("team12-drm-pdf");
+        std::fs::write(dir.join("profile.txt"), "brave.widevine_opted_in=true\n").unwrap();
+        // موافقة عامة لا تنقذ أصلًا غير آمن/فارغًا.
+        for origin in ["http://video.example", "", "https://video.example/path"] {
+            let out = drm_boundary(&dir, origin, "com.widevine.alpha");
+            assert_eq!(out.action, "blocked", "{origin}");
+            assert_eq!(out.reason, "drm-origin-not-secure", "{origin}");
+        }
+        // أصل خبيث لا يُصدى خامًا في الحقول.
+        let out = drm_boundary(&dir, "http://x.example\nFAKE\tline", "com.widevine.alpha");
+        assert!(out.fields.iter().all(|(_, v)| !v.contains("FAKE")));
+        // تقرير بلا طلب: سطر DRM حالة بروفايل لا حظر أصل.
+        let report = host_gate_report(&dir);
+        assert!(
+            report.contains("cdm-widevine\tNeedsOwnService\tcdm-absent"),
+            "{report}"
+        );
+        // روابط ملف فاسدة الترميز/باستعلام: رفض صريح.
+        for url in [
+            "file:///tmp/doc%zz.pdf",
+            "file:///tmp/doc%00.pdf",
+            "file:///tmp/doc.pdf?download=1",
+            "file://evil.example/tmp/doc.pdf",
+        ] {
+            let out = pdf_boundary(&dir, url);
+            assert_eq!(out.action, "rejected", "{url}");
+        }
+        // ملف عملاق متفرق: رفض بالحجم قبل القراءة.
+        let big = dir.join("big.pdf");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        drop(file);
+        let out = pdf_boundary(&dir, &format!("file://{}", big.display()));
+        assert_eq!(out.reason, "pdf-file-oversize");
+        // مجلد مكان ملف: غير عادي يرفض لا يعلّق.
+        let out = pdf_boundary(&dir, &format!("file://{}", dir.display()));
+        assert_eq!(out.action, "rejected");
+    }
+
+    #[test]
+    fn team12_threat_oversize_masquerade_disk_name_and_quarantine() {
+        let dir = temp_dir("team12-threat");
+        let downloads = dir.join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        // تنفيذي عملاق متنكر كمستند: رأس الشمّ يحجبه
+        // رغم تجاوز سقف البصمة (كان بلا محتوى أصلًا).
+        let big = downloads.join("invoice.pdf");
+        std::fs::write(&big, b"MZ executable head").unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        drop(file);
+        let out = threat_file_boundary(
+            &dir,
+            &downloads,
+            "https://files.example/invoice.pdf",
+            "invoice.pdf",
+            &big,
+        );
+        assert_eq!(out.action, "blocked-quarantined", "{out:?}");
+        assert!(!big.exists());
+        // الاسم على القرص يغلب اسمًا ممررًا مضللًا.
+        let disguised = downloads.join("invoice.pdf.exe");
+        std::fs::write(&disguised, b"MZ payload").unwrap();
+        let out = threat_file_boundary(
+            &dir,
+            &downloads,
+            "https://files.example/invoice.pdf",
+            "invoice.pdf",
+            &disguised,
+        );
+        assert_eq!(out.action, "blocked-quarantined", "{out:?}");
+        // حجر لا يدهس ملفًا قائمًا باسم الحجر.
+        let payload = b"MZ listed payload";
+        let setup = downloads.join("setup.exe");
+        std::fs::write(&setup, payload).unwrap();
+        let sentinel = downloads.join("setup.exe.onyx-blocked");
+        std::fs::write(&sentinel, b"user file keep me").unwrap();
+        std::fs::write(
+            dir.join("threat-list.txt"),
+            format!(
+                "version: 1\nexpires: {}\nsha256:{}\n",
+                now_unix() + 86_400,
+                sha256_hex(payload)
+            ),
+        )
+        .unwrap();
+        let out = threat_file_boundary(
+            &dir,
+            &downloads,
+            "https://files.example/setup.exe",
+            "setup.exe",
+            &setup,
+        );
+        assert_eq!(out.action, "blocked-quarantined", "{out:?}");
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"user file keep me");
+        assert!(downloads.join("setup.exe.onyx-blocked.1").exists());
+        assert!(!setup.exists());
+    }
+
+    #[test]
+    fn team12_fetch_https_gate_brave_rejected_loopback_installs() {
+        use std::io::{Read as _, Write as _};
+        let dir = temp_dir("team12-fetch");
+        // HTTPS بلا مرآة: بوابة نقل صريحة لا خدمة مدّعاة.
+        std::fs::write(
+            dir.join("profile.txt"),
+            "onyx.gates.update_endpoint=https://updates.onyx.example\n",
+        )
+        .unwrap();
+        let out = fetch_boundary(&dir, "extension-blocklist");
+        assert_eq!(out.gate, CapabilityGate::NeedsOwnService);
+        assert_eq!(out.reason, "https-update-transport-not-implemented");
+        assert_eq!(out.defect, "defect-https-update-transport-missing");
+        let report = host_gate_report(&dir);
+        assert!(
+            report.contains("extension-lists-components-fetch\tNeedsOwnService\thttps-update-transport-not-implemented"),
+            "{report}"
+        );
+        // وجهة Brave بلا مرآة: رفض صريح لا بوابة عامة.
+        std::fs::write(
+            dir.join("profile.txt"),
+            "onyx.gates.update_endpoint=https://updates.brave.com\n",
+        )
+        .unwrap();
+        let out = fetch_boundary(&dir, "extension-blocklist");
+        assert_eq!(out.action, "rejected");
+        assert_eq!(out.reason, "update-endpoint-forbidden-destination");
+        // loopback حقيقي بمقبس: تثبيت موثّق بالبصمة.
+        let payload = format!("{}\n", "b".repeat(32));
+        let manifest = serde_json::json!({
+            "kind": "extension-blocklist",
+            "version": "1",
+            "issued_unix": now_unix() - 60,
+            "expires_unix": now_unix() + 86_400,
+            "payload_path": "blocklist.txt",
+            "payload_sha256": sha256_hex(payload.as_bytes()),
+            "payload_size": payload.len()
+        })
+        .to_string();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let payload_thread = payload.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap() == 0 {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let body = if text.contains("/extension-blocklist.json") {
+                    manifest.as_bytes()
+                } else {
+                    payload_thread.as_bytes()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        std::fs::write(
+            dir.join("profile.txt"),
+            format!("onyx.gates.update_endpoint=http://127.0.0.1:{port}\n"),
+        )
+        .unwrap();
+        let out = fetch_boundary(&dir, "extension-blocklist");
+        assert_eq!(out.action, "installed-verified", "{out:?}");
+        assert_eq!(out.reason, "installed-from-loopback-http");
+        assert_eq!(out.defect, "defect-https-update-transport-missing");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("extension-blocklist.txt")).unwrap(),
+            payload
+        );
+        server.join().unwrap();
     }
 }

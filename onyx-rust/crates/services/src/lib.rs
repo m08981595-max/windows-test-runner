@@ -4,7 +4,7 @@
 //! المقابلة الخاصة حيث الخدمة خادمية، لا بنسخ نقاط Brave
 //! أو مفاتيحها أو وجهاتها.
 //!
-//! ما هنا: لكل خدمة من الست عشرة مقابل محلي كامل المنطق
+//! ما هنا: لكل خدمة من الخمس عشرة مقابل محلي كامل المنطق
 //! (حالة وبروتوكول وقرارات) مختبر، وواجهة تهيئة صريحة
 //! لوجهة خدمتنا نحن. ما ليس هنا ولا يُدّعى: أي خادم منشور
 //! أو نطاق محجوز أو حساب مزود أو شبكة حية. لا طلب شبكة
@@ -46,10 +46,10 @@ pub mod talk;
 pub mod tor;
 pub mod translate;
 pub mod updates;
-pub mod vpn;
 pub mod web_discovery;
 
-/// الخدمات الست عشرة بترتيب مهمة الفريق.
+/// الخدمات الخمس عشرة (VPN محذوف بقرار عبد الله
+/// 2026-12-19 بند 38: لا واجهة ولا خدمة ولا عميل).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ServiceId {
     Sync,
@@ -64,14 +64,13 @@ pub enum ServiceId {
     WebDiscovery,
     Psst,
     EmailAliases,
-    Vpn,
     Tor,
     Rewards,
     Ads,
 }
 
 impl ServiceId {
-    pub const ALL: [ServiceId; 16] = [
+    pub const ALL: [ServiceId; 15] = [
         ServiceId::Sync,
         ServiceId::Translate,
         ServiceId::Leo,
@@ -84,7 +83,6 @@ impl ServiceId {
         ServiceId::WebDiscovery,
         ServiceId::Psst,
         ServiceId::EmailAliases,
-        ServiceId::Vpn,
         ServiceId::Tor,
         ServiceId::Rewards,
         ServiceId::Ads,
@@ -106,7 +104,6 @@ impl ServiceId {
             ServiceId::WebDiscovery => "web-discovery",
             ServiceId::Psst => "psst",
             ServiceId::EmailAliases => "email-aliases",
-            ServiceId::Vpn => "vpn",
             ServiceId::Tor => "tor",
             ServiceId::Rewards => "rewards",
             ServiceId::Ads => "ads",
@@ -128,7 +125,7 @@ impl ServiceId {
             ServiceId::WebDiscovery => 10,
             ServiceId::Psst => 11,
             ServiceId::EmailAliases => 12,
-            ServiceId::Vpn => 13,
+            // 13 كان VPN وحُذف؛ لا يُعاد استعماله.
             ServiceId::Tor => 14,
             ServiceId::Rewards => 15,
             ServiceId::Ads => 16,
@@ -469,7 +466,7 @@ impl Transport for NoTransport {
     }
 }
 
-/// سجل تهيئة الخدمات الست عشرة كلها في مكان واحد (طبقة
+/// سجل تهيئة الخدمات الخمس عشرة كلها في مكان واحد (طبقة
 /// الإعداد المركزي التي أوصت بها دراسات SVC-STUDY).
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
@@ -696,7 +693,7 @@ mod tests {
     #[test]
     fn registry_fails_closed_until_configured_and_consented() {
         let mut reg = Registry::new();
-        assert_eq!(reg.status_table().len(), 16);
+        assert_eq!(reg.status_table().len(), 15);
         let mut no = NoTransport;
         // افتراضيًا: مطفأ، فلا نقل.
         assert_eq!(

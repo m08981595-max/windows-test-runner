@@ -1,20 +1,29 @@
-//! Leo مقابلنا: مساعد ONYX بنفس مداخل الأصل واستعماله
-//! (زر/لوحة/صفحة/قائمة سياق/شريط عنوان/NTP)، أفعال
-//! جاهزة، سياق صفحة مغلف كغير موثوق، تخزين محلي
-//! اختياري، تصدير ومشاركة مشفرة، وكتالوج نماذج.
-//! المسارات العاملة بلا خادم منشور: نموذج محلي
-//! استخلاصي صريح الحد، وBYOM بوجهة/مفتاح المستخدم،
-//! وبوابة خدمتنا عند تهيئتها. اسم العرض من كريت ai-chat
-//! الحالي (هويتنا لا Leo).
+//! مساعد ONYX — أولوية منخفضة بقرار عبد الله
+//! (TEAM12-LEO-ADS): واجهة وإعدادات فقط بلا ادعاء
+//! خدمة. لا خدمة مساعد ONYX ولا بوابة نماذج عندنا
+//! ولا وعد بها، ولا وجهة/هوية Brave. المحفوظ من
+//! دراسة الأصل: مداخل الواجهة (زر/لوحة/صفحة/قائمة
+//! سياق/شريط عنوان/NTP) وإعدادات تسجيله الأحد عشر
+//! بافتراضياتها، وسياق صفحة مغلف كغير موثوق، وتخزين
+//! محلي اختياري وتصدير/مشاركة مشفرة. العامل فعلًا:
+//! تلخيص محلي استخلاصي صريح الحد، وBYOM بوجهة/مفتاح
+//! المستخدم وحده. اسم العرض من كريت ai-chat الحالي
+//! (هويتنا لا Leo).
 
 use crate::crypto::{hex, open, seal};
-use crate::{bounded_text, Endpoint, Gate, ServiceConfig, ServiceId};
+use crate::{bounded_text, Endpoint, Gate, ServiceConfig};
 
 /// حدود مساعد محلية: موجه/سياق/سجل لا ينمو بلا سقف.
 pub const MAX_PROMPT_CHARS: usize = 16_384;
 pub const MAX_PAGE_CONTEXT_CHARS: usize = 131_072;
 pub const MAX_CONVERSATIONS: usize = 200;
 pub const MAX_MESSAGES_PER_CONVERSATION: usize = 500;
+
+/// أولوية منخفضة: لا تُبنى خدمة مساعد ولا تُسوَّق
+/// الواجهة كخدمة قائمة أو قادمة.
+pub const LOW_PRIORITY: bool = true;
+/// لا ادعاء خدمة ONYX للمساعد إطلاقًا في هذا القرار.
+pub const ONYX_SERVICE_CLAIMED: bool = false;
 
 pub fn assistant_name() -> &'static str {
     onyx_rust_ai_chat::ASSISTANT_DISPLAY_NAME
@@ -65,7 +74,9 @@ pub enum ModelSource {
         model: String,
         key_fingerprint: String,
     },
-    /// بوابة نماذج خدمتنا عند تهيئتها وموافقة المستخدم.
+    /// بقايا توافق فقط: محجوب دائمًا بقرار الأولوية
+    /// المنخفضة — لا بوابة نماذج ONYX ولا طلب يخرج
+    /// منه مهما هُيئت وجهة/موافقة في الإعدادات.
     OwnGateway,
 }
 
@@ -146,7 +157,6 @@ impl Assistant {
         vec![
             ("onyx-local", "محلي استخلاصي (بلا خادم)"),
             ("byom", "نموذجك الخاص بوجهتك ومفتاحك"),
-            ("onyx-gateway", "بوابة نماذج ONYX عند تهيئتها"),
         ]
     }
 
@@ -166,6 +176,148 @@ impl Assistant {
     /// المستقل (`kBraveAIChatTabOrganizationSendPageContent`).
     pub fn tab_org_may_send_page_content(&self) -> bool {
         self.agreement_accepted && self.tab_organization && self.tab_org_send_page_content
+    }
+
+    /// جدول إعدادات المساعد الحية (TEAM12): مفتاح حفظ
+    /// البروفايل، اسم pref الأصل، افتراضي تسجيله، وسم
+    /// عربي. الترتيب والافتراضيات كما
+    /// `RegisterProfilePrefs` في
+    /// `components/ai_chat/core/common/pref_names.cc`
+    /// ‏(كلها خلف `IsAIChatEnabled` في الأصل)؛ أسماء
+    /// الحفظ بهويتنا `onyx.ai_chat.*` كما كريت ai-chat.
+    pub const SETTINGS: &[(&str, &str, bool, &str)] = &[
+        (
+            "onyx.ai_chat.storage_enabled",
+            "brave.ai_chat.storage_enabled",
+            true,
+            "تخزين سجل المحادثات محليًا",
+        ),
+        (
+            "onyx.ai_chat.autocomplete_provider_enabled",
+            "brave.ai_chat.autocomplete_provider_enabled",
+            true,
+            "مزوّد إكمال تلقائي في شريط العنوان",
+        ),
+        (
+            "onyx.ai_chat.context_menu_enabled",
+            "brave.ai_chat.context_menu_enabled",
+            true,
+            "إظهار المساعد في قائمة السياق",
+        ),
+        (
+            "onyx.ai_chat.show_toolbar_button",
+            "brave.ai_chat.show_toolbar_button",
+            true,
+            "إظهار زر المساعد في شريط الأدوات",
+        ),
+        (
+            "onyx.ai_chat.toolbar_button_opens_full_page",
+            "brave.ai_chat.toolbar_button_opens_full_page",
+            false,
+            "زر شريط الأدوات يفتح صفحة كاملة",
+        ),
+        (
+            "onyx.ai_chat.tab_organization_enabled",
+            "brave.ai_chat.tab_organization_enabled",
+            true,
+            "تنظيم التبويبات بالمساعد",
+        ),
+        (
+            "onyx.ai_chat.tab_organization_send_page_content",
+            "brave.ai_chat.tab_organization_send_page_content",
+            false,
+            "تنظيم التبويبات يرسل محتوى الصفحة (opt-in مستقل)",
+        ),
+        (
+            "onyx.ai_chat.user_customization_enabled",
+            "brave.ai_chat.user_customization_enabled",
+            true,
+            "تخصيص المساعد",
+        ),
+        (
+            "onyx.ai_chat.user_memory_enabled",
+            "brave.ai_chat.user_memory_enabled",
+            true,
+            "ذاكرة المساعد",
+        ),
+        (
+            "onyx.ai_chat.ollama_fetch_enabled",
+            "brave.ai_chat.ollama_fetch_enabled",
+            false,
+            "جلب نماذج Ollama المحلية",
+        ),
+        (
+            "onyx.ai_chat.workspace_creation_enabled",
+            "brave.ai_chat.workspace_creation_enabled",
+            true,
+            "إنشاء مساحات عمل للمحادثات",
+        ),
+    ];
+
+    pub fn get_setting(&self, key: &str) -> Option<bool> {
+        match key {
+            "onyx.ai_chat.storage_enabled" => Some(self.store_history),
+            "onyx.ai_chat.autocomplete_provider_enabled" => Some(self.autocomplete_provider),
+            "onyx.ai_chat.context_menu_enabled" => Some(self.context_menu),
+            "onyx.ai_chat.show_toolbar_button" => Some(self.show_toolbar_button),
+            "onyx.ai_chat.toolbar_button_opens_full_page" => Some(self.toolbar_opens_full_page),
+            "onyx.ai_chat.tab_organization_enabled" => Some(self.tab_organization),
+            "onyx.ai_chat.tab_organization_send_page_content" => {
+                Some(self.tab_org_send_page_content)
+            }
+            "onyx.ai_chat.user_customization_enabled" => Some(self.user_customization),
+            "onyx.ai_chat.user_memory_enabled" => Some(self.user_memory),
+            "onyx.ai_chat.ollama_fetch_enabled" => Some(self.ollama_fetch),
+            "onyx.ai_chat.workspace_creation_enabled" => Some(self.workspace_creation),
+            _ => None,
+        }
+    }
+
+    /// ضبط إعداد واحد؛ مفتاح غريب يُرفض بلا تغيير.
+    /// الضبط وحده لا يقبل اتفاقًا ولا يفعّل خدمة ولا
+    /// يمنح موافقة إرسال ولا يضبط وجهة.
+    pub fn set_setting(&mut self, key: &str, value: bool) -> bool {
+        match key {
+            "onyx.ai_chat.storage_enabled" => self.store_history = value,
+            "onyx.ai_chat.autocomplete_provider_enabled" => self.autocomplete_provider = value,
+            "onyx.ai_chat.context_menu_enabled" => self.context_menu = value,
+            "onyx.ai_chat.show_toolbar_button" => self.show_toolbar_button = value,
+            "onyx.ai_chat.toolbar_button_opens_full_page" => self.toolbar_opens_full_page = value,
+            "onyx.ai_chat.tab_organization_enabled" => self.tab_organization = value,
+            "onyx.ai_chat.tab_organization_send_page_content" => {
+                self.tab_org_send_page_content = value
+            }
+            "onyx.ai_chat.user_customization_enabled" => self.user_customization = value,
+            "onyx.ai_chat.user_memory_enabled" => self.user_memory = value,
+            "onyx.ai_chat.ollama_fetch_enabled" => self.ollama_fetch = value,
+            "onyx.ai_chat.workspace_creation_enabled" => self.workspace_creation = value,
+            _ => return false,
+        }
+        true
+    }
+
+    /// تحميل من قيم بروفايل خام: `"1"`/`"0"` فقط،
+    /// والغياب/الفساد = افتراضي تسجيل الأصل.
+    pub fn apply_config(&mut self, get: &dyn Fn(&str) -> String) {
+        for (key, _, default, _) in Self::SETTINGS {
+            let value = match get(key).as_str() {
+                "1" => true,
+                "0" => false,
+                _ => *default,
+            };
+            let _ = self.set_setting(key, value);
+        }
+    }
+
+    /// ظهور مدخل بقرار إعداده وحده كما الأصل (الظهور
+    /// قبل قبول الاتفاق؛ القبول بوابة استعمال).
+    pub fn entry_visible(&self, entry: EntryPoint) -> bool {
+        match entry {
+            EntryPoint::ToolbarButton => self.show_toolbar_button,
+            EntryPoint::ContextMenu => self.context_menu,
+            EntryPoint::Omnibox => self.autocomplete_provider,
+            EntryPoint::Sidebar | EntryPoint::FullPage | EntryPoint::NewTabField => true,
+        }
     }
 
     /// تغليف محتوى الصفحة كغير موثوق قبل أي إرسال لنموذج
@@ -299,39 +451,11 @@ impl Assistant {
                 )
                 .into_bytes(),
             },
-            ModelSource::OwnGateway => {
-                if self.config.may_call_server(ServiceId::Leo) {
-                    AssistantOutcome::RemoteRequest {
-                        url: self
-                            .config
-                            .endpoint
-                            .as_ref()
-                            .unwrap()
-                            .url("v1/assistant/chat"),
-                        // الفعل وسياق الصفحة المغلف يصلان
-                        // البوابة؛ كانا يسقطان فيلخّص الخادم
-                        // الموجه وحده لا الصفحة.
-                        body: format!(
-                            "{{\"prompt\":\"{}\",\"action\":\"{}\",\"page_context\":\"{}\"}}",
-                            crate::json_escape(prompt),
-                            match action {
-                                Some(Action::Summarize) => "summarize",
-                                Some(Action::Explain) => "explain",
-                                Some(Action::Rewrite) => "rewrite",
-                                Some(Action::Improve) => "improve",
-                                Some(Action::Shorten) => "shorten",
-                                Some(Action::Lengthen) => "lengthen",
-                                Some(Action::Tone(_)) => "tone",
-                                None => "chat",
-                            },
-                            crate::json_escape(context.as_deref().unwrap_or(""))
-                        )
-                        .into_bytes(),
-                    }
-                } else {
-                    AssistantOutcome::Gated(self.config.gate(ServiceId::Leo))
-                }
-            }
+            // قرار الأولوية المنخفضة: لا خدمة مساعد
+            // ONYX، فلا طلب بعيد من هذا المصدر أبدًا
+            // ولو هُيئت وجهة/تفعيل/موافقة — فشل مغلق
+            // صريح لا نجاح كاذب ولا سقوط صامت لـBYOM.
+            ModelSource::OwnGateway => AssistantOutcome::Gated(Gate::DisabledByDecision),
         };
         // حد المعدل يُستهلك بطلب فعلي فقط: بوابة مغلقة
         // كانت تحرق حصة المستخدم بلا أي خدمة.
@@ -505,7 +629,9 @@ mod tests {
             );
             assert_eq!(wrapped.matches("<untrusted-page-content>").count(), 1);
         }
-        // بوابة خدمتنا تحمل الفعل والسياق المغلف.
+        // لا بوابة خدمة: حتى بوجهة/تفعيل/موافقة
+        // مهيأة، مصدر البوابة محجوب بقرار الأولوية
+        // المنخفضة ولا طلب بعيد يخرج منه.
         let mut a = Assistant::new();
         a.agreement_accepted = true;
         a.source = ModelSource::OwnGateway;
@@ -514,14 +640,13 @@ mod tests {
             enabled: true,
             consent: true,
         };
-        match a.ask("c", Some(Action::Summarize), "لخص", Some("نص الصفحة")) {
-            AssistantOutcome::RemoteRequest { body, .. } => {
-                let body = String::from_utf8(body).unwrap();
-                assert!(body.contains("\"action\":\"summarize\""));
-                assert!(body.contains("untrusted-page-content"));
-            }
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(
+            a.ask("c", Some(Action::Summarize), "لخص", Some("نص الصفحة")),
+            AssistantOutcome::Gated(Gate::DisabledByDecision)
+        );
+        const { assert!(LOW_PRIORITY && !ONYX_SERVICE_CLAIMED) };
+        assert_eq!(a.catalog().len(), 2);
+        assert!(a.catalog().iter().all(|(id, _)| *id != "onyx-gateway"));
         // طلب مبوّب لا يحرق حد المعدل.
         let mut gated = Assistant::new();
         gated.agreement_accepted = true;
@@ -566,5 +691,33 @@ mod tests {
         assert!(!a.tab_org_may_send_page_content());
         a.agreement_accepted = true;
         assert!(a.tab_org_may_send_page_content());
+    }
+
+    #[test]
+    fn team12_settings_table_apply_and_entry_visibility() {
+        let a = Assistant::new();
+        assert_eq!(Assistant::SETTINGS.len(), 11);
+        for (key, pref, default, _) in Assistant::SETTINGS {
+            assert!(key.starts_with("onyx.ai_chat."), "{key}");
+            assert!(pref.starts_with("brave.ai_chat."), "{pref}");
+            assert_eq!(a.get_setting(key), Some(*default), "{key}");
+        }
+        assert_eq!(a.get_setting("onyx.ai_chat.unknown"), None);
+        // تحميل: 1/0 فقط؛ الفاسد يسقط لافتراضي التسجيل
+        // فلا يفتح opt-in إرسال محتوى الصفحة أبدًا.
+        let mut a = Assistant::new();
+        a.apply_config(&|key| match key {
+            "onyx.ai_chat.show_toolbar_button" => "0".into(),
+            "onyx.ai_chat.tab_organization_send_page_content" => "yes".into(),
+            "onyx.ai_chat.storage_enabled" => "0".into(),
+            _ => String::new(),
+        });
+        assert!(!a.entry_visible(EntryPoint::ToolbarButton));
+        assert!(a.entry_visible(EntryPoint::ContextMenu));
+        assert!(!a.tab_org_send_page_content && !a.store_history);
+        // مفتاح غريب مرفوض، والضبط لا يصنع قبول اتفاق.
+        assert!(!a.set_setting("onyx.ai_chat.unknown", true));
+        assert!(a.set_setting("onyx.ai_chat.ollama_fetch_enabled", true));
+        assert!(a.ollama_fetch && !a.agreement_accepted);
     }
 }

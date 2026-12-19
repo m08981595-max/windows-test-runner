@@ -45,7 +45,15 @@ pub enum SearchOutcome {
 
 pub struct SearchService {
     pub config: ServiceConfig,
+    /// `search.suggest_enabled`: افتراضيه في الأصل false
+    /// (`brave_profile_prefs.cc:247-249` «Disable search
+    /// suggestion»)، ولا يصير افتراضيه true إلا بمسار أول
+    /// تشغيل لبلد مستهدف (انظر الدالتين أسفل).
     pub suggestions_enabled: bool,
+    /// `brave.enable_search_suggestions_by_default` (local
+    /// state): مسجل false (`brave_local_state_prefs.cc:223`)
+    /// ويُضبط عند أول تشغيل فقط.
+    pub enable_search_suggestions_by_default: bool,
     index: BTreeMap<String, Vec<usize>>,
     docs: Vec<(String, String, String)>, // title,url,text
     history_terms: Vec<String>,
@@ -64,13 +72,40 @@ impl SearchService {
     pub fn new() -> Self {
         Self {
             config: ServiceConfig::default(),
-            suggestions_enabled: true,
+            suggestions_enabled: false,
+            enable_search_suggestions_by_default: false,
             index: BTreeMap::new(),
             docs: Vec::new(),
             history_terms: Vec::new(),
             backup_used_today: 0,
             backup_day: i64::MIN,
             backup_daily_limit: 20,
+        }
+    }
+
+    /// `PrepareSearchSuggestionsConfig` حرفيًا
+    /// (`search_engine_provider_util.cc:142-154`): عند أول
+    /// تشغيل فقط يُضبط علم local state بحسب بلد افتراضي
+    /// ضمن القائمة المستهدفة حرفيًا (سطرا 35-37)؛ غير أول
+    /// تشغيل لا يمس شيئًا.
+    pub fn prepare_search_suggestions_config(&mut self, first_run: bool, country_code: &str) {
+        if !first_run {
+            return;
+        }
+        const TARGET_COUNTRIES: [&str; 12] = [
+            "AR", "AT", "BR", "CA", "DE", "ES", "FR", "GB", "IN", "IT", "MX", "US",
+        ];
+        self.enable_search_suggestions_by_default = TARGET_COUNTRIES.contains(&country_code);
+    }
+
+    /// `UpdateDefaultSearchSuggestionsPrefs` حرفيًا
+    /// (سطور 156-164): إن كان علم local state مفعّلًا صار
+    /// افتراضي `search.suggest_enabled` هو true؛ وإلا لا
+    /// يُمس. هنا الحقل هو القيمة الفعالة للمستخدم الذي لم
+    /// يختر بعد، فالتفعيل يرفعه ولا يطفئ اختيارًا قائمًا.
+    pub fn update_default_search_suggestions_prefs(&mut self) {
+        if self.enable_search_suggestions_by_default {
+            self.suggestions_enabled = true;
         }
     }
 
@@ -282,6 +317,9 @@ mod tests {
         }
         assert!(matches!(s.search("zzzqqq", false), SearchOutcome::Gated(_)));
         s.record_history_term("onyx rust");
+        // الافتراضي معطّل كما الأصل: لا اقتراح قبل تفعيل.
+        assert!(s.suggest("ony").is_empty());
+        s.suggestions_enabled = true;
         assert_eq!(s.suggest("ony"), vec!["onyx rust".to_string()]);
         assert!(s.suggest("user@example.com").is_empty());
         assert!(s.our_engine().is_none());
@@ -334,6 +372,7 @@ mod tests {
             SearchOutcome::StrictQueryRejected
         );
         // ولا يُحفظ في سجل الاقتراحات أصلًا.
+        s.suggestions_enabled = true;
         s.record_history_term("user@example.com");
         s.record_history_term("onyx rust");
         assert!(s.suggest("user").is_empty());
@@ -343,5 +382,30 @@ mod tests {
         // وثيقة برابط سكربت أو مكررة لا تدخل الفهرس.
         assert!(!s.index_document("x", "javascript:alert(1)", "private"));
         assert!(!s.index_document("dup", "https://example.com/onyx", "private"));
+    }
+
+    #[test]
+    fn team14_suggestions_default_off_first_run_countries() {
+        // افتراضي الأصل: معطّلة، وعلم local state معطّل.
+        let mut s = SearchService::new();
+        assert!(!s.suggestions_enabled);
+        assert!(!s.enable_search_suggestions_by_default);
+        s.update_default_search_suggestions_prefs();
+        assert!(!s.suggestions_enabled);
+        // غير أول تشغيل: لا ضبط ولو بلد مستهدف.
+        s.prepare_search_suggestions_config(false, "US");
+        assert!(!s.enable_search_suggestions_by_default);
+        // أول تشغيل بلد غير مستهدف: يبقى معطّلًا.
+        s.prepare_search_suggestions_config(true, "EG");
+        assert!(!s.enable_search_suggestions_by_default);
+        s.update_default_search_suggestions_prefs();
+        assert!(!s.suggestions_enabled);
+        // أول تشغيل بلد مستهدف: العلم ثم الافتراضي true.
+        let mut t = SearchService::new();
+        t.prepare_search_suggestions_config(true, "DE");
+        assert!(t.enable_search_suggestions_by_default);
+        assert!(!t.suggestions_enabled, "العلم وحده لا يفعّل قبل التحديث");
+        t.update_default_search_suggestions_prefs();
+        assert!(t.suggestions_enabled);
     }
 }

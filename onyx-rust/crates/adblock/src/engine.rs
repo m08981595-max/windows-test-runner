@@ -64,7 +64,8 @@ impl ResourceType {
             "media" => ResourceType::Media,
             "websocket" => ResourceType::WebSocket,
             "ping" | "beacon" => ResourceType::Ping,
-            "object" => ResourceType::Object,
+            "object" | "object-subrequest" => ResourceType::Object,
+            "fetch" => ResourceType::XmlHttpRequest,
             "other" => ResourceType::Other,
             _ => return None,
         })
@@ -201,6 +202,8 @@ struct NetworkRule {
     redirect_rule_only: bool,
     /// `$removeparam=اسم` (بديل `*` في الاسم مسموح).
     remove_params: Vec<String>,
+    /// `$all` (uBO): كل الأنواع، يلغي قيود النوع.
+    all_types: bool,
 }
 
 /// بيانات قائمة وصفية (`! Title:` إلخ) كما `read_list_metadata`
@@ -239,7 +242,7 @@ pub struct EngineStats {
 
 /// scriptlets تُنفّذ فعلًا في حقن Shields؛ غيرها يُعدّ
 /// في [`EngineStats::unsupported_scriptlet_rules`].
-pub const SUPPORTED_SCRIPTLETS: &[&str] = &["set-constant", "noeval"];
+pub const SUPPORTED_SCRIPTLETS: &[&str] = &["set-constant", "set", "noeval"];
 
 #[derive(Debug, Default, Clone)]
 pub struct Engine {
@@ -352,6 +355,12 @@ impl Engine {
     }
 
     fn add_line(&mut self, line: &str) -> LineOutcome {
+        // صيغة hosts (قوائم StevenBlack ونحوها):
+        // `0.0.0.0 ads.example` — قبلها كانت تتحول نمطًا
+        // حرفيًا لا يطابق شيئًا وتُعدّ قاعدة صامتًا.
+        if let Some(outcome) = self.add_hosts_line(line) {
+            return outcome;
+        }
         // scriptlet: domains##+js(name, args) واستثناؤه #@#+js
         for (sep, exception) in [("#@#+js(", true), ("##+js(", false)] {
             if let Some(pos) = line.find(sep) {
@@ -423,6 +432,63 @@ impl Engine {
             }
         }
         self.add_network_line(line)
+    }
+
+    /// سطر hosts واحد: عنوان حجب + اسم أو أكثر.
+    /// `None` = ليس سطر hosts أصلًا (يكمل التحليل العادي).
+    fn add_hosts_line(&mut self, line: &str) -> Option<LineOutcome> {
+        let body = line.split('#').next().unwrap_or("").trim();
+        let mut parts = body.split_whitespace();
+        let addr = parts.next()?;
+        if !matches!(addr, "0.0.0.0" | "127.0.0.1" | "::" | "::1") {
+            return None;
+        }
+        let names: Vec<&str> = parts.collect();
+        if names.is_empty() {
+            return None;
+        }
+        // أسماء محلية في ملفات hosts ليست قواعد حجب.
+        const LOCAL: &[&str] = &[
+            "localhost",
+            "broadcasthost",
+            "ip6-localhost",
+            "ip6-loopback",
+            "ip6-localnet",
+            "ip6-mcastprefix",
+            "ip6-allnodes",
+            "ip6-allrouters",
+            "ip6-allhosts",
+        ];
+        let mut added = false;
+        for name in names {
+            let domain = name.trim_end_matches('.').to_lowercase();
+            if LOCAL.contains(&domain.as_str()) {
+                continue;
+            }
+            let valid = domain.contains('.')
+                && domain.len() <= 253
+                && domain.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                });
+            if !valid {
+                return Some(LineOutcome::Skipped);
+            }
+            // نفس مسار القاعدة الشبكية: badfilter/الفهرس
+            // يعملان كما لو كتب المستخدم ||domain^.
+            match self.add_network_line(&format!("||{domain}^")) {
+                LineOutcome::Added => added = true,
+                other => return Some(other),
+            }
+        }
+        // سطر أسماء محلية فقط: مقبول بلا قاعدة، لا تخطي.
+        let _ = added;
+        Some(LineOutcome::Added)
     }
 
     fn add_network_line(&mut self, line: &str) -> LineOutcome {
@@ -538,6 +604,7 @@ impl Engine {
             redirect: None,
             redirect_rule_only: false,
             remove_params: Vec::new(),
+            all_types: false,
         };
         let mut badfilter = false;
         for opt in options.split(',').filter(|o| !o.is_empty()) {
@@ -550,6 +617,16 @@ impl Engine {
                 "badfilter" => badfilter = true,
                 "generichide" | "ghide" => rule.generichide = true,
                 "specifichide" | "shide" => rule.specifichide = true,
+                // ABP $elemhide على استثناء = إطفاء التجميل
+                // كله لهذا الموقع (شائع في EasyList لإصلاح
+                // كسر موقع)؛ قبلها كان الاستثناء يسقط
+                // unsupported فيبقى الإخفاء ويكسر الموقع.
+                "elemhide" | "ehide" => rule.specifichide = true,
+                // uBO $all: كل أنواع الموارد.
+                "all" => rule.all_types = true,
+                // ABP $collapse: إخفاء العنصر النائب بعد
+                // الحجب؛ الحجب نفسه قائم وتجميليّنا يخفي.
+                "collapse" => {}
                 _ => {
                     if let Some(t) = ResourceType::from_option_name(&opt_l) {
                         rule.types.push(t);
@@ -622,6 +699,12 @@ impl Engine {
         if rule.redirect.is_some() && !rule.remove_params.is_empty() {
             return LineOutcome::Unsupported;
         }
+        // generichide/specifichide/elemhide دلالتها على
+        // الاستثناء وحده؛ على قاعدة حاجبة كانت تُبتلع
+        // صامتًا بلا أي أثر وتُعدّ قاعدة شبكية.
+        if !exception && (rule.generichide || rule.specifichide) {
+            return LineOutcome::Unsupported;
+        }
         if let Some(source) = &regex_source {
             match Regex::new_with_case(source, !rule.match_case) {
                 Ok(re) => rule.regex = Some(re),
@@ -657,11 +740,13 @@ impl Engine {
         if rule.first_party_only && third {
             return false;
         }
-        if !rule.types.is_empty() && !rule.types.contains(&req.resource_type) {
-            return false;
-        }
-        if rule.excluded_types.contains(&req.resource_type) {
-            return false;
+        if !rule.all_types {
+            if !rule.types.is_empty() && !rule.types.contains(&req.resource_type) {
+                return false;
+            }
+            if rule.excluded_types.contains(&req.resource_type) {
+                return false;
+            }
         }
         if !rule.methods.is_empty() || !rule.excluded_methods.is_empty() {
             let Some(method) = req.method else {
@@ -1027,19 +1112,24 @@ impl Engine {
     }
 
     /// scriptlets منطبقة على مضيف، ناقص استثناءات `#@#+js`.
+    /// الاستثناء بوسائط يلغي المثيل المطابق وحده (اسمًا
+    /// ووسائط)؛ بلا وسائط يلغي كل مثيلات الاسم. قبلها كان
+    /// استثناء set-constant واحد يلغي كل set-constant على
+    /// المضيف فيمرّ ما قصدته القوائم الأخرى.
     pub fn scriptlets_for(&self, host: &str) -> Vec<&ScriptletRule> {
         let host = host.to_lowercase();
-        let excepted: Vec<&str> = self
+        let excepted: Vec<&ScriptletRule> = self
             .scriptlets
             .iter()
             .filter(|r| r.exception && domains_apply(&r.domains, &r.excluded_domains, &host))
-            .map(|r| r.name.as_str())
             .collect();
         self.scriptlets
             .iter()
             .filter(|r| {
                 !r.exception
-                    && !excepted.contains(&r.name.as_str())
+                    && !excepted
+                        .iter()
+                        .any(|e| e.name == r.name && (e.args.is_empty() || e.args == r.args))
                     && domains_apply(&r.domains, &r.excluded_domains, &host)
             })
             .collect()
@@ -1879,5 +1969,94 @@ mod tests {
             r2.rewritten_url.as_deref(),
             Some("https://news.example/?&utm_source=a")
         );
+    }
+
+    #[test]
+    fn team12_all_collapse_elemhide_and_hosts_format() {
+        // $all يحجب كل نوع (كان يسقط unsupported فتمر الإعلانات).
+        let e = engine("||ads.example^$all\n||pix.example^$collapse,image\n");
+        assert_eq!(e.stats().unsupported_lines, 0);
+        for t in [
+            ResourceType::Script,
+            ResourceType::Image,
+            ResourceType::XmlHttpRequest,
+            ResourceType::SubDocument,
+        ] {
+            assert!(e.check("https://ads.example/x", FP, t).matched, "{t:?}");
+        }
+        assert!(
+            e.check("https://pix.example/a.png", FP, ResourceType::Image)
+                .matched
+        );
+        // $elemhide على استثناء يطفئ التجميل كله للموقع.
+        let e = engine("##.ad-box\nexample.com##.promo\n@@||example.com^$elemhide\n");
+        assert!(e.cosmetic_selectors("example.com").is_empty());
+        assert_eq!(e.cosmetic_selectors("other.example"), vec![".ad-box"]);
+        // generichide على قاعدة حاجبة: unsupported ظاهر لا صامت.
+        let e = engine("||ads.example^$generichide\n");
+        assert_eq!(e.stats().unsupported_lines, 1);
+        assert_eq!(e.stats().network_rules, 0);
+        // صيغة hosts: حجب فعلي، وأسماء محلية بلا قاعدة.
+        let e = engine(
+            "0.0.0.0 ads.tracker.example # تعليق\n127.0.0.1 localhost\n0.0.0.0 a.example b.example\n",
+        );
+        assert_eq!(e.stats().network_rules, 3);
+        assert_eq!(e.stats().skipped_lines, 0);
+        assert!(blocked(&e, "https://ads.tracker.example/x.js"));
+        assert!(blocked(&e, "https://sub.b.example/x.js"));
+        assert!(!blocked(&e, "https://localhost/x.js"));
+        // سطر hosts فاسد الاسم: تخطي ظاهر.
+        let e = engine("0.0.0.0 not a domain!!\n");
+        assert_eq!(e.stats().skipped_lines, 1);
+    }
+
+    #[test]
+    fn team12_scriptlet_exception_is_arg_specific() {
+        let e = engine(
+            "example.com##+js(set-constant, adBlocked, true)\n\
+             example.com##+js(set-constant, canShowAds, false)\n\
+             example.com#@#+js(set-constant, adBlocked, true)\n",
+        );
+        let live = e.scriptlets_for("example.com");
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].args, vec!["canShowAds", "false"]);
+        // استثناء بلا وسائط يلغي الاسم كله كما قبل.
+        let e = engine("example.com##+js(noeval)\nexample.com#@#+js(noeval)\n");
+        assert!(e.scriptlets_for("example.com").is_empty());
+    }
+
+    #[test]
+    fn team12_ping_object_websocket_types_match_only_their_type() {
+        let e = engine("/ping-track*$ping\n/object-track*$object\n/ws-track*$websocket\n");
+        assert!(
+            e.check("http://127.0.0.1/ping-track", FP, ResourceType::Ping)
+                .matched
+        );
+        assert!(
+            e.check(
+                "http://127.0.0.1/object-track.swf",
+                FP,
+                ResourceType::Object
+            )
+            .matched
+        );
+        // رابط ws نفسه يطابق قاعدة $websocket.
+        assert!(
+            e.check("ws://127.0.0.1/ws-track", FP, ResourceType::WebSocket)
+                .matched
+        );
+        assert!(
+            e.check("wss://127.0.0.1/ws-track", FP, ResourceType::WebSocket)
+                .matched
+        );
+        // النوع الخاطئ لا يطابق أيًّا منها.
+        for url in [
+            "http://127.0.0.1/ping-track",
+            "http://127.0.0.1/object-track.swf",
+            "ws://127.0.0.1/ws-track",
+        ] {
+            assert!(!e.check(url, FP, ResourceType::Script).matched, "{url}");
+            assert!(!e.check(url, FP, ResourceType::Other).matched, "{url}");
+        }
     }
 }

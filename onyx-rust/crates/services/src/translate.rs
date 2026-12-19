@@ -49,6 +49,10 @@ pub enum TranslateOutcome {
 
 pub struct TranslateService {
     pub config: ServiceConfig,
+    /// Features الترجمة بقيم الأصل الافتراضية
+    /// (`brave_translate_features.cc`): محرك داخلي مفعّل،
+    /// و`kBraveEnableAutoTranslate` معطّلة افتراضيًا.
+    pub features: onyx_rust_translate::TranslateFeatures,
     glossary: BTreeMap<(String, String, String), String>, // (from,to,word)
     prefs: BTreeMap<String, LangPref>,
     pub auto_translate: bool,
@@ -64,6 +68,7 @@ impl TranslateService {
     pub fn new() -> Self {
         let mut s = Self {
             config: ServiceConfig::default(),
+            features: onyx_rust_translate::TranslateFeatures::DEFAULT,
             glossary: BTreeMap::new(),
             prefs: BTreeMap::new(),
             auto_translate: false,
@@ -142,13 +147,27 @@ impl TranslateService {
         if page == ui || self.pref(page) == LangPref::Never {
             return false;
         }
-        let features = onyx_rust_translate::TranslateFeatures::DEFAULT;
-        features.is_onyx_translate_service_available()
+        self.features.is_onyx_translate_service_available()
     }
 
+    /// بوابة `TranslatePrefs::ShouldAutoTranslate`
+    /// (`chromium_src/.../translate_prefs.cc:22-24`): إن
+    /// كانت ميزة الترجمة التلقائية معطّلة (افتراضي الأصل)
+    /// فالجواب false دائمًا ولو اختار المستخدم «دائمًا»
+    /// للغة أو فعّل التلقائي؛ الاختيار محفوظ ويعمل عند
+    /// تفعيل الميزة.
     pub fn should_auto(&self, page_lang: &str, ui_lang: &str) -> bool {
-        self.should_offer(page_lang, ui_lang)
+        self.features.is_auto_translate_enabled()
+            && self.should_offer(page_lang, ui_lang)
             && (self.auto_translate || self.pref(page_lang) == LangPref::Always)
+    }
+
+    /// بوابة `ShouldShowAlwaysTranslateShortcut`
+    /// (`chromium_src/.../translate_ui_delegate.cc:17-20`):
+    /// لا اختصار «ترجم دائمًا» والميزة معطّلة، وإلا قرار
+    /// Chromium/المضيف كما هو.
+    pub fn should_show_always_translate_shortcut(&self, chromium_decision: bool) -> bool {
+        onyx_rust_translate::should_show_always_translate_shortcut(self.features, chromium_decision)
     }
 
     /// ترجمة نص: وجهة مهيأة وموافق عليها ← طلب لخدمتنا؛
@@ -324,7 +343,14 @@ mod tests {
         svc.set_pref("en", LangPref::Never);
         assert!(!svc.should_offer("en", "ar"));
         svc.set_pref("en", LangPref::Always);
+        // الميزة معطّلة افتراضيًا كما الأصل: «دائمًا» وحده
+        // لا يترجم تلقائيًا.
+        assert!(!svc.should_auto("en", "ar"));
+        assert!(!svc.should_show_always_translate_shortcut(true));
+        svc.features.enable_auto_translate = true;
         assert!(svc.should_auto("en", "ar"));
+        assert!(svc.should_show_always_translate_shortcut(true));
+        assert!(!svc.should_show_always_translate_shortcut(false));
         assert!(!svc.should_offer("ar", "ar"));
     }
     #[test]

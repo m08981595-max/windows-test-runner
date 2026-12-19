@@ -1141,7 +1141,8 @@ mod tests {
     fn audible_and_unsaved_form_never_suspend() {
         // TEAM11: حماية الصوت/النموذج لا تسقط عند أقصى
         // خمول ولا ضغط ذاكرة ولا وضع أقصى (وعد الواجهة:
-        // Audible tabs and unsaved forms are never suspended).
+        // صوت/نموذج مقاسان لا يُعلَّقان، وغير المقاس يبقى
+        // مفتوحًا عند المضيف — صيغة الواجهة مشروطة بذلك).
         for mode in [MemorySaverMode::Moderate, MemorySaverMode::Maximum] {
             for pressure in [false, true] {
                 let mut audible = cand(1, 999_999);

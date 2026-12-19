@@ -328,7 +328,10 @@ impl HostSurfaces {
         ask_widevine_install: bool,
         page_requested_widevine: bool,
     ) -> DrmOutcome {
-        if origin.is_empty() {
+        // EME سياق آمن وحده (TEAM12): أصل فارغ/http
+        // بعيد/فاسد يُحظر بلا prompt معلّق، كما حد
+        // المضيف الحي `host_gates::drm_boundary`.
+        if !crate::gates::secure_origin(origin) {
             return DrmOutcome {
                 decision: DrmOptInDecision::Blocked,
                 action: DrmAction::Blocked,
@@ -351,6 +354,17 @@ impl HostSurfaces {
                 }
             }
             DrmOptInDecision::AskUserToEnable => {
+                // سقف معلّق (TEAM12): أصول جديدة بلا
+                // حد لا تنمّي حالة المضيف؛ القائم يلتحق.
+                if self.drm_prompts.len() >= 64
+                    && !self.drm_prompts.iter().any(|(_, o)| o == origin)
+                {
+                    return DrmOutcome {
+                        decision: DrmOptInDecision::Blocked,
+                        action: DrmAction::Blocked,
+                        gate: HostGate::BlockedByDecision,
+                    };
+                }
                 let prompt_id = match self.drm_prompts.iter().find(|(_, o)| o == origin) {
                     Some((id, _)) => *id,
                     None => {
@@ -421,11 +435,22 @@ impl HostSurfaces {
         width_points: f32,
         height_points: f32,
     ) -> PdfPreviewOutcome {
+        // مخطط معاينة معروف وحجم صفحة ضمن حد PDF
+        // (14400pt) ورابط محدود (TEAM12): لا حالة
+        // محفوظة لـdata:/javascript:/عملاق.
+        let scheme_ok = ["file://", "https://", "http://"]
+            .iter()
+            .any(|s| url.to_ascii_lowercase().starts_with(s));
         if url.is_empty()
+            || url.len() > 8192
+            || !scheme_ok
+            || url.chars().any(|c| c.is_whitespace() || c.is_control())
             || !width_points.is_finite()
             || !height_points.is_finite()
             || width_points <= 0.0
             || height_points <= 0.0
+            || width_points > 14_400.0
+            || height_points > 14_400.0
         {
             return PdfPreviewOutcome {
                 action: PdfPreviewAction::RejectedInvalidInput,
@@ -501,24 +526,30 @@ impl HostSurfaces {
                 }
             }
             ThreatAction::Block | ThreatAction::UnknownNeverSafe => {
-                let warning_id = match self
+                // سقف معلّق (TEAM12): موضوع جديد فوق
+                // السقف يرجع فعله بلا معرّف تحذير محفوظ
+                // (المضيف يرى Block/Unknown في النتيجة
+                // نفسها) ولا تنمو الحالة بلا حد.
+                let at_cap = self.threat_warnings.len() >= 256 || subject.len() > 8192;
+                let existing = self
                     .threat_warnings
                     .iter_mut()
-                    .find(|(_, s, _)| s == subject)
-                {
+                    .find(|(_, s, _)| s == subject);
+                let warning_id = match existing {
                     Some((id, _, saved)) => {
                         *saved = action;
-                        *id
+                        Some(*id)
                     }
+                    None if at_cap => None,
                     None => {
                         let id = self.alloc_id();
                         self.threat_warnings.push((id, subject.to_string(), action));
-                        id
+                        Some(id)
                     }
                 };
                 ThreatOutcome {
                     action,
-                    warning_id: Some(warning_id),
+                    warning_id,
                     // مصدر الحكم نفسه خدمة مقابلنا؛
                     // العرض عند المضيف بعد وصوله.
                     gate: HostGate::PendingHost,
@@ -998,6 +1029,48 @@ impl HostSurfaces {
     ) -> crate::gates::UpdateOutcome {
         settings.fetch_update(kind, endpoint, transport, profile_dir, now_unix)
     }
+    /// TEAM12-DRM-THREAT: خطة CDM مرخّصة بسلوك
+    /// الأصل لعرض المضيف؛ `component_update_may_run`
+    /// فيها هو إذن المضيف الوحيد لتشغيل محدّث
+    /// مكوّنات CEF لجلب CDM، وقبلها يبقى معطّلًا
+    /// فلا جلب قبل موافقة وترخيص كافٍ.
+    pub fn drm_cdm_plan_gate(
+        &self,
+        settings: &crate::gates::GateSettings,
+        is_tor_profile: bool,
+        platform: crate::gates::CdmPlatform,
+        license: crate::gates::WidevineLicenseState,
+        probe: &crate::gates::CdmProbe,
+    ) -> crate::gates::DrmCdmOutcome {
+        crate::gates::drm_cdm_plan(settings, is_tor_profile, platform, license, probe)
+    }
+    /// TEAM12-DRM-THREAT: تحديث قائمة تهديد موقّعة
+    /// من مصدر نظيرنا القابل للإعداد، بموافقة
+    /// صريحة في الإعدادات قبل أي طلب شبكي. تثبيت
+    /// قائمة جديدة لا يمسح تحذيرات معلّقة: إعادة
+    /// تقييم الموضوعات بالحكم المحلي وحده تمسح،
+    /// فلا «آمن» يُخترع من مجرد تحديث قائمة.
+    pub fn threat_list_update_gate(
+        &self,
+        settings: &crate::gates::GateSettings,
+        config: Option<&crate::gates::ThreatSourceConfig>,
+        transport: Option<&mut dyn crate::gates::ThreatTransport>,
+        profile_dir: &Path,
+        now_unix: i64,
+    ) -> crate::gates::ThreatUpdateOutcome {
+        settings.update_threat_list(config, transport, profile_dir, now_unix)
+    }
+    /// TEAM12-DRM-THREAT: استعلام Enhanced ببادئة
+    /// بصمة وحدها بعد وضع وموافقة صريحين؛ بناؤه
+    /// محلي وإرساله لخدمة نظيرنا عيب صريح باقٍ.
+    pub fn enhanced_threat_query_gate(
+        &self,
+        settings: &crate::gates::GateSettings,
+        subject_url: Option<&str>,
+        file_sha256: Option<&str>,
+    ) -> Result<crate::gates::EnhancedThreatQuery, &'static str> {
+        crate::gates::enhanced_threat_query(settings, subject_url, file_sha256)
+    }
 
     /// عدّادات كل المعلّق لشارة/صفحة المضيف.
     pub fn pending_counts(&self) -> HostPendingCounts {
@@ -1427,5 +1500,102 @@ mod tests {
         let out = surfaces.on_psst_page(&mut runtime, "https://other.test/", &component);
         assert_eq!(out.action, PsstPageAction::NoMatchingRules);
         let _ = std::fs::remove_dir_all(&component);
+    }
+
+    #[test]
+    fn team12_drm_pdf_threat_surfaces_fail_closed_and_bounded() {
+        let runtime = LinkRuntime::new();
+        let mut surfaces = HostSurfaces::new();
+        // DRM أصل غير آمن: حظر بلا prompt معلّق.
+        let out = surfaces.on_drm_request(
+            &runtime,
+            "http://video.test",
+            desktop_flags(),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(out.action, DrmAction::Blocked);
+        assert_eq!(surfaces.pending_counts().drm_prompts, 0);
+        // معاينة PDF مخطط غريب/صفحة عملاقة: رفض بلا حالة.
+        for (url, w, h) in [
+            ("data:application/pdf;base64,AAAA", 72.0, 72.0),
+            ("javascript:alert(1)", 72.0, 72.0),
+            ("https://a.test/x.pdf", 20_000.0, 72.0),
+        ] {
+            let out = surfaces.on_pdf_preview(&runtime, url, w, h);
+            assert_eq!(out.action, PdfPreviewAction::RejectedInvalidInput, "{url}");
+            assert_eq!(surfaces.pdf_preview_size_for(url), None);
+        }
+        // تحذيرات تهديد بسقف: الفعل يبقى Block ظاهرًا
+        // للمضيف ولو لم يُحفظ تحذير جديد فوق السقف.
+        let mut last = None;
+        for i in 0..257 {
+            let (out, verdict) = surfaces.on_threat_report_local(
+                &format!("https://files.example/{i}/invoice.pdf"),
+                "invoice.pdf",
+                Some(b"MZ executable"),
+                None,
+                1_000,
+                ThreatAction::UnknownNeverSafe,
+            );
+            assert_eq!(verdict.action, crate::gates::LocalThreatAction::Block);
+            last = Some(out);
+        }
+        let last = last.unwrap();
+        assert_eq!(last.action, ThreatAction::Block);
+        assert_eq!(last.warning_id, None);
+        assert_eq!(surfaces.pending_counts().threat_warnings, 256);
+    }
+
+    #[test]
+    fn team12_drm_threat_gates_consent_and_license_fail_closed() {
+        use crate::gates::{
+            CapabilityGate, CdmPlatform, CdmProbe, DrmCdmPlan, GateSettings, WidevineLicenseState,
+        };
+        let surfaces = HostSurfaces::new();
+        let absent = CdmProbe::Absent {
+            gate: CapabilityGate::NeedsOwnService,
+        };
+        // افتراضي الأصل من سطح المضيف: طلب موافقة،
+        // ومحدّث مكوّنات CEF ممنوع قبلها.
+        let plan = surfaces.drm_cdm_plan_gate(
+            &GateSettings::default(),
+            false,
+            CdmPlatform::WindowsX64,
+            WidevineLicenseState::LicensedWithVmp,
+            &absent,
+        );
+        assert_eq!(plan.plan, DrmCdmPlan::ShowOptInPrompt);
+        assert!(!plan.component_update_may_run);
+        // موافقة بلا ترخيص: لا جلب من سطح المضيف أيضًا.
+        let opted = GateSettings {
+            widevine_opted_in: true,
+            ..GateSettings::default()
+        };
+        let plan = surfaces.drm_cdm_plan_gate(
+            &opted,
+            false,
+            CdmPlatform::WindowsX64,
+            WidevineLicenseState::NotLicensed,
+            &absent,
+        );
+        assert_eq!(plan.plan, DrmCdmPlan::NeedsOfficialLicense);
+        assert!(!plan.component_update_may_run);
+        // تهديد بلا موافقة/مصدر: بوابة صريحة بلا نقل.
+        let profile =
+            std::env::temp_dir().join(format!("onyx-host-drm-threat-{}", std::process::id()));
+        let out =
+            surfaces.threat_list_update_gate(&GateSettings::default(), None, None, &profile, 1_000);
+        assert_eq!(out.action, "needs-consent");
+        // استعلام Enhanced بلا وضع/موافقة: رفض صريح.
+        assert_eq!(
+            surfaces.enhanced_threat_query_gate(
+                &GateSettings::default(),
+                Some("https://evil.example/path"),
+                None
+            ),
+            Err("threat-enhanced-not-selected")
+        );
     }
 }

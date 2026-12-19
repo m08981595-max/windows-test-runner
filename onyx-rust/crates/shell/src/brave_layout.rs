@@ -169,6 +169,34 @@ pub const NTP_TILE_ICON_RADIUS: i32 = 16;
 /// فجوة بلاطات صفحة البداية 8 (نفس المرجع).
 pub const NTP_TILE_GAP: i32 = 8;
 
+/// مقاييس القائمة الداكنة (TEAM12): **عندنا معلنة** لا
+/// من brave-core — أبعاد قوائم Brave في Chromium upstream
+/// غير المجلوب، فلا تُنسب للمصدر. العرض 320 قريب من
+/// قائمة CEF البيضاء في لقطة TEAM11 ‏(~330 عند 1280)
+/// بلا ازدحام اختصارات RTL، وصف 36 مريح للمس/ماوس،
+/// ونصف قطر 12 هوية ONYX (الهدف المعتمد)، وحشو 6.
+pub const MENU_WIDTH: i32 = 320;
+pub const MENU_ITEM_HEIGHT: i32 = 36;
+pub const MENU_SEPARATOR_HEIGHT: i32 = 9;
+pub const MENU_PADDING: i32 = 6;
+pub const MENU_RADIUS: i32 = 12;
+/// ارتفاع قائمة بعدد صفوف وفواصل، قبل `menu_fit`.
+#[must_use]
+pub const fn menu_content_height(items: usize, separators: usize) -> i32 {
+    MENU_PADDING * 2 + MENU_ITEM_HEIGHT * items as i32 + MENU_SEPARATOR_HEIGHT * separators as i32
+}
+
+/// مقاييس widgets صفحة البداية (TEAM12): بطاقة الإحصاء
+/// وشرائح التخصيص في الهدف المعتمد؛ **عندنا** ما لم
+/// يُذكر مصدر Brave (بحث 540 وبلاطة 72×107 أعلاه).
+/// تحت 900px تتكدس البطاقة والشرائح بدل التصادم في
+/// الزوايا (ازدحام RTL/ضيق)، وفوقه زوايا منطقية.
+pub const NTP_WIDGET_RADIUS: i32 = 16;
+pub const NTP_STATS_MIN_WIDTH: i32 = 340;
+pub const NTP_CORNERS_MIN_WIDTH: i32 = 900;
+pub const NTP_CLOCK_FONT_SIZE: i32 = 68;
+pub const NTP_PERIOD_FONT_SIZE: i32 = 26;
+
 /// احتياطي أزرار شريط الأدوات عند حساب عرض العنوان
 /// (TEAM11): مشتق عندنا من ترتيب Brave في
 /// `brave_toolbar_view.cc` وأحجام المصدر أعلاه، لا ثابت
@@ -283,6 +311,20 @@ mod tests {
         assert!(each * 4 + TAB_STRIP_RESERVE <= 1280 + TAB_GAP * 3);
         assert_eq!(TOOLBAR_BUTTONS_RESERVE, 400);
         assert_eq!(TAB_STRIP_RESERVE, 300);
+    }
+
+    #[test]
+    fn team12_menu_and_widget_metrics() {
+        // قائمة TEAM11: ‏17 صفًا و5 فواصل عند 800 لا تُقصّ
+        // صامتًا؛ الارتفاع محسوب وmenu_fit يقرر التمرير.
+        let h = menu_content_height(17, 5);
+        assert_eq!(h, 12 + 612 + 45);
+        assert_eq!(menu_fit(800, 80, h, 8), (669, false));
+        assert_eq!(menu_fit(600, 80, h, 8), (512, true));
+        const { assert!(MENU_WIDTH >= 300 && MENU_ITEM_HEIGHT >= 32) };
+        // widgets: زوايا فوق 900 فقط، وإحصاء لا يضيق عن حده.
+        const { assert!(NTP_CORNERS_MIN_WIDTH > NTP_STATS_MIN_WIDTH * 2) };
+        const { assert!(NTP_CLOCK_FONT_SIZE > NTP_PERIOD_FONT_SIZE * 2) };
     }
 
     #[test]

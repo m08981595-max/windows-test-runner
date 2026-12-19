@@ -11,7 +11,7 @@
 //! من المستدعين أنفسهم لا من الكريتات مباشرة.
 //!
 //! حدود صريحة (SPEC بندا 24/25):
-//! - الخدمات الخادمية (account/ads/rewards/vpn/talk/
+//! - الخدمات الخادمية (account/ads/rewards/talk/
 //!   email-aliases وبحث Brave وWeb Discovery) شكلها
 //!   واستعمالها وقدراتها كما Brave، لكن بخدماتنا المقابلة
 //!   حيث الخدمة خادمية؛ لا نقاط Brave ولا مفاتيحها ولا
@@ -64,9 +64,6 @@ use onyx_rust_talk::talk_decisions::{
     should_display_talk_widget, should_show_talk_settings_card, talk_feature_enabled,
 };
 use onyx_rust_tor::tor_utils::get_custom_proxy_port;
-use onyx_rust_vpn::{
-    is_enabled as vpn_is_enabled, is_wireguard_enabled, Platform as VpnPlatform, VpnFeatures,
-};
 use onyx_rust_web_discovery::web_discovery_cta_util::{
     should_show_web_discovery_info_bar, WebDiscoveryCTAState,
 };
@@ -95,22 +92,6 @@ fn ads_platform() -> AdsPlatform {
         AdsPlatform::Ios
     } else {
         AdsPlatform::Other
-    }
-}
-
-fn vpn_platform() -> VpnPlatform {
-    if cfg!(target_os = "windows") {
-        VpnPlatform::Windows
-    } else if cfg!(target_os = "macos") {
-        VpnPlatform::MacOs
-    } else if cfg!(target_os = "linux") {
-        VpnPlatform::Linux
-    } else if cfg!(target_os = "android") {
-        VpnPlatform::Android
-    } else if cfg!(target_os = "ios") {
-        VpnPlatform::Ios
-    } else {
-        VpnPlatform::Other
     }
 }
 
@@ -481,45 +462,6 @@ impl LinkedCrates {
         self.tor_profile_active
     }
 
-    // ---- vpn ----
-    /// حالة VPN للواجهة: تفعيل الميزة وWireGuard
-    /// بقراري الكريت لمنصة البناء وافتراضيات الـfeatures
-    /// المترجمة وسياسة المنادي. الاتصال نفسه خدمة
-    /// مقابلنا، لا خوادم Brave.
-    pub fn on_vpn_surface(
-        &self,
-        policy_pref_exists: bool,
-        policy_is_managed: bool,
-        policy_pref_value: bool,
-        wireguard_pref: bool,
-    ) -> (bool, bool, ServiceGate) {
-        let platform = vpn_platform();
-        let features = VpnFeatures::defaults(platform);
-        let enabled = vpn_is_enabled(
-            platform,
-            features,
-            policy_pref_exists,
-            policy_is_managed,
-            policy_pref_value,
-        );
-        let wireguard = is_wireguard_enabled(
-            platform,
-            features,
-            cfg!(target_os = "windows"),
-            wireguard_pref,
-            false,
-        );
-        (
-            enabled,
-            wireguard,
-            if enabled {
-                ServiceGate::NeedsOwnService
-            } else {
-                ServiceGate::DisabledByDecision
-            },
-        )
-    }
-
     // ---- web-discovery ----
     /// شريط Web Discovery: قرار الإظهار المترجم على
     /// حالة CTA المحفوظة. خدمة البحث الافتراضية عندنا
@@ -657,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn talk_tor_vpn_web_discovery() {
+    fn talk_tor_web_discovery_no_vpn() {
         let mut linked = LinkedCrates::new();
         let (widget, card, gate) = linked.on_talk_surface(true, false, true);
         assert!(widget && card);
@@ -669,14 +611,6 @@ mod tests {
         assert!(linked.tor_profile_active());
         assert_eq!(linked.on_tor_window(false, -1), 0);
         assert!(!linked.tor_profile_active());
-
-        let (_enabled, _wg, _gate) = linked.on_vpn_surface(false, false, false, true);
-        // سياسة تعطيل مُدارة تطفئ مهما كانت الافتراضيات.
-        let (enabled, _, gate) = linked.on_vpn_surface(true, true, true, true);
-        if !cfg!(target_os = "macos") {
-            assert!(!enabled);
-            assert_eq!(gate, ServiceGate::DisabledByDecision);
-        }
 
         // بلا خدمة بحث مقابلنا: لا شريط، صراحة.
         assert!(!linked.on_web_discovery_bar(false, false, 1_000_000));

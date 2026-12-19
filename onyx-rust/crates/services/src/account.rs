@@ -17,6 +17,10 @@ pub const SERVICE_TOKEN_TTL_SECS: i64 = 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
+    /// ميزة الحساب مطفأة (افتراضي الأصل) ولا ميزة تابعة
+    /// مفعّلة تفتحه: لا تسجيل ولا دخول، كما غياب الخدمة
+    /// في الأصل (مصنعها `CHECK(IsBraveAccountEnabled())`).
+    FeatureDisabled,
     InvalidEmail,
     WeakPassword,
     EmailTaken,
@@ -57,8 +61,17 @@ struct Session {
 
 /// خدمة هوية مقابلنا (محلية). كلمة السر لا تُحفظ صريحة
 /// ولا تظهر في أي توكن؛ توكن خدمة لا يفتح خدمة أخرى.
-#[derive(Default)]
 pub struct AccountService {
+    /// `kBraveAccount` في الأصل
+    /// `FEATURE_DISABLED_BY_DEFAULT`
+    /// (`components/brave_account/features.cc:17`).
+    pub feature_enabled: bool,
+    /// `kEmailAliases` تابعة: تفعيلها يفتح الحساب
+    /// (`features.cc:24-28`) وهي بدورها معطّلة افتراضيًا.
+    pub email_aliases_feature_enabled: bool,
+    /// `kEmailAliasesEnabled` مسجل true؛ يفرّق جواب
+    /// البروفايل عن جواب العملية كلها (`features.cc:35-43`).
+    pub email_aliases_enabled_pref: bool,
     accounts: BTreeMap<String, Account>,
     sessions: BTreeMap<String, Session>,
     server_key: [u8; 32],
@@ -67,10 +80,27 @@ pub struct AccountService {
 impl AccountService {
     pub fn new(server_entropy: &[u8]) -> Self {
         Self {
+            feature_enabled: false,
+            email_aliases_feature_enabled: false,
+            email_aliases_enabled_pref: true,
             accounts: BTreeMap::new(),
             sessions: BTreeMap::new(),
             server_key: derive_key(server_entropy, "onyx-account/server"),
         }
+    }
+
+    /// `IsBraveAccountEnabled` حرفيًا: ميزة الحساب أو
+    /// ميزة تابعة مفعّلة (`features.cc:23-29`).
+    pub fn is_enabled(&self) -> bool {
+        self.feature_enabled || self.email_aliases_feature_enabled
+    }
+
+    /// `IsBraveAccountEnabledForProfile` حرفيًا
+    /// (`features.cc:35-43`): التابعة للبروفايل تحتاج
+    /// ميزتها وإعداد البروفايل معًا.
+    pub fn is_enabled_for_profile(&self) -> bool {
+        self.feature_enabled
+            || (self.email_aliases_feature_enabled && self.email_aliases_enabled_pref)
     }
 
     /// صورة موحدة للمفتاح: قصّ وصغير الحروف، فلا حسابان
@@ -141,6 +171,9 @@ impl AccountService {
         otp_entropy: &[u8],
         now: i64,
     ) -> Result<String, AccountError> {
+        if !self.is_enabled() {
+            return Err(AccountError::FeatureDisabled);
+        }
         if !Self::valid_email(email) {
             return Err(AccountError::InvalidEmail);
         }
@@ -203,6 +236,9 @@ impl AccountService {
         session_entropy: &[u8],
         now: i64,
     ) -> Result<String, AccountError> {
+        if !self.is_enabled() {
+            return Err(AccountError::FeatureDisabled);
+        }
         if session_entropy.len() < 16 {
             return Err(AccountError::WeakEntropy);
         }
@@ -345,7 +381,7 @@ impl AccountService {
         Ok(())
     }
 
-    /// استحقاق منتج مدفوع (Talk/VPN/...) بلا دفع مدّعى:
+    /// استحقاق منتج مدفوع (Talk/...) بلا دفع مدّعى:
     /// المنح من بوابة دفعنا عند قيامها فقط.
     pub fn grant_entitlement(&mut self, email: &str, product: &str, expiry: i64) {
         if let Some(a) = self.accounts.get_mut(&Self::normalize_email(email)) {
@@ -383,6 +419,7 @@ mod tests {
     #[test]
     fn full_lifecycle_and_scoped_tokens() {
         let mut svc = AccountService::new(b"server-entropy-test");
+        svc.feature_enabled = true;
         let otp = svc
             .register(
                 "user@example.com",
@@ -414,18 +451,18 @@ mod tests {
                 1000,
             )
             .unwrap();
-        let token = svc.service_token(&session, ServiceId::Vpn, 1000).unwrap();
+        let token = svc.service_token(&session, ServiceId::Talk, 1000).unwrap();
         assert!(svc
-            .verify_service_token(&token, ServiceId::Vpn, "user@example.com", 1000)
+            .verify_service_token(&token, ServiceId::Talk, "user@example.com", 1000)
             .is_ok());
-        // توكن VPN لا يفتح Talk.
+        // توكن Talk لا يفتح غيره.
         assert_eq!(
-            svc.verify_service_token(&token, ServiceId::Talk, "user@example.com", 1000),
+            svc.verify_service_token(&token, ServiceId::Ads, "user@example.com", 1000),
             Err(AccountError::WrongServiceToken)
         );
-        svc.grant_entitlement("user@example.com", "vpn", 2000);
-        assert!(svc.entitled("user@example.com", "vpn", 1500));
-        assert!(!svc.entitled("user@example.com", "vpn", 2500));
+        svc.grant_entitlement("user@example.com", "talk", 2000);
+        assert!(svc.entitled("user@example.com", "talk", 1500));
+        assert!(!svc.entitled("user@example.com", "talk", 2500));
         // إنتروبيا ضعيفة تُرفض، وتغيير كلمة السر يلغي
         // الجلسات الأخرى ويبقي الحالية.
         assert_eq!(
@@ -454,5 +491,35 @@ mod tests {
             ),
             Err(AccountError::UnknownAccount)
         );
+    }
+
+    #[test]
+    fn team14_account_feature_disabled_by_default() {
+        let mut svc = AccountService::new(b"server-entropy-test");
+        assert!(!svc.is_enabled() && !svc.is_enabled_for_profile());
+        assert_eq!(
+            svc.register(
+                "user@example.com",
+                "Str0ng!pass",
+                b"salt-salt-salt-16",
+                &[1, 2, 3, 4, 5, 6, 7, 8],
+                1000,
+            ),
+            Err(AccountError::FeatureDisabled)
+        );
+        assert_eq!(
+            svc.sign_in(
+                "user@example.com",
+                "Str0ng!pass",
+                b"entropy-entropy-16",
+                1000
+            ),
+            Err(AccountError::FeatureDisabled)
+        );
+        // التابعة تفتح العملية، وإعداد البروفايل يفرّق جوابه.
+        svc.email_aliases_feature_enabled = true;
+        assert!(svc.is_enabled() && svc.is_enabled_for_profile());
+        svc.email_aliases_enabled_pref = false;
+        assert!(svc.is_enabled() && !svc.is_enabled_for_profile());
     }
 }

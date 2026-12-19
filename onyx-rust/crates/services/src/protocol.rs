@@ -1,4 +1,4 @@
-//! بروتوكول سلكي موحّد لخدماتنا الست عشرة (TEAM8):
+//! بروتوكول سلكي موحّد لخدماتنا الخمس عشرة (TEAM8):
 //! مغلف إصدار 1 موقّع HMAC بمفتاح قناة مشتق، مربوط
 //! بالخدمة ونوع الرسالة ومعرّف الطلب ونافذة زمنية، مع
 //! حارس إعادة تشغيل. هذا بروتوكولنا نحن؛ لا شكل ولا
@@ -247,7 +247,7 @@ mod tests {
             Err(ProtocolError::BadTag)
         );
         assert_eq!(
-            Envelope::decode(key, &bytes, Some(ServiceId::Vpn), 1100),
+            Envelope::decode(key, &bytes, Some(ServiceId::Talk), 1100),
             Err(ProtocolError::WrongService)
         );
         // زائد/ناقص/إصدار غريب.

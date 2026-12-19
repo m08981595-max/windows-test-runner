@@ -2,7 +2,7 @@
 //! TEAM7-HOST-01 وTEAM7-SVC-HOST-01
 //! (`docs/TEAM7-INTEGRATION-AR.md`): تملك [`LinkRuntime`]
 //! (جسور LINK-04 بمستدعين تشغيليين داخل shell) مع
-//! [`OwnServices`] (مقابلات خدماتنا الست عشرة وبواباتها،
+//! [`OwnServices`] (مقابلات خدماتنا الخمس عشرة وبواباتها،
 //! SPEC بندا 25/26)، ويستدعيها فعليًا:
 //!
 //! - المضيفان الحيان C++ (`stage6_host.cc`/`stage7_host.cc`)
@@ -11,7 +11,7 @@
 //!   وصفوف خدمات TSV لملخص إقلاع صريح البوابات.
 //! - صفحة `onyx://services` في `pages_stage7.rs` وملخص
 //!   إقلاع المضيفين يقرآن التهيئة نفسها (TEAM10:
-//!   وجهات الست عشرة + قرارات صريحة + `PageModel`)
+//!   وجهات الخمس عشرة + قرارات صريحة + `PageModel`)
 //!   فبوابتاهما واحدة.
 //! - صفحات التاريخ/الاستيراد/المزامنة تمر بـLinkRuntime
 //!   مع قصّ الاحتفاظ بدل التحميل الخام (LINK-05 جانب
@@ -45,8 +45,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use onyx_rust_services::shell_bridge::{
-    decision_config_key, endpoint_config_key, shell_gate, OwnServices, PageModel, ServiceDecision,
-    Surface, SurfaceRow,
+    decision_config_key, endpoint_config_key, shell_gate, OwnServices, PageModel, Surface,
+    SurfaceRow,
 };
 use onyx_rust_services::{Endpoint, Gate, ServiceId};
 
@@ -419,14 +419,18 @@ impl Integration {
     }
 
     /// تهيئة مقابلات الخدمات من بروفايل على القرص
-    /// (TEAM10-PAGEMODEL): وجهة كل خدمة من الست عشرة
+    /// (TEAM10-PAGEMODEL): وجهة كل خدمة من الخمس عشرة
     /// (`service_<key>_endpoint`، أصل فقط بلا مسار/
     /// اعتماد/استعلام) مع سقوط لأصل وجهتي الجلب
     /// القديمتين للترجمة/المساعد حتى لا تنكسر بوابة
     /// بروفايل قائم، وقرارات صريحة
     /// (`service_<key>_enabled/consent`، `"1"` وحدها
-    /// نعم) عبر `rows_with_endpoints`. لا تفعيل جماعي
-    /// ولا موافقة مستنتجة من وجهة: وجهة بلا قرار =
+    /// نعم) عبر `rows_with_endpoints` — باستثناء
+    /// افتراضيات الأصل لSync/P3A (TEAM12: P3A مفعّل
+    /// بغياب القيمة و`"0"` وحدها إطفاء، وSync مطفأ
+    /// حتى بدء/انضمام، وبلا موافقة ثانية لأيٍّ
+    /// منهما). لا تفعيل جماعي ولا موافقة مستنتجة من
+    /// وجهة لغيرهما: وجهة بلا قرار =
     /// `DisabledByDecision`، وتفعيل بلا موافقة =
     /// `NeedsConsent`، ووجهة Brave/فاسدة تسقط لغير
     /// مهيأة صراحة ولو مع القرارين. حالة محلية
@@ -437,15 +441,19 @@ impl Integration {
     /// للمساعد (`service_assistant_agreement=1`)؛
     /// لا يُستنتج أيٌّ منهما من التفعيل/الموافقة
     /// الخادمية. بقية العوائق المحلية (إنتروبيا حساب/
-    /// مكالمات، مفتاح PSST، مناطق VPN، عميل Tor)
+    /// مكالمات، مفتاح PSST، عميل Tor)
     /// تبقى كما في `PageModel` صراحة.
     fn configure_services_for_dir(&mut self, dir: &Path) {
         self.services
             .rows_with_endpoints(&|id| service_endpoint_for_dir(dir, id), &|id| {
-                ServiceDecision {
-                    enabled: stage7_config_get(dir, &decision_config_key(id, false)) == "1",
-                    consent: stage7_config_get(dir, &decision_config_key(id, true)) == "1",
-                }
+                // TEAM12: افتراضيات الأصل لSync/P3A
+                // (P3A مفعّل بغياب القيمة، بلا موافقة
+                // ثانية لأيٍّ منهما) من مساعد الجسر وحده.
+                onyx_rust_services::shell_bridge::decision_from_config_values_for(
+                    id,
+                    &stage7_config_get(dir, &decision_config_key(id, false)),
+                    &stage7_config_get(dir, &decision_config_key(id, true)),
+                )
             });
         let feeds = std::fs::read_to_string(dir.join("news-feeds.txt")).unwrap_or_default();
         self.services.news.opted_in = stage7_config_get(dir, "service_news_local_opt_in") == "1"
@@ -462,7 +470,7 @@ impl Integration {
         self.services.rows()
     }
 
-    /// نماذج صفحات الست عشرة لبروفايل على القرص
+    /// نماذج صفحات الخمس عشرة لبروفايل على القرص
     /// (TEAM10): ما ترسمه صفحة الخدمات وصفحات
     /// الخدمات المخصصة حرفيًا، ببوابة وجاهزية خادم/
     /// محلي وعائق صريح لكل خدمة.
@@ -1415,8 +1423,20 @@ mod tests {
         let write_cfg = |text: &str| std::fs::write(dir.join("stage7.txt"), text).unwrap();
         write_cfg("translate_endpoint=http://localhost:9\nleo_endpoint=http://localhost:9\n");
         let rows = integration.services_rows_for_dir(&dir);
-        assert_eq!(rows.len(), 16);
-        assert!(rows.iter().all(|r| r.gate == Gate::DisabledByDecision));
+        assert_eq!(rows.len(), 15);
+        // P3A وحده مفعّل افتراضيًا كما الأصل (بند 36):
+        // بلا وجهة مقابلنا بوابته NotConfigured لا إرسال.
+        assert!(rows
+            .iter()
+            .filter(|r| r.service != ServiceId::P3a)
+            .all(|r| r.gate == Gate::DisabledByDecision));
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.service == ServiceId::P3a)
+                .unwrap()
+                .gate,
+            Gate::NotConfigured
+        );
         write_cfg("translate_endpoint=http://localhost:9\nservice_translate_enabled=1\n");
         let rows = integration.services_rows_for_dir(&dir);
         let translate = rows
@@ -1436,15 +1456,15 @@ mod tests {
         let leo = rows.iter().find(|r| r.service == ServiceId::Leo).unwrap();
         assert_eq!(leo.gate, Gate::NotConfigured);
         let tsv = services_rows_tsv(&rows);
-        assert_eq!(tsv.lines().count(), 16);
+        assert_eq!(tsv.lines().count(), 15);
         assert!(tsv.contains("DisabledByDecision"));
         assert!(tsv.contains("ReadyLocal"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn team10_sixteen_endpoints_and_page_models_for_dir() {
-        // TEAM10: وجهة كل خدمة من الست عشرة من
+    fn team10_fifteen_endpoints_and_page_models_for_dir() {
+        // TEAM10: وجهة كل خدمة من الخمس عشرة من
         // stage7.txt تصل صفوف الإقلاع ونماذج الصفحات
         // معًا؛ وجهة وحدها مطفأة بقرار، والقراران
         // الصريحان فوقها ReadyLocal، وBrave مرفوضة،
@@ -1459,7 +1479,19 @@ mod tests {
         std::fs::write(dir.join("stage7.txt"), &cfg).unwrap();
         let mut integration = Integration::new();
         let rows = integration.services_rows_for_dir(&dir);
-        assert!(rows.iter().all(|r| r.gate == Gate::DisabledByDecision));
+        // وجهة وحدها لا تفعّل — إلا P3A المفعّل افتراضيًا
+        // كما الأصل فوجهته الصالحة تجعله ReadyLocal.
+        assert!(rows
+            .iter()
+            .filter(|r| r.service != ServiceId::P3a)
+            .all(|r| r.gate == Gate::DisabledByDecision));
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.service == ServiceId::P3a)
+                .unwrap()
+                .gate,
+            Gate::ReadyLocal
+        );
         for id in ServiceId::ALL {
             cfg += &format!(
                 "{}=1\n{}=1\n",
@@ -1469,7 +1501,7 @@ mod tests {
         }
         std::fs::write(dir.join("stage7.txt"), &cfg).unwrap();
         let models = integration.page_models_for_dir(&dir);
-        assert_eq!(models.len(), 16);
+        assert_eq!(models.len(), 15);
         assert!(models
             .iter()
             .all(|m| m.gate == Gate::ReadyLocal && m.server_ready));
@@ -1477,14 +1509,17 @@ mod tests {
         assert!(rows.iter().all(|r| r.gate == Gate::ReadyLocal));
         // Brave لأي خدمة تسقط وحدها لغير مهيأة.
         let cfg = cfg.replace(
-            "service_vpn_endpoint=http://127.0.0.1:8443",
-            "service_vpn_endpoint=https://vpn.brave.com",
+            "service_talk_endpoint=http://127.0.0.1:8443",
+            "service_talk_endpoint=https://talk.brave.com",
         );
         std::fs::write(dir.join("stage7.txt"), &cfg).unwrap();
         let models = page_models_for_dir(&dir);
-        let vpn = models.iter().find(|m| m.service == ServiceId::Vpn).unwrap();
-        assert_eq!(vpn.gate, Gate::NotConfigured);
-        assert!(!vpn.server_ready);
+        let talk = models
+            .iter()
+            .find(|m| m.service == ServiceId::Talk)
+            .unwrap();
+        assert_eq!(talk.gate, Gate::NotConfigured);
+        assert!(!talk.server_ready);
         // سقوط أصل وجهة الجلب القديمة بمسارها.
         std::fs::write(
             dir.join("stage7.txt"),

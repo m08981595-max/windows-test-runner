@@ -71,6 +71,10 @@
 
 #![forbid(unsafe_code)]
 
+/// ترجمة Google بالواجهة الرسمية فقط وبموافقة ومفتاح
+/// المستخدم وفشل مغلق (فريق 12، `docs/TEAM12-GOOGLE-AR.md`).
+pub mod google_official;
+
 // لا ثوابت هيكل مخترعة هنا (REFERENCE_PATHS/TRANSLATION_STATUS
 // أزيلا في المراجعة المستقلة 2026-12-17: لا مقابل أصلي لهما).
 
