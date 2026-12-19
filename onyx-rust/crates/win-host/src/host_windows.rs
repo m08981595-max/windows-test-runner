@@ -52,8 +52,8 @@ use webview2_com::{
 
 use onyx_rust_win_host::{
     decode_execute_script_string, eme_probe_page_html, parse_eme_probe_result, Args, BlockPolicy,
-    Decision, KeySystemStatus, Mode, RequestInfo, ResourceKind, EME_PROBE_DONE_TITLE,
-    EME_PROBE_FILE, EME_PROBE_HOST, EME_PROBE_URL,
+    Decision, Mode, RequestInfo, ResourceKind, EME_PROBE_DONE_TITLE, EME_PROBE_FILE,
+    EME_PROBE_HOST, EME_PROBE_URL,
 };
 use onyx_rust_win_host::{SELF_TEST_BLOCKED_HOST, SELF_TEST_TITLE};
 
@@ -776,25 +776,6 @@ impl<'a> Host<'a> {
                 .any(|result| result.key_system == required)
             {
                 return fail(format!("eme-probe missing key-system result {required}"));
-            }
-        }
-        // TEMP-PROBE (قياس مؤقت يُرتد عنه بعد قراءة النتيجة):
-        // موصل CI لا يعرض سجلات الخطوات، فبوابة مؤقتة تجعل
-        // نتيجة الخطوة نفسها هي قناة القراءة: PASS هنا يعني
-        // PlayReady وحده مدعومًا (بلا شرط إنشاء MediaKeys)
-        // في runtime الـrunner. ليست بوابة شحن.
-        for required in ["com.microsoft.playready"] {
-            let result = report
-                .systems
-                .iter()
-                .find(|result| result.key_system == required);
-            match result {
-                Some(result) if result.status == KeySystemStatus::Supported => {}
-                _ => {
-                    return fail(format!(
-                        "TEMP-PROBE eme {required} not supported: {result:?}"
-                    ));
-                }
             }
         }
         log(
