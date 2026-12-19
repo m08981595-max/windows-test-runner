@@ -485,10 +485,17 @@ then the same content with a licence endpoint that denies without auth.</p>
 (function () {{
   var lines = ['onyx-eme-playback-v1'];
   function put(key, value) {{ lines.push(key + '=' + encodeURIComponent(String(value))); }}
+  var finished = false;
   function finish() {{
+    if (finished) return;
+    finished = true;
     put('done', 'true');
     window.__onyxEmePlaybackResult = lines.join('\n');
     document.title = '{EME_PLAYBACK_DONE_TITLE}';
+  }}
+  setTimeout(function () {{ put('watchdog', 'true'); finish(); }}, 100000);
+  function withTimeout(promise, ms, label) {{
+    return Promise.race([promise, sleep(ms).then(function () {{ throw new Error(label); }})]);
   }}
   function sleep(ms) {{ return new Promise(function (r) {{ setTimeout(r, ms); }}); }}
   function frames(video) {{
@@ -509,15 +516,16 @@ then the same content with a licence endpoint that denies without auth.</p>
     player.configure({{
       drm: {{
         servers: {{ 'com.widevine.alpha': licenseUrl }},
-        retryParameters: {{ maxAttempts: 2, timeout: 15000 }}
+        retryParameters: {{ maxAttempts: 2, timeout: 10000 }}
       }},
-      streaming: {{ retryParameters: {{ maxAttempts: 2, timeout: 15000 }} }},
+      manifest: {{ retryParameters: {{ maxAttempts: 2, timeout: 10000 }} }},
+      streaming: {{ retryParameters: {{ maxAttempts: 2, timeout: 10000 }}, bufferingGoal: 10, rebufferingGoal: 2 }},
       abr: {{ defaultBandwidthEstimate: 400000, restrictions: {{ maxHeight: 360 }} }}
     }});
     var loadError = '';
     try {{
-      await player.attach(video);
-      await player.load('{EME_TEST_MANIFEST_URL}');
+      await withTimeout(player.attach(video), 10000, 'attach-timeout');
+      await withTimeout(player.load('{EME_TEST_MANIFEST_URL}'), 40000, 'load-timeout');
     }} catch (e) {{
       loadError = String(e && e.code ? e.code : (e && e.name ? e.name : 'load-error'));
       if (!errorCode && e && e.code) errorCode = String(e.code);
@@ -526,9 +534,9 @@ then the same content with a licence endpoint that denies without auth.</p>
     var playError = '';
     if (!loadError) {{
       try {{ video.currentTime = seekTo; }} catch (e) {{}}
-      try {{ await video.play(); }} catch (e) {{ playError = String(e && e.name ? e.name : 'play-error'); }}
+      var playPromise = video.play();
+      if (playPromise && playPromise.catch) playPromise.catch(function (e) {{ playError = String(e && e.name ? e.name : 'play-error'); }});
     }}
-    put(prefix + '-play-error', playError);
     var framesEarly = -1;
     var start = Date.now();
     while (Date.now() - start < waitMs) {{
@@ -538,6 +546,7 @@ then the same content with a licence endpoint that denies without auth.</p>
       await sleep(500);
     }}
     if (framesEarly < 0) framesEarly = frames(video);
+    put(prefix + '-play-error', playError);
     put(prefix + '-current-time', video.currentTime.toFixed(2));
     put(prefix + '-frames-early', framesEarly);
     put(prefix + '-frames-late', frames(video));
@@ -546,7 +555,7 @@ then the same content with a licence endpoint that denies without auth.</p>
     put(prefix + '-video-width', video.videoWidth);
     put(prefix + '-error-code', errorCode);
     try {{ video.pause(); }} catch (e) {{}}
-    try {{ await player.destroy(); }} catch (e) {{}}
+    try {{ await withTimeout(player.destroy(), 3000, 'destroy-timeout'); }} catch (e) {{}}
   }}
   (async function () {{
     try {{
