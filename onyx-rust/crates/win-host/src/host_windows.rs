@@ -642,8 +642,7 @@ impl<'a> Host<'a> {
         );
         drop(events);
         self.run_eme_probe(deadline)?;
-        if true || self.args.eme_playback {
-            // TEMP-PROBE: تشغيل محمي في CI، يُرتد بعد النتيجة
+        if self.args.eme_playback {
             // فحص شبكي بمحتوى اختبار رسمي: مهلة موسعة خاصة به
             // فوق مهلة الاختبار الذاتي الحتمي.
             let playback_deadline = Instant::now() + Duration::from_secs(150);
