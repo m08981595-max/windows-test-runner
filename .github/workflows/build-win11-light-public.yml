@@ -1,0 +1,154 @@
+# Build Windows 11 Pro Light on a public Windows runner.
+# The modified ISO is NEVER published in usable form: the only release
+# assets are GPG-encrypted parts (recipient public key in repo,
+# private key held offline by the owner) plus a hash manifest.
+name: build-win11-pro-light-encrypted
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Official Microsoft SHA256 for Win11_25H2_English_x64_v2.iso.
+  # Build aborts if the downloaded ISO does not match exactly.
+  EXPECTED_ISO_NAME: Win11_25H2_English_x64_v2.iso
+  EXPECTED_ISO_SHA256: 768984706B909479417B2368438909440F2967FF05C6A9195ED2667254E465E3
+  RECIPIENT_FPR: EC41FB139BA178248EAC6B2E591A48B74759F12F
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk space gate (>=40GB free)
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+          $best = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending | Select-Object -First 1
+          $freeGB = [math]::Round($best.Free/1GB,1)
+          $target = "$($best.Name):\win11work"
+          Write-Host "Work drive: $target  Free: $freeGB GB"
+          if ($freeGB -lt 40) { throw "Free disk $freeGB GB < 40 GB needed. Aborting." }
+          "WORK=$target" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force $target | Out-Null
+
+      - name: Resolve official Microsoft ISO link
+        shell: pwsh
+        run: |
+          python win11-light/resolve_ms_iso.py "$env:WORK\iso-url.txt"
+          if ($LASTEXITCODE -ne 0) { throw "ISO link resolution failed" }
+
+      - name: Download official ISO and verify SHA256 gate
+        shell: pwsh
+        run: |
+          $url = (Get-Content "$env:WORK\iso-url.txt" -Raw).Trim()
+          Remove-Item "$env:WORK\iso-url.txt" -Force
+          curl.exe -L --fail --retry 3 -o "$env:WORK\Win11.iso" $url
+          if ($LASTEXITCODE -ne 0) { throw "ISO download failed ($LASTEXITCODE)" }
+          $item = Get-Item "$env:WORK\Win11.iso"
+          Write-Host "Downloaded bytes: $($item.Length)"
+          $hash = (Get-FileHash "$env:WORK\Win11.iso" -Algorithm SHA256).Hash
+          Write-Host "Downloaded SHA256: $hash"
+          Write-Host "Expected   SHA256: $env:EXPECTED_ISO_SHA256"
+          if ($hash -ne $env:EXPECTED_ISO_SHA256) { throw "Source ISO SHA256 mismatch vs Microsoft. Aborting before build." }
+          Write-Host "GATE 1 PASS: source ISO hash matches Microsoft."
+
+      - name: Prepare oscdimg (Windows ADK)
+        shell: pwsh
+        run: |
+          $oscd = Get-ChildItem "C:\Program Files (x86)\Windows Kits" -Recurse -Filter oscdimg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $oscd) {
+            choco install windows-adk-deploymenttools -y --no-progress
+            $oscd = Get-ChildItem "C:\Program Files (x86)\Windows Kits" -Recurse -Filter oscdimg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $oscd) { throw "oscdimg.exe not found." }
+          Write-Host "oscdimg: $($oscd.FullName)"
+          $oscd.DirectoryName >> $env:GITHUB_PATH
+
+      - name: Build light Pro image (DISM, ESD)
+        shell: pwsh
+        run: |
+          Copy-Item win11-light/autounattend.xml,win11-light/Build-Win11Light.ps1 $env:WORK -Force
+          $t0 = Get-Date
+          & "$env:WORK\Build-Win11Light.ps1" -IsoPath "$env:WORK\Win11.iso" `
+              -OutIso "$env:WORK\Win11Pro-Light.iso" -WorkDir "$env:WORK\work"
+          Write-Host "Build minutes: $([math]::Round(((Get-Date)-$t0).TotalMinutes,1))"
+
+      - name: Encrypt output to owner public key and split
+        shell: pwsh
+        run: |
+          $iso = "$env:WORK\Win11Pro-Light.iso"
+          $hash = (Get-FileHash $iso -Algorithm SHA256).Hash
+          $size = (Get-Item $iso).Length
+          Write-Host "Built ISO bytes: $size  SHA256: $hash"
+          $gpg = @("C:\Program Files\Git\usr\bin\gpg.exe","C:\Program Files (x86)\GnuPG\bin\gpg.exe") |
+                 Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $gpg) {
+            choco install gnupg -y --no-progress
+            $gpg = "C:\Program Files (x86)\GnuPG\bin\gpg.exe"
+          }
+          if (-not (Test-Path $gpg)) { throw "gpg.exe not found." }
+          Write-Host "gpg: $gpg"
+          & $gpg --batch --import win11-light/build-recipient.asc
+          if ($LASTEXITCODE -ne 0) { throw "gpg import failed" }
+          & $gpg --batch --yes --trust-model always --compress-algo none `
+              --cipher-algo AES256 --encrypt --recipient $env:RECIPIENT_FPR `
+              -o "$env:WORK\Win11Pro-Light.iso.gpg" $iso
+          if ($LASTEXITCODE -ne 0) { throw "gpg encrypt failed" }
+          Remove-Item $iso -Force
+          $enc = Get-Item "$env:WORK\Win11Pro-Light.iso.gpg"
+          Write-Host "Encrypted bytes: $($enc.Length)"
+          $partSize = 1900MB; $i = 1
+          $in = [IO.File]::OpenRead($enc.FullName)
+          try {
+            $buf = New-Object byte[] (8MB)
+            while ($true) {
+              $name = "$env:WORK\Win11Pro-Light.iso.gpg.part{0:D2}" -f $i
+              $out = [IO.File]::Create($name); $written = 0L
+              try {
+                while ($written -lt $partSize) {
+                  $want = [int][math]::Min($buf.Length, $partSize - $written)
+                  $read = $in.Read($buf, 0, $want)
+                  if ($read -le 0) { break }
+                  $out.Write($buf, 0, $read); $written += $read
+                }
+              } finally { $out.Close() }
+              if ($written -eq 0) { Remove-Item $name; break }
+              $i++
+              if ($written -lt $partSize) { break }
+            }
+          } finally { $in.Close() }
+          Remove-Item $enc.FullName -Force
+          $parts = Get-ChildItem "$env:WORK\Win11Pro-Light.iso.gpg.part*" | Sort-Object Name
+          $sum = ($parts | Measure-Object Length -Sum).Sum
+          Write-Host "Parts: $($parts.Count)  Parts bytes sum: $sum"
+          if ($sum -ne $enc.Length) { throw "Parts sum != encrypted size" }
+          $manifest = [ordered]@{
+            iso_name = "Win11Pro-Light.iso"; iso_bytes = $size; iso_sha256 = $hash
+            source_iso = $env:EXPECTED_ISO_NAME; source_sha256 = $env:EXPECTED_ISO_SHA256
+            encrypted_bytes = $enc.Length; parts = @($parts | ForEach-Object {
+              @{ name = $_.Name; bytes = $_.Length
+                 sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash } })
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Out-File "$env:WORK\MANIFEST.json" -Encoding utf8
+          Get-Content "$env:WORK\MANIFEST.json"
+          "ISO_HASH=$hash" >> $env:GITHUB_ENV
+          "ISO_SIZE=$size" >> $env:GITHUB_ENV
+
+      - name: Publish encrypted parts as release (no usable ISO)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "win11-light-enc-" + (Get-Date -Format "yyyyMMdd-HHmm") + "-$env:GITHUB_RUN_ID"
+          $notes = "Encrypted personal build output. ISO bytes: $env:ISO_SIZE SHA256: $env:ISO_HASH. Assets are GPG-encrypted parts only; delete after owner transfer."
+          $assets = @()
+          $assets += (Get-ChildItem "$env:WORK\Win11Pro-Light.iso.gpg.part*" | Sort-Object Name).FullName
+          $assets += "$env:WORK\MANIFEST.json"
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "Win11 Pro Light (encrypted) $tag" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          Write-Host "Release tag: $tag"
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
