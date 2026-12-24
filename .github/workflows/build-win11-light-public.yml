@@ -61,7 +61,17 @@ jobs:
         run: |
           $oscd = Get-ChildItem "C:\Program Files (x86)\Windows Kits" -Recurse -Filter oscdimg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $oscd) {
-            choco install windows-adk-deploymenttools -y --no-progress
+            # Video method: winget OSCDIMG package from Microsoft
+            winget install -e --id Microsoft.OSCDIMG --accept-source-agreements --accept-package-agreements --silent
+            Write-Host "winget exit: $LASTEXITCODE"
+            $oscd = Get-ChildItem "C:\Program Files (x86)\Windows Kits","$env:LOCALAPPDATA\Microsoft\WinGet" -Recurse -Filter oscdimg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $oscd) {
+            # Fallback: official ADK installer, Deployment Tools feature only
+            curl.exe -L --fail -o "$env:WORK\adksetup.exe" "https://go.microsoft.com/fwlink/?linkid=2289980"
+            if ($LASTEXITCODE -ne 0) { throw "ADK download failed" }
+            $p = Start-Process "$env:WORK\adksetup.exe" -ArgumentList "/quiet","/norestart","/features","OptionId.DeploymentTools" -Wait -PassThru
+            Write-Host "adksetup exit: $($p.ExitCode)"
             $oscd = Get-ChildItem "C:\Program Files (x86)\Windows Kits" -Recurse -Filter oscdimg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           }
           if (-not $oscd) { throw "oscdimg.exe not found." }
