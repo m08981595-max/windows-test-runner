@@ -43,8 +43,7 @@ jobs:
             ForEach-Object { $_.Groups[1].Value -replace '&amp;','&' }
           Write-Host "Microsoft static ISO links found: $($links.Count)"
           $links | ForEach-Object { Write-Host ("LINK " + ($_ -split '/')[-1].Split('?')[0]) }
-          $lang = $links | Where-Object { $_ -match 'LOF|Languages|Optional' } | Select-Object -First 1
-          if (-not $lang) { $lang = $links[1] }
+          $lang = $links | Where-Object { $_ -match '26100.*LOF_PACKAGES' } | Select-Object -First 1
           if (-not $lang) { throw "Languages ISO link not found" }
           Write-Host ("Chosen: " + ($lang -split '/')[-1].Split('?')[0])
           curl.exe -L --fail --retry 3 -o "$env:WORK\Lang.iso" $lang
