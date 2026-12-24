@@ -1,0 +1,170 @@
+name: test-langpack-engb
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  EXPECTED_ISO_SHA256: 768984706B909479417B2368438909440F2967FF05C6A9195ED2667254E465E3
+  RECIPIENT_FPR: EC41FB139BA178248EAC6B2E591A48B74759F12F
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Disk gate
+        shell: pwsh
+        run: |
+          $best = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending | Select-Object -First 1
+          $freeGB = [math]::Round($best.Free/1GB,1)
+          Write-Host "Work drive $($best.Name): free $freeGB GB"
+          if ($freeGB -lt 60) { throw "Free $freeGB GB < 60" }
+          $target = "$($best.Name):\langwork"
+          New-Item -ItemType Directory -Force $target | Out-Null
+          "WORK=$target" >> $env:GITHUB_ENV
+      - name: Download official en-US ISO and verify
+        shell: pwsh
+        run: |
+          python win11-light/resolve_ms_iso.py "$env:WORK\iso-url.txt"
+          if ($LASTEXITCODE -ne 0) { throw "resolve failed" }
+          $url = (Get-Content "$env:WORK\iso-url.txt" -Raw).Trim()
+          Remove-Item "$env:WORK\iso-url.txt" -Force
+          curl.exe -L --fail --retry 3 -o "$env:WORK\Win11.iso" $url
+          if ($LASTEXITCODE -ne 0) { throw "ISO download failed" }
+          $hash = (Get-FileHash "$env:WORK\Win11.iso" -Algorithm SHA256).Hash
+          Write-Host "ISO bytes $((Get-Item "$env:WORK\Win11.iso").Length) SHA256 $hash"
+          if ($hash -ne $env:EXPECTED_ISO_SHA256) { throw "ISO hash mismatch" }
+          Write-Host "GATE source ISO hash PASS"
+      - name: Download official Languages ISO 24H2/25H2
+        shell: pwsh
+        run: |
+          $page = Invoke-WebRequest -Uri "https://learn.microsoft.com/en-us/azure/virtual-desktop/windows-11-language-packs" -UseBasicParsing
+          $links = [regex]::Matches($page.Content, 'href="([^"]+software-static\.download\.prss\.microsoft\.com[^"]+\.iso[^"]*)"') |
+            ForEach-Object { $_.Groups[1].Value -replace '&amp;','&' }
+          Write-Host "Microsoft static ISO links found: $($links.Count)"
+          $links | ForEach-Object { Write-Host ("LINK " + ($_ -split '/')[-1].Split('?')[0]) }
+          $lang = $links | Where-Object { $_ -match 'LOF|Languages|Optional' } | Select-Object -First 1
+          if (-not $lang) { $lang = $links[1] }
+          if (-not $lang) { throw "Languages ISO link not found" }
+          Write-Host ("Chosen: " + ($lang -split '/')[-1].Split('?')[0])
+          curl.exe -L --fail --retry 3 -o "$env:WORK\Lang.iso" $lang
+          if ($LASTEXITCODE -ne 0) { throw "Languages ISO download failed" }
+          $item = Get-Item "$env:WORK\Lang.iso"
+          Write-Host "Lang ISO bytes $($item.Length) SHA256 $((Get-FileHash $item.FullName -Algorithm SHA256).Hash)"
+      - name: Extract media and locate en-GB packages
+        shell: pwsh
+        run: |
+          $media = "$env:WORK\media"; New-Item -ItemType Directory -Force $media | Out-Null
+          $m = Mount-DiskImage -ImagePath "$env:WORK\Win11.iso" -PassThru
+          try {
+            $letter = ($m | Get-Volume).DriveLetter
+            New-Item -ItemType Directory -Force "$media\sources" | Out-Null
+            Copy-Item "$letter`:\sources\install.wim","$letter`:\sources\install.esd","$letter`:\sources\lang.ini","$letter`:\sources\boot.wim" "$media\sources" -ErrorAction SilentlyContinue
+            Get-ChildItem "$media\sources" | Format-Table Name,Length
+            Write-Host "lang.ini before:"; Get-Content "$media\sources\lang.ini"
+          } finally { Dismount-DiskImage -ImagePath "$env:WORK\Win11.iso" | Out-Null }
+          Get-ChildItem "$media" -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }
+          $lm = Mount-DiskImage -ImagePath "$env:WORK\Lang.iso" -PassThru
+          try {
+            $lletter = ($lm | Get-Volume).DriveLetter
+            Write-Host "Lang ISO root:"; Get-ChildItem "$lletter`:\" | Format-Table Name
+            $repo = "$lletter`:\LanguagesAndOptionalFeatures"
+            if (-not (Test-Path $repo)) { $repo = "$lletter`:\" }
+            $lp = Get-ChildItem $repo -Filter "Microsoft-Windows-Client-Language-Pack_x64_en-gb.cab" -Recurse | Select-Object -First 1
+            if (-not $lp) { throw "en-GB language pack cab not found" }
+            $basic = Get-ChildItem $repo -Filter "*Language-Basic*en-gb*.cab" -Recurse
+            Write-Host "LP cab: $($lp.Name) $($lp.Length) bytes"
+            $basic | ForEach-Object { Write-Host "Basic cab: $($_.Name) $($_.Length) bytes" }
+            $bundle = "$env:WORK\bundle"; New-Item -ItemType Directory -Force $bundle | Out-Null
+            Copy-Item $lp.FullName $bundle
+            $basic | ForEach-Object { Copy-Item $_.FullName $bundle }
+            "REPO=$repo" >> $env:GITHUB_ENV
+            "LP=$($lp.FullName)" >> $env:GITHUB_ENV
+          } finally {
+            # keep mounted for capability source in next step via env file marker
+            "$lletter" | Out-File "$env:WORK\lang-letter.txt"
+          }
+      - name: Export Pro, add en-GB, set default, verify
+        shell: pwsh
+        run: |
+          $media = "$env:WORK\media"
+          $src = if (Test-Path "$media\sources\install.wim") { "$media\sources\install.wim" } else { "$media\sources\install.esd" }
+          $info = & dism.exe /Get-WimInfo /WimFile:$src
+          Write-Host ($info -join "`n")
+          $idx = 0; $cur = 0
+          foreach ($line in $info) {
+            if ($line -match '^Index\s*:\s*(\d+)') { $cur = [int]$Matches[1] }
+            if ($line -match '^Name\s*:\s*Windows 11 Pro\s*$') { $idx = $cur }
+          }
+          if ($idx -eq 0) { throw "Pro index not found" }
+          Write-Host "Pro index $idx"
+          & dism.exe /Export-Image /SourceImageFile:$src /SourceIndex:$idx /DestinationImageFile:"$env:WORK\install-work.wim" /Compress:max /CheckIntegrity
+          if ($LASTEXITCODE -ne 0) { throw "export failed $LASTEXITCODE" }
+          $mount = "$env:WORK\mount"; New-Item -ItemType Directory -Force $mount | Out-Null
+          & dism.exe /Mount-Wim /WimFile:"$env:WORK\install-work.wim" /Index:1 /MountDir:$mount
+          if ($LASTEXITCODE -ne 0) { throw "mount failed $LASTEXITCODE" }
+          $ok = $false
+          try {
+            Write-Host "=== Get-Intl BEFORE ==="
+            & dism.exe /Image:$mount /Get-Intl
+            & dism.exe /Image:$mount /Add-Package /PackagePath:$env:LP
+            if ($LASTEXITCODE -ne 0) { throw "Add-Package LP failed $LASTEXITCODE" }
+            Write-Host "Add-Package en-GB PASS"
+            $letter = (Get-Content "$env:WORK\lang-letter.txt" -Raw).Trim()
+            $repo = "$letter`:\LanguagesAndOptionalFeatures"
+            if (-not (Test-Path $repo)) { $repo = "$letter`:\" }
+            & dism.exe /Image:$mount /Add-Capability /CapabilityName:Language.Basic~~~en-GB~0.0.1.0 /Source:$repo /LimitAccess
+            if ($LASTEXITCODE -ne 0) { throw "Add-Capability Basic failed $LASTEXITCODE" }
+            Write-Host "Add-Capability Language.Basic en-GB PASS"
+            & dism.exe /Image:$mount /Set-AllIntl:en-GB
+            if ($LASTEXITCODE -ne 0) { throw "Set-AllIntl failed $LASTEXITCODE" }
+            & dism.exe /Image:$mount /Gen-LangINI /distribution:$media
+            if ($LASTEXITCODE -ne 0) { throw "Gen-LangINI failed $LASTEXITCODE" }
+            Write-Host "=== Get-Intl AFTER ==="
+            $intl = & dism.exe /Image:$mount /Get-Intl
+            Write-Host ($intl -join "`n")
+            if (($intl -join "`n") -notmatch 'en-GB') { throw "en-GB not in Get-Intl" }
+            Write-Host "lang.ini after:"; Get-Content "$media\sources\lang.ini"
+            $pkgs = & dism.exe /Image:$mount /Get-Packages
+            $pkgs | Select-String -Pattern 'LanguagePack.*en-gb|Language-Basic.*en-gb' | ForEach-Object { Write-Host $_.Line }
+            & dism.exe /Image:$mount /Cleanup-Image /StartComponentCleanup
+            if ($LASTEXITCODE -ne 0) { throw "component cleanup failed $LASTEXITCODE" }
+            $ok = $true
+          } finally {
+            if ($ok) { & dism.exe /Unmount-Wim /MountDir:$mount /Commit }
+            else { & dism.exe /Unmount-Wim /MountDir:$mount /Discard }
+            if ($LASTEXITCODE -ne 0) { throw "unmount failed $LASTEXITCODE" }
+          }
+          Dismount-DiskImage -ImagePath "$env:WORK\Lang.iso" | Out-Null
+          & dism.exe /Get-WimInfo /WimFile:"$env:WORK\install-work.wim"
+          Write-Host "TEST PASS: en-GB merged, default set, lang.ini regenerated"
+      - name: Encrypt small bundle and publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $bundle = "$env:WORK\bundle"
+          Copy-Item "$env:WORK\media\sources\lang.ini" "$bundle\lang.ini.expected" -Force
+          Get-ChildItem $bundle | Format-Table Name,Length
+          $total = (Get-ChildItem $bundle -File | Measure-Object Length -Sum).Sum
+          Write-Host "Bundle bytes total: $total"
+          $manifest = Get-ChildItem $bundle -File | ForEach-Object {
+            @{ name = $_.Name; bytes = $_.Length; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash } }
+          $manifest | ConvertTo-Json | Out-File "$bundle\BUNDLE-MANIFEST.json" -Encoding utf8
+          Compress-Archive -Path "$bundle\*" -DestinationPath "$env:WORK\langpack-engb.zip" -Force
+          Write-Host "Zip bytes: $((Get-Item "$env:WORK\langpack-engb.zip").Length)"
+          $gpg = @("C:\Program Files\Git\usr\bin\gpg.exe","C:\Program Files (x86)\GnuPG\bin\gpg.exe") |
+                 Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $gpg) { choco install gnupg -y --no-progress; $gpg = "C:\Program Files (x86)\GnuPG\bin\gpg.exe" }
+          & $gpg --batch --import win11-light/build-recipient.asc
+          if ($LASTEXITCODE -ne 0) { throw "gpg import failed" }
+          & $gpg --batch --yes --trust-model always --compress-algo none --cipher-algo AES256 `
+              --encrypt --recipient $env:RECIPIENT_FPR -o "$env:WORK\langpack-engb.zip.gpg" "$env:WORK\langpack-engb.zip"
+          if ($LASTEXITCODE -ne 0) { throw "gpg encrypt failed" }
+          Write-Host "Encrypted bytes: $((Get-Item "$env:WORK\langpack-engb.zip.gpg").Length)"
+          $tag = "langpack-engb-enc-" + (Get-Date -Format "yyyyMMdd-HHmm") + "-$env:GITHUB_RUN_ID"
+          gh release create $tag "$env:WORK\langpack-engb.zip.gpg" --repo $env:GITHUB_REPOSITORY `
+            --title "en-GB language pack bundle (encrypted) $tag" `
+            --notes "Encrypted bundle only. Bundle bytes: $total. Delete after owner transfer."
+          if ($LASTEXITCODE -ne 0) { throw "release failed $LASTEXITCODE" }
+          Write-Host "Release tag: $tag"
