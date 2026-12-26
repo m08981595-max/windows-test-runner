@@ -321,7 +321,7 @@ func appsList() (any, error) {
 	var raw any
 	script := `$apps=@()
 foreach($p in @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*')){
- Get-ItemProperty $p -ErrorAction SilentlyContinue|Where-Object{$_.DisplayName}|ForEach-Object{$apps+=@{name=$_.DisplayName;version=[string]$_.DisplayVersion;publisher=[string]$_.Publisher;size_mb=if($_.EstimatedSize){[math]::Round($_.EstimatedSize/1024,0)}else{0};uninstall=[string]$_.UninstallString;location=[string]$_.InstallLocation}}}}
+ Get-ItemProperty $p -ErrorAction SilentlyContinue|Where-Object{$_.DisplayName}|ForEach-Object{$sz=0;if($_.EstimatedSize){$sz=[math]::Round($_.EstimatedSize/1024,0)};$apps+=@{name=$_.DisplayName;version=[string]$_.DisplayVersion;publisher=[string]$_.Publisher;size_mb=$sz;uninstall=[string]$_.UninstallString;location=[string]$_.InstallLocation}}}}
 @{apps=@($apps|Sort-Object name)}|ConvertTo-Json -Depth 3 -Compress`
 	err := psJSON(script, &raw)
 	if err == nil {
