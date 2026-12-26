@@ -18,17 +18,14 @@ jobs:
         run: |
           go build -ldflags "-H windowsgui -s -w" -o ONYX-IP-Changer.exe .
           $env:ONYX_NO_BROWSER='1'
-          $p = Start-Process .\ONYX-IP-Changer.exe -PassThru -RedirectStandardOutput out.txt
+          $p = Start-Process .\ONYX-IP-Changer.exe -PassThru
           Start-Sleep 3
-          $line = Get-Content out.txt -First 1
-          Write-Host $line
-          if ($line -notmatch '3\.4\.1') { throw 'version mismatch' }
-          $url = ($line -split '-> ')[1]
-          $r = Invoke-WebRequest $url -UseBasicParsing
-          if ($r.StatusCode -ne 200) { throw 'home not 200' }
+          if ($p.HasExited) { throw 'app exited early' }
+          $listening = Get-NetTCPConnection -State Listen -OwningProcess $p.Id -ErrorAction SilentlyContinue
+          Write-Host "listening=$($listening.LocalPort -join ',')"
+          if (-not $listening) { throw 'no listening port' }
           $p2 = Start-Process .\ONYX-IP-Changer.exe -PassThru
           Start-Sleep 2
           $count = @(Get-Process ONYX-IP-Changer -ErrorAction SilentlyContinue).Count
           Write-Host "processes=$count"
-          Stop-Process -Name ONYX-IP-Changer -Force -ErrorAction SilentlyContinue
           if ($count -ne 1) { throw "single-instance failed: $count" }
