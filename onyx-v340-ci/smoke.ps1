@@ -25,7 +25,7 @@ function Post($path, $body) {
 $d = Post '/api/device' @{}; Log "device ok=$($d.ok)"
 $c = Post '/api/cleanup' @{action='scan'}; Log "cleanup ok=$($c.ok) categories=$(@($c.categories).Count)"
 $s = Post '/api/startup' @{action='list'}; Log "startup ok=$($s.ok)"
-$a = Post '/api/apps' @{action='list'}; Log "apps(programs) ok=$($a.ok)"
+$a = Post '/api/apps' @{action='list'}; Log "apps(programs) ok=$($a.ok) error=$($a.error)"
 $st = Post '/api/study' @{action='state'}; Log "study ok=$($st.ok) on=$($st.on)"
 $t = Post '/api/tools' @{action='notes'}; Log "tools ok=$($t.ok) notes=$(@($t.notes).Count)"
 foreach ($pair in @(@('device',$d),@('cleanup',$c),@('startup',$s),@('apps',$a),@('study',$st),@('tools',$t))) {
