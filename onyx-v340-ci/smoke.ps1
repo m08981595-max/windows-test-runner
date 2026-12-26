@@ -4,9 +4,10 @@ $env:ONYX_NO_BROWSER = '1'
 $exe = Join-Path $PWD 'onyx-v340\ONYX-IP-Changer.exe'
 $log = Join-Path $PWD 'smoke-log.txt'
 function Log($m) { $m | Tee-Object -FilePath $log -Append }
-$p1 = Start-Process $exe -PassThru
+Log "exe=$exe exists=$(Test-Path $exe)"
+$p1 = Start-Process $exe -PassThru -RedirectStandardOutput app-out.txt -RedirectStandardError app-err.txt
 Start-Sleep -Seconds 4
-if ($p1.HasExited) { throw "app exited early code=$($p1.ExitCode)" }
+if ($p1.HasExited) { Log "app exited code=$($p1.ExitCode)"; Get-Content app-out.txt,app-err.txt -ErrorAction SilentlyContinue | ForEach-Object { Log $_ }; throw 'app exited early' }
 Log "launch1 pid=$($p1.Id) alive"
 $base = $null
 foreach ($port in 8765..8784) {
