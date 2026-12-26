@@ -20,7 +20,11 @@ jobs:
         working-directory: onyx-v340
         run: go build -ldflags "-H windowsgui" -o ONYX-IP-Changer.exe .
       - name: launch smoke (single instance + section APIs)
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File onyx-v340-ci\smoke.ps1
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File onyx-v340-ci\smoke.ps1
+          $code=$LASTEXITCODE
+          if (Test-Path smoke-log.txt) { Get-Content smoke-log.txt }
+          exit $code
       - name: upload evidence
         if: always()
         uses: actions/upload-artifact@v4
