@@ -1,0 +1,10 @@
+ONYX Task Manager — evidence summary (2026-12-27)
+Spike (InstaBox Linux/Xvfb): Slint 1.19.1 Arabic shaping+bidi OK (spike-slint-arabic.png),
+500-row ListView OK, transparent always-on-top HUD visible (spike-slint-software-hud.png),
+RSS femtovg 197MB vs software renderer 23.5MB -> software renderer chosen.
+Linux workspace tests (InstaBox): cargo test --workspace EXIT=0
+  otm-core 16, otm-hud 19, otm-metrics 1, otm-platform 12, otm-store 14 = 62 passed, 0 failed.
+Linux release build: onyx-task-manager 21,579,432 bytes; idle RSS ~27-28MB (5 pages sampled).
+Windows-gnu cross check (InstaBox): cargo check --workspace --target x86_64-pc-windows-gnu EXIT=0.
+App screenshots (Linux/Xvfb, real data): app-overview-ar.png, app-processes-ar.png.
+GitHub Windows runner = Windows Server 2025 (not Windows 11, not user device): see TEST-REPORT-AR.md.
