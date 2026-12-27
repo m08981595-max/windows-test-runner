@@ -98,28 +98,40 @@ pub fn diagnose(
         DetectedKind::GpuSaturated => ("gpu", Severity::Warning),
     };
     // Average per-process CPU before vs during.
-    let mut agg: HashMap<(u32, String), (f32, usize, f32, usize, u64)> = HashMap::new();
+    #[derive(Default)]
+    struct Agg {
+        cpu_before_sum: f32,
+        before_count: usize,
+        cpu_during_sum: f32,
+        during_count: usize,
+        memory_bytes_max: u64,
+    }
+    let mut agg: HashMap<(u32, String), Agg> = HashMap::new();
     for s in before {
         for p in &s.top {
             let e = agg.entry((p.pid, p.name.clone())).or_default();
-            e.0 += p.cpu_percent;
-            e.1 += 1;
+            e.cpu_before_sum += p.cpu_percent;
+            e.before_count += 1;
         }
     }
     for s in during {
         for p in &s.top {
             let e = agg.entry((p.pid, p.name.clone())).or_default();
-            e.2 += p.cpu_percent;
-            e.3 += 1;
-            e.4 = e.4.max(p.memory_bytes);
+            e.cpu_during_sum += p.cpu_percent;
+            e.during_count += 1;
+            e.memory_bytes_max = e.memory_bytes_max.max(p.memory_bytes);
         }
     }
     let mut contributors: Vec<Contributor> = agg
         .into_iter()
-        .filter(|(_, v)| v.3 > 0)
+        .filter(|(_, v)| v.during_count > 0)
         .map(|((pid, name), v)| {
-            let before_avg = if v.1 > 0 { v.0 / v.1 as f32 } else { 0.0 };
-            let during_avg = v.2 / v.3 as f32;
+            let before_avg = if v.before_count > 0 {
+                v.cpu_before_sum / v.before_count as f32
+            } else {
+                0.0
+            };
+            let during_avg = v.cpu_during_sum / v.during_count as f32;
             let link = if during_avg > before_avg * 1.5 + 5.0 {
                 "rose_with_problem"
             } else if before_avg > 20.0 {
@@ -132,7 +144,7 @@ pub fn diagnose(
                 name,
                 cpu_before_percent: before_avg,
                 cpu_during_percent: during_avg,
-                memory_bytes: v.4,
+                memory_bytes: v.memory_bytes_max,
                 temporal_link: link.to_string(),
             }
         })

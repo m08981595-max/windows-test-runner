@@ -1,7 +1,8 @@
-// ONYX Task Manager — Dark Graphite + Electric Cyan.
+// ONYX Task Manager — Dark Graphite + Electric Cyan (Rawy UI spec).
 // Arabic RTL is mirrored explicitly (Slint has no automatic layout
-// mirroring): sidebar side, text alignment and row order follow `rtl`.
-import { ListView, Button, CheckBox, ScrollView } from "std-widgets.slint";
+// mirroring): sidebar side, column order and alignment follow `rtl`.
+// Numbers/paths stay LTR inside their cells (bidi isolates from i18n).
+import { ListView } from "std-widgets.slint";
 import "../assets/NotoKufiArabic-Regular.ttf";
 import "../assets/NotoKufiArabic-Bold.ttf";
 
@@ -10,73 +11,197 @@ export struct Row {
     id: int, warn: bool, selected: bool,
 }
 export struct NavItem { label: string, page: int }
+export struct PerfItem {
+    label: string, value: string, sub: string, spark: string,
+    selected: bool, idx: int, available: bool,
+}
+export struct ChipItem { label: string, on: bool, idx: int }
+export struct DetailRow {
+    c0: string, c1: string, c2: string, c3: string, c4: string,
+    c5: string, c6: string, c7: string, c8: string, c9: string,
+    id: int, selected: bool, warn: bool,
+    cpu-heat: float, mem-heat: float, cpu-slot: int, mem-slot: int,
+}
 
 global Theme {
-    out property <color> bg: #14171c;
-    out property <color> panel: #1c2129;
-    out property <color> panel2: #232a34;
-    out property <color> line: #2e3742;
-    out property <color> text: #e9f4f7;
-    out property <color> muted: #93a7b2;
-    out property <color> cyan: #2fd4f2;
-    out property <color> warn: #ffb020;
-    out property <color> err: #ff5a5a;
-    out property <color> ok: #4ade80;
+    out property <color> bg: #0b0f14;
+    out property <color> surface: #121922;
+    out property <color> raised: #182231;
+    out property <color> line: #243244;
+    out property <color> text: #e8f1f8;
+    out property <color> muted: #a7bccb;
+    out property <color> faint: #7e93a6;
+    out property <color> cyan: #22d3ee;
+    out property <color> cyan-dim: #12303a;
+    out property <color> green: #34d399;
+    out property <color> warn: #fbbf24;
+    out property <color> err: #f87171;
+}
+
+// Heat-map cell colours (Rawy spec): <1 transparent, 1-10 faint cyan,
+// 10-30 amber, >30 red. Values arrive as formatted text from main.rs /
+// pages.rs, so parse them here (strip bidi isolates and units).
+global Heat {
+    public pure function clean(text: string) -> string {
+        return text.replace-all("\u{2066}", "").replace-all("\u{2069}", "");
+    }
+    public pure function cpu-color(text: string) -> color {
+        let v = Heat.clean(text).replace-all("%", "").to-float();
+        return v >= 30 ? #5a2323 : v >= 10 ? #4a3a14 : v >= 1 ? #12303a : transparent;
+    }
+    public pure function bytes-mb(text: string) -> float {
+        let t = Heat.clean(text);
+        let n = t.replace-all(" GB/s", "").replace-all(" MB/s", "")
+                 .replace-all(" KB/s", "").replace-all(" B/s", "")
+                 .replace-all(" GB", "").replace-all(" MB", "")
+                 .replace-all(" KB", "").replace-all(" B", "").to-float();
+        return t.ends-with("GB") || t.ends-with("GB/s") ? n * 1024
+             : t.ends-with("KB") || t.ends-with("KB/s") ? n / 1024
+             : t.ends-with("MB") || t.ends-with("MB/s") ? n
+             : n / 1048576;
+    }
+    public pure function mem-color(text: string) -> color {
+        let mb = Heat.bytes-mb(text);
+        return mb >= 600 ? #5a2323 : mb >= 150 ? #4a3a14 : mb >= 25 ? #12303a : transparent;
+    }
+    public pure function disk-color(text: string) -> color {
+        let mb = Heat.bytes-mb(text);
+        return mb >= 10 ? #5a2323 : mb >= 1 ? #4a3a14 : mb >= 0.05 ? #12303a : transparent;
+    }
+    public pure function heat-color(v: float) -> color {
+        return v >= 30 ? #5a2323 : v >= 10 ? #4a3a14 : v >= 1 ? #12303a : transparent;
+    }
+    // Plain-language replacement for known raw platform reasons that
+    // main.rs passes through (overview GPU detail, process details,
+    // status line, HUD state). Technical code stays as a small suffix.
+    public pure function humanize(text: string, rtl: bool) -> string {
+        return text
+            .replace-all("list_gpus requires Windows; this build is not running on Windows",
+                rtl ? "متاح على Windows فقط — هذه النسخة تعمل على نظام آخر. (list_gpus)"
+                    : "Available on Windows only — this build runs on another OS. (list_gpus)")
+            .replace-all("verify_signature requires Windows; this build is not running on Windows",
+                rtl ? "فحص التوقيع متاح على Windows فقط. (verify_signature)"
+                    : "Signature check is available on Windows only. (verify_signature)")
+            .replace-all("not sampled yet",
+                rtl ? "جارٍ جمع أول قراءة…" : "Collecting the first reading…")
+            .replace-all("game_not_detected",
+                rtl ? "لا لعبة مكتشفة بعد" : "No game detected yet")
+            .replace-all("presentmon_missing",
+                rtl ? "أداة القياس PresentMon غير موجودة" : "PresentMon measurement tool is missing")
+            .replace-all("permission_required",
+                rtl ? "يحتاج صلاحيات أعلى للقياس" : "Measurement needs higher permissions");
+    }
 }
 
 component Txt inherits Text {
     in property <bool> rtl: true;
     color: Theme.text;
     font-family: "Noto Kufi Arabic";
+    font-size: 13px;
     horizontal-alignment: rtl ? right : left;
     wrap: word-wrap;
 }
 
-component Card inherits Rectangle {
+component NavIcon inherits Path {
+    in property <int> kind: 0;
+    in property <color> tint: Theme.muted;
+    width: 18px;
+    height: 18px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    fit: fill;
+    stroke: root.tint;
+    stroke-width: 1.7px;
+    fill: transparent;
+    commands:
+        root.kind == 0 ? "M4 11 L12 4 L20 11 M6 9.5 L6 20 L18 20 L18 9.5 M10 20 L10 14 L14 14 L14 20"
+        : root.kind == 1 ? "M8.5 6 L20 6 M8.5 12 L20 12 M8.5 18 L20 18 M4 6 L4.2 6 M4 12 L4.2 12 M4 18 L4.2 18"
+        : root.kind == 2 ? "M4 4 L4 20 L20 20 M7 16 L11 10 L14 13 L19 6"
+        : root.kind == 3 ? "M12 3.5 A8.5 8.5 0 1 0 12 20.5 A8.5 8.5 0 1 0 12 3.5 M12 7.5 L12 12 L15.5 14"
+        : root.kind == 4 ? "M12 3 L12 11 M6.4 6.6 A8 8 0 1 0 17.6 6.6"
+        : root.kind == 5 ? "M9 11 A3.5 3.5 0 1 0 9 4 A3.5 3.5 0 1 0 9 11 M3 20 C3 16.2 5.8 14.5 9 14.5 C12.2 14.5 15 16.2 15 20 M16.2 5.2 A3 3 0 0 1 16.2 11.2 M18 14.8 C19.8 15.6 21 17.6 21 20"
+        : root.kind == 6 ? "M12 15 A3 3 0 1 0 12 9 A3 3 0 1 0 12 15 M12 2.8 L12 6 M12 18 L12 21.2 M2.8 12 L6 12 M18 12 L21.2 12 M5.2 5.2 L7.4 7.4 M16.6 16.6 L18.8 18.8 M18.8 5.2 L16.6 7.4 M7.4 16.6 L5.2 18.8"
+        : root.kind == 7 ? "M3.5 7 L20.5 7 L20.5 17 L3.5 17 Z M12 9.8 L12 14.2 M9.8 12 L14.2 12 M6 4.5 L6 7 M18 4.5 L18 7"
+        : root.kind == 8 ? "M12 3 L19 5.5 L19 11 C19 16 16 19.5 12 21 C8 19.5 5 16 5 11 L5 5.5 Z M9 12 L11.2 14.2 L15.5 9.5"
+        : root.kind == 9 ? "M12 4 L21 20 L3 20 Z M12 10 L12 15 M12 17.7 L12.2 17.7"
+        : "M5 7 L19 7 M5 12 L19 12 M5 17 L19 17 M9 5.6 A1.4 1.4 0 1 0 9 8.4 A1.4 1.4 0 1 0 9 5.6 M15 10.6 A1.4 1.4 0 1 0 15 13.4 A1.4 1.4 0 1 0 15 10.6 M7 15.6 A1.4 1.4 0 1 0 7 18.4 A1.4 1.4 0 1 0 7 15.6";
+}
+
+component KpiCard inherits Rectangle {
     in property <string> title;
     in property <string> value;
     in property <string> detail;
     in property <bool> rtl: true;
-    background: Theme.panel;
-    border-radius: 12px;
+    in property <float> frac: -1; // 0..1 usage bar, -1 hides it
+    in property <length> value-size: 21px;
+    background: Theme.surface;
+    border-radius: 8px;
     border-width: 1px;
     border-color: Theme.line;
-    min-height: 104px;
+    height: 142px;
+    clip: true;
+    min-width: 0px;
     VerticalLayout {
-        padding: 14px;
-        spacing: 4px;
-        Txt { text: root.title; rtl: root.rtl; color: Theme.muted; font-size: 13px; }
-        Txt { text: root.value; rtl: root.rtl; color: Theme.cyan; font-size: 28px; font-weight: 700; }
-        Txt { text: root.detail; rtl: root.rtl; color: Theme.muted; font-size: 12px; }
+        padding: 9px;
+        spacing: 2px;
+        Txt { text: root.title; rtl: root.rtl; color: Theme.muted; font-size: 12px; }
+        Txt {
+            text: root.value; rtl: root.rtl; color: Theme.cyan;
+            font-size: root.value-size; font-weight: 700;
+            wrap: no-wrap; overflow: elide;
+        }
+        if root.frac >= 0: Rectangle {
+            height: 4px; border-radius: 2px; background: Theme.raised;
+            Rectangle {
+                x: root.rtl ? parent.width * (1 - min(max(root.frac, 0), 1)) : 0px;
+                width: parent.width * min(max(root.frac, 0), 1);
+                height: parent.height; border-radius: 2.5px;
+                background: root.frac >= 0.9 ? Theme.err : root.frac >= 0.7 ? Theme.warn : Theme.cyan;
+            }
+        }
+        Txt {
+            // Two full lines reserved: detail text is written short
+            // enough to fit them, never elided mid-sentence.
+            // No overflow:elide here — in Slint that forces a single
+            // truncated line and would hide the second detail line.
+            text: root.detail; rtl: root.rtl; color: Theme.muted; font-size: 11px;
+            wrap: word-wrap; height: 42px; min-width: 0px;
+        }
     }
 }
-
 
 component DarkInput inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
+    in property <bool> rtl: true;
     callback edited(string);
-    height: 38px;
-    background: #10131a;
-    border-radius: 8px;
+    height: 36px;
+    min-width: 180px;
+    background: #0d131c;
+    border-radius: 6px;
     border-width: 1px;
     border-color: input.has-focus ? Theme.cyan : Theme.line;
     if root.text == "": Text {
         text: root.placeholder;
-        color: Theme.muted;
+        color: Theme.faint;
         font-family: "Noto Kufi Arabic";
         font-size: 13px;
         x: 10px;
+        width: parent.width - 20px;
+        horizontal-alignment: root.rtl ? right : left;
         vertical-alignment: center;
+        overflow: elide;
     }
     input := TextInput {
         text <=> root.text;
         color: Theme.text;
         font-family: "Noto Kufi Arabic";
-        font-size: 14px;
+        font-size: 13.5px;
         x: 10px;
         width: parent.width - 20px;
+        height: parent.height;
+        horizontal-alignment: root.rtl ? right : left;
         vertical-alignment: center;
+        single-line: true;
         edited => { root.edited(self.text); }
     }
 }
@@ -84,58 +209,500 @@ component DarkInput inherits Rectangle {
 component ActionButton inherits Rectangle {
     in property <string> label;
     in property <bool> danger: false;
+    in property <bool> primary: false;
     in property <bool> enabled-btn: true;
     callback clicked();
-    height: 36px;
-    min-width: 110px;
-    border-radius: 8px;
-    background: !root.enabled-btn ? #262c35 : (touch.has-hover ? (root.danger ? #5a2323 : #274b57) : Theme.panel2);
+    height: 34px;
+    min-width: 92px;
+    border-radius: 6px;
+    background: !root.enabled-btn ? Theme.surface
+        : root.primary ? (touch.has-hover ? #0e4a5c : Theme.cyan-dim)
+        : root.danger ? (touch.has-hover ? #5a2323 : #3a1d22)
+        : (touch.has-hover ? Theme.raised : Theme.surface);
     border-width: 1px;
-    border-color: root.danger ? Theme.err : Theme.line;
-    opacity: root.enabled-btn ? 1.0 : 0.55;
+    border-color: !root.enabled-btn ? Theme.line
+        : root.primary ? Theme.cyan
+        : root.danger ? Theme.err : Theme.line;
     Text {
         text: root.label;
-        color: root.danger ? #ffb3b3 : Theme.text;
+        color: !root.enabled-btn ? #5f7284
+            : root.danger ? #ffb3b3 : root.primary ? Theme.cyan : Theme.text;
         font-family: "Noto Kufi Arabic";
         font-size: 13px;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
+        x: 8px; width: parent.width - 16px;
     }
     touch := TouchArea {
         enabled: root.enabled-btn;
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+component DarkCheck inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> checked: false;
+    in property <bool> rtl: true;
+    callback toggled(bool);
+    height: 36px;
+    min-width: 150px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: 8px;
+        alignment: root.rtl ? end : start;
+        if !root.rtl: Rectangle {
+            width: 18px; height: 18px; y: 9px; border-radius: 4px;
+            background: root.checked ? Theme.cyan-dim : #0d131c;
+            border-width: 1px;
+            border-color: root.checked ? Theme.cyan : Theme.line;
+            Text {
+                text: root.checked ? "✓" : "";
+                color: Theme.cyan; font-size: 13px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        Txt {
+            text: root.label; rtl: root.rtl; font-size: 13px;
+            vertical-alignment: center; wrap: no-wrap;
+        }
+        if root.rtl: Rectangle {
+            width: 18px; height: 18px; y: 9px; border-radius: 4px;
+            background: root.checked ? Theme.cyan-dim : #0d131c;
+            border-width: 1px;
+            border-color: root.checked ? Theme.cyan : Theme.line;
+            Text {
+                text: root.checked ? "✓" : "";
+                color: Theme.cyan; font-size: 13px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: false;
+    callback clicked();
+    height: 28px;
+    min-width: 78px;
+    border-radius: 14px;
+    background: root.on ? Theme.cyan-dim : (touch.has-hover ? Theme.raised : Theme.surface);
+    border-width: 1px;
+    border-color: root.on ? Theme.cyan : Theme.line;
+    Text {
+        text: (root.on ? "✓ " : "") + root.label;
+        color: root.on ? Theme.cyan : Theme.muted;
+        font-family: "Noto Kufi Arabic";
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        x: 6px; width: parent.width - 12px;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// One table cell. `heat` paints the cell background (transparent = none).
+// The heat block is inset 1px with a column separator so adjacent hot
+// cells (CPU + memory) read as two cells, never one merged slab.
+component Cell inherits Rectangle {
+    in property <string> text;
+    in property <bool> rtl: true;
+    in property <color> heat: transparent;
+    in property <color> tint: Theme.text;
+    in property <bool> bold: false;
+    background: transparent;
+    Rectangle {
+        x: 1px; y: 1px;
+        width: parent.width - 2px; height: parent.height - 2px;
+        border-radius: 3px;
+        background: root.heat;
+    }
+    Rectangle {
+        x: root.rtl ? 0px : parent.width - 1px;
+        width: 1px; height: parent.height;
+        background: #1c2836;
+    }
+    Txt {
+        text: root.text; rtl: root.rtl; color: root.tint;
+        font-size: 12.5px; font-weight: root.bold ? 700 : 400;
+        vertical-alignment: center; wrap: no-wrap; overflow: elide;
+        x: 8px; width: parent.width - 16px; height: parent.height;
     }
 }
 
 component DataRow inherits Rectangle {
     in property <Row> data;
     in property <bool> rtl: true;
+    in property <int> idx: 0;
+    in property <bool> heat-mode: false;
     callback picked(int);
-    height: 34px;
-    background: root.data.selected ? #274b57 : (touch.has-hover ? Theme.panel2 : Theme.panel);
-    border-radius: 6px;
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 12px;
-        Txt { text: root.rtl ? root.data.f : root.data.a; rtl: root.rtl; width: 300px; font-size: 13px; vertical-alignment: center; overflow: elide; color: root.data.warn ? Theme.warn : Theme.text; }
-        Txt { text: root.rtl ? root.data.e : root.data.b; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.muted; }
-        Txt { text: root.rtl ? root.data.d : root.data.c; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.cyan; }
-        Txt { text: root.rtl ? root.data.c : root.data.d; rtl: root.rtl; width: 130px; font-size: 13px; vertical-alignment: center; }
-        Txt { text: root.rtl ? root.data.b : root.data.e; rtl: root.rtl; width: 150px; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; }
-        Txt { text: root.rtl ? root.data.a : root.data.f; rtl: root.rtl; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; horizontal-stretch: 1; }
+    // Group header rows (id < 0) are inserted by main.rs grouping;
+    // rendered as a section band. See REDESIGN-NOTES.
+    property <bool> is-group: root.data.id < 0;
+    height: root.is-group ? 30px : 28px;
+    background: root.is-group ? Theme.raised
+        : root.data.selected ? Theme.cyan-dim
+        : touch.has-hover ? Theme.raised
+        : mod(root.idx, 2) == 1 ? #10161f : Theme.surface;
+    if root.data.selected && !root.is-group: Rectangle {
+        x: root.rtl ? parent.width - 3px : 0px;
+        width: 3px; height: parent.height; background: Theme.cyan;
     }
-    touch := TouchArea { clicked => { root.picked(root.data.id); } }
+    if root.is-group: HorizontalLayout {
+        padding-left: 10px; padding-right: 10px; spacing: 8px;
+        alignment: root.rtl ? end : start;
+        Txt {
+            // main.rs prefixes the fold arrow (▾ open / ▸·◂ folded).
+            text: root.data.a;
+            rtl: root.rtl; font-size: 13px; font-weight: 700; color: Theme.cyan;
+            vertical-alignment: center; wrap: no-wrap;
+        }
+        Txt {
+            text: root.data.b; rtl: root.rtl; font-size: 12px; color: Theme.muted;
+            vertical-alignment: center; wrap: no-wrap;
+        }
+    }
+    if !root.is-group: HorizontalLayout {
+        // LTR order a..f; RTL displays f..a so `a` sits at the right.
+        Cell {
+            text: root.rtl ? root.data.f : root.data.a; rtl: root.rtl;
+            horizontal-stretch: root.rtl ? 0 : 1;
+            min-width: root.rtl ? 122px : 240px;
+            tint: root.data.warn && !root.rtl ? Theme.warn : Theme.text;
+        }
+        Cell {
+            text: root.rtl ? root.data.e : root.data.b; rtl: root.rtl; width: 96px;
+            heat: root.heat-mode && root.rtl ? Heat.disk-color(root.data.e) : transparent;
+            tint: Theme.muted;
+        }
+        Cell {
+            text: root.rtl ? root.data.d : root.data.c; rtl: root.rtl; width: 96px;
+            heat: root.heat-mode ? (root.rtl ? Heat.mem-color(root.data.d) : Heat.cpu-color(root.data.c)) : transparent;
+        }
+        Cell {
+            text: root.rtl ? root.data.c : root.data.d; rtl: root.rtl; width: 112px;
+            heat: root.heat-mode ? (root.rtl ? Heat.cpu-color(root.data.c) : Heat.mem-color(root.data.d)) : transparent;
+        }
+        Cell {
+            text: root.rtl ? root.data.b : root.data.e; rtl: root.rtl; width: 96px;
+            heat: root.heat-mode && !root.rtl ? Heat.disk-color(root.data.e) : transparent;
+            tint: Theme.muted;
+        }
+        Cell {
+            text: root.rtl ? root.data.a : root.data.f; rtl: root.rtl;
+            horizontal-stretch: root.rtl ? 1 : 0;
+            min-width: root.rtl ? 240px : 122px;
+            tint: root.data.warn && root.rtl ? Theme.warn : Theme.text;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.data.id); }
+    }
 }
 
 component RowList inherits ListView {
     in property <[Row]> rows;
     in property <bool> rtl: true;
+    in property <bool> heat-mode: false;
     callback picked(int);
-    for item in root.rows: DataRow {
+    for item[i] in root.rows: DataRow {
         data: item;
+        idx: i;
         rtl: root.rtl;
+        heat-mode: root.heat-mode;
         picked(id) => { root.picked(id); }
+    }
+}
+
+// Column header aligned with DataRow widths. Sortable columns report
+// their field index (0=a … 5=f) through `sort`.
+component HeaderCell inherits Rectangle {
+    in property <string> label;
+    in property <string> total: "";
+    in property <bool> rtl: true;
+    in property <bool> sortable: false;
+    in property <bool> sorted: false;
+    callback sort();
+    background: touch.has-hover && root.sortable ? Theme.raised : transparent;
+    VerticalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: 0px;
+        alignment: center;
+        Txt {
+            text: root.label + (root.sorted ? " ▾" : "");
+            rtl: root.rtl; font-size: 12px; font-weight: 700;
+            color: root.sorted ? Theme.cyan : Theme.muted;
+            wrap: no-wrap; overflow: elide;
+        }
+        if root.total != "": Txt {
+            text: root.total; rtl: root.rtl; font-size: 12.5px; font-weight: 700;
+            color: Theme.text; wrap: no-wrap; overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.sortable;
+        mouse-cursor: pointer;
+        clicked => { root.sort(); }
+    }
+}
+
+component HeaderRow inherits Rectangle {
+    in property <[string]> labels; // a..f
+    in property <bool> rtl: true;
+    in property <int> sort-field: -1;
+    in property <string> total-c: "";
+    in property <string> total-d: "";
+    in property <string> total-e: "";
+    callback sort(int);
+    height: (root.total-c != "" || root.total-d != "" || root.total-e != "") ? 44px : 32px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 6px;
+    HorizontalLayout {
+        HeaderCell {
+            label: root.labels.length > (root.rtl ? 5 : 0) ? root.labels[root.rtl ? 5 : 0] : "";
+            rtl: root.rtl; sortable: !root.rtl; sorted: root.sort-field == 0;
+            horizontal-stretch: root.rtl ? 0 : 1;
+            min-width: root.rtl ? 122px : 240px;
+            sort => { root.sort(0); }
+        }
+        HeaderCell {
+            label: root.labels.length > (root.rtl ? 4 : 1) ? root.labels[root.rtl ? 4 : 1] : "";
+            total: root.rtl ? root.total-e : "";
+            rtl: root.rtl; sortable: root.rtl; sorted: root.sort-field == 4;
+            width: 96px; sort => { root.sort(4); }
+        }
+        HeaderCell {
+            label: root.labels.length > (root.rtl ? 3 : 2) ? root.labels[root.rtl ? 3 : 2] : "";
+            total: root.rtl ? root.total-d : root.total-c;
+            rtl: root.rtl; sortable: true; sorted: root.sort-field == (root.rtl ? 3 : 2);
+            width: 96px; sort => { root.sort(root.rtl ? 3 : 2); }
+        }
+        HeaderCell {
+            label: root.labels.length > (root.rtl ? 2 : 3) ? root.labels[root.rtl ? 2 : 3] : "";
+            total: root.rtl ? root.total-c : root.total-d;
+            rtl: root.rtl; sortable: true; sorted: root.sort-field == (root.rtl ? 2 : 3);
+            width: 112px; sort => { root.sort(root.rtl ? 2 : 3); }
+        }
+        HeaderCell {
+            label: root.labels.length > (root.rtl ? 1 : 4) ? root.labels[root.rtl ? 1 : 4] : "";
+            total: root.rtl ? "" : root.total-e;
+            rtl: root.rtl; sortable: !root.rtl; sorted: root.sort-field == 4;
+            width: 96px; sort => { root.sort(4); }
+        }
+        HeaderCell {
+            label: root.labels.length > (root.rtl ? 0 : 5) ? root.labels[root.rtl ? 0 : 5] : "";
+            rtl: root.rtl; sortable: root.rtl; sorted: root.sort-field == 0;
+            horizontal-stretch: root.rtl ? 1 : 0;
+            min-width: root.rtl ? 240px : 122px;
+            sort => { root.sort(0); }
+        }
+    }
+}
+
+// Line chart with axis labels, gridlines, area fill and current/min/max
+// stats. Commands are in a 100x40 viewbox, stretched to fit (fit: fill)
+// so the line always spans the card — the old "lost line" bug.
+component ChartCard inherits Rectangle {
+    in property <string> title;
+    in property <string> stats: "";
+    in property <string> commands;
+    in property <string> commands2: "";
+    in property <string> empty-text: "";
+    in property <string> empty-detail: "";
+    in property <bool> rtl: true;
+    background: Theme.surface;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            if root.rtl: Txt {
+                text: root.stats; rtl: true; font-size: 12.5px; color: Theme.cyan;
+                wrap: no-wrap; overflow: elide;
+            }
+            Txt {
+                text: root.title; rtl: root.rtl; font-size: 15px; font-weight: 700;
+                horizontal-stretch: 1; wrap: no-wrap; overflow: elide;
+            }
+            if !root.rtl: Txt {
+                text: root.stats; rtl: false; font-size: 12.5px; color: Theme.cyan;
+                wrap: no-wrap; overflow: elide;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 48px;
+            // gridlines at 100 / 50 / 0
+            Rectangle { y: 0px; height: 1px; width: parent.width; background: Theme.line; }
+            Rectangle { y: parent.height / 2; height: 1px; width: parent.width; background: #1a2432; }
+            Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
+            // "now" edge: the newest sample sits here; a short history
+            // honestly occupies only the right share of the axis.
+            Rectangle {
+                x: parent.width - 45px; y: 0px;
+                width: 1px; height: parent.height; background: #2b4a5a;
+            }
+            Text {
+                text: "100%"; color: Theme.faint; font-size: 10.5px;
+                font-family: "Noto Kufi Arabic";
+                x: root.rtl ? parent.width - 38px : 2px; y: 2px;
+            }
+            Text {
+                text: "50%"; color: Theme.faint; font-size: 10.5px;
+                font-family: "Noto Kufi Arabic";
+                x: root.rtl ? parent.width - 32px : 2px; y: parent.height / 2 - 14px;
+            }
+            Text {
+                text: "0%"; color: Theme.faint; font-size: 10.5px;
+                font-family: "Noto Kufi Arabic";
+                x: root.rtl ? parent.width - 26px : 2px; y: parent.height - 16px;
+            }
+            if root.commands != "": Path {
+                x: 44px; y: 4px;
+                width: parent.width - 88px; height: parent.height - 8px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                fit: fill;
+                fill: #22d3ee2e;
+                commands: root.commands;
+            }
+            if root.commands != "": Path {
+                x: 44px; y: 4px;
+                width: parent.width - 88px; height: parent.height - 8px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                fit: fill;
+                stroke: Theme.cyan; stroke-width: 2px; fill: transparent;
+                commands: root.commands;
+            }
+            if root.commands2 != "": Path {
+                x: 44px; y: 4px;
+                width: parent.width - 88px; height: parent.height - 8px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                fit: fill;
+                stroke: Theme.green; stroke-width: 1.6px; fill: transparent;
+                commands: root.commands2;
+            }
+            if root.commands == "": VerticalLayout {
+                alignment: center; spacing: 4px;
+                Txt {
+                    text: root.empty-text; rtl: root.rtl; font-size: 14px;
+                    color: Theme.muted; horizontal-alignment: center;
+                }
+                if root.empty-detail != "": Txt {
+                    text: root.empty-detail; rtl: root.rtl; font-size: 11px;
+                    color: Theme.faint; horizontal-alignment: center;
+                }
+            }
+        }
+        HorizontalLayout {
+            Txt {
+                text: root.rtl ? "قبل 60 ثانية" : "60 seconds ago";
+                rtl: false; font-size: 11px; color: Theme.faint;
+                horizontal-stretch: 1;
+            }
+            Txt {
+                text: root.rtl ? "الآن" : "now";
+                rtl: true; font-size: 11px; color: Theme.faint;
+            }
+        }
+    }
+}
+
+component EmptyCard inherits Rectangle {
+    in property <string> text;
+    in property <bool> rtl: true;
+    background: Theme.surface;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.line;
+    min-height: 92px;
+    VerticalLayout {
+        padding: 16px; spacing: 8px; alignment: center;
+        Text {
+            text: "○"; color: Theme.cyan; font-size: 30px;
+            horizontal-alignment: center;
+        }
+        Txt {
+            text: root.text; rtl: root.rtl; font-size: 14px; color: Theme.muted;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component Segmented inherits Rectangle {
+    in property <string> left-label;
+    in property <string> right-label;
+    in property <bool> right-on: false;
+    in property <bool> rtl: true;
+    callback picked(bool); // true = right segment (Details)
+    width: 240px; height: 36px;
+    border-radius: 8px;
+    background: Theme.surface;
+    border-width: 1px; border-color: Theme.line;
+    HorizontalLayout {
+        padding: 3px; spacing: 3px;
+        Rectangle {
+            border-radius: 6px;
+            background: !root.right-on ? Theme.cyan-dim : (t1.has-hover ? Theme.raised : transparent);
+            Text {
+                text: root.left-label; color: !root.right-on ? Theme.cyan : Theme.muted;
+                font-family: "Noto Kufi Arabic"; font-size: 13px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            t1 := TouchArea { mouse-cursor: pointer; clicked => { root.picked(false); } }
+        }
+        Rectangle {
+            border-radius: 6px;
+            background: root.right-on ? Theme.cyan-dim : (t2.has-hover ? Theme.raised : transparent);
+            Text {
+                text: root.right-label; color: root.right-on ? Theme.cyan : Theme.muted;
+                font-family: "Noto Kufi Arabic"; font-size: 13px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            t2 := TouchArea { mouse-cursor: pointer; clicked => { root.picked(true); } }
+        }
+    }
+}
+
+component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <string> btn-label;
+    in property <bool> danger: false;
+    in property <bool> rtl: true;
+    callback clicked();
+    min-height: 82px;
+    background: Theme.surface; border-radius: 8px;
+    border-width: 1px; border-color: Theme.line;
+    HorizontalLayout {
+        padding: 14px; spacing: 14px;
+        if root.rtl: ActionButton {
+            label: root.btn-label; danger: root.danger;
+            width: 170px;
+            clicked => { root.clicked(); }
+        }
+        VerticalLayout {
+            spacing: 3px; horizontal-stretch: 1; alignment: center;
+            Txt { text: root.title; rtl: root.rtl; font-size: 14px; font-weight: 700; }
+            Txt { text: root.desc; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
+        }
+        if !root.rtl: ActionButton {
+            label: root.btn-label; danger: root.danger;
+            width: 170px;
+            clicked => { root.clicked(); }
+        }
     }
 }
 
@@ -143,8 +710,8 @@ export component AppWindow inherits Window {
     title: "ONYX Task Manager";
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 980px;
-    min-height: 640px;
+    min-width: 760px;
+    min-height: 600px;
     background: Theme.bg;
     default-font-family: "Noto Kufi Arabic";
 
@@ -161,15 +728,18 @@ export component AppWindow inherits Window {
     in property <string> ov-ram-value; in property <string> ov-ram-detail;
     in property <string> ov-gpu-value; in property <string> ov-gpu-detail;
     in property <string> ov-net-value; in property <string> ov-net-detail;
-    in property <string> ov-disk-detail; in property <string> ov-fps-detail;
+    in property <string> ov-disk-value: ""; in property <string> ov-disk-detail;
+    in property <string> ov-fps-detail;
     in property <string> spark-cpu;
+    in property <string> spark-ram: "";
+    in property <string> spark-stats: "";
     in property <[Row]> ov-top-rows;
     in property <string> ov-alerts;
     in property <string> lbl-overview; in property <string> lbl-cpu; in property <string> lbl-ram;
     in property <string> lbl-gpu; in property <string> lbl-network; in property <string> lbl-top;
     in property <string> lbl-alerts; in property <string> lbl-source;
 
-    // Processes
+    // Processes (+ Details view inside the same page)
     in-out property <string> proc-search: "";
     in property <[Row]> proc-rows;
     in property <string> proc-header;
@@ -178,6 +748,9 @@ export component AppWindow inherits Window {
     in property <string> proc-details;
     in property <bool> has-selection: false;
     in property <bool> selection-protected: false;
+    in property <string> proc-total-cpu: "";
+    in property <string> proc-total-mem: "";
+    in property <string> proc-total-disk: "";
     callback proc-search-changed(string);
     callback proc-picked(int);
     callback proc-sort(int);
@@ -189,12 +762,24 @@ export component AppWindow inherits Window {
     in property <string> lbl-launch; in-out property <string> launch-path: "";
     in property <string> lbl-tree; in-out property <bool> tree-mode: false;
     callback tree-toggled(bool);
+    in-out property <bool> details-mode: false;
+    in-out property <int> proc-sort-field: 2;
+    in property <[DetailRow]> details-rows;
+    in property <[string]> details-headers;
+    in property <[ChipItem]> details-columns;
+    in property <[ChipItem]> details-columns-2;
+    in property <int> details-col-count: 8;
+    in property <int> details-sort-slot: 5;
+    in property <bool> details-sort-asc: false;
+    in property <string> details-status: "";
+    in property <string> details-count: "";
 
-    // Generic list pages (performance/applications/startup/users/services/rules/problems)
+    // Generic list pages (applications/startup/users/services/rules/problems)
     in property <string> page-title;
     in property <string> page-intro;
     in property <string> page-body;
     in property <[Row]> page-rows;
+    in property <[string]> page-headers;
     in property <string> page-empty;
     callback page-picked(int);
     in property <[string]> page-actions;
@@ -205,8 +790,25 @@ export component AppWindow inherits Window {
     in property <string> page-input2-label;
     callback page-input-changed(string, string);
 
+    // Performance page
+    in property <[PerfItem]> perf-items;
+    in property <string> perf-title: "";
+    in property <string> perf-subtitle: "";
+    in property <string> perf-chart: "";
+    in property <string> perf-chart-stats: "";
+    in property <string> perf-empty: "";
+    in property <string> perf-empty-detail: "";
+    in property <[string]> perf-details;
+    in property <[Row]> perf-rows;
+    in property <[string]> perf-headers;
+
+    // HUD page preview
+    in property <string> hud-preview-line: "";
+    in property <string> hud-preview-sub: "";
+
     // Settings
     in property <string> settings-body;
+    in property <string> refresh-label: "1s";
     callback settings-action(string);
 
     // Confirm dialog
@@ -217,37 +819,97 @@ export component AppWindow inherits Window {
     callback confirm-yes();
     callback confirm-no();
 
-    property <length> sidebar-w: 216px;
+    property <bool> collapsed: root.width < 900px;
+    property <length> sidebar-w: root.collapsed ? 56px : 208px;
 
-    // Sidebar (mirrored by rtl)
+    // Sidebar (mirrored by rtl; collapses to icons under 900px)
     Rectangle {
         x: root.rtl ? parent.width - root.sidebar-w : 0px;
         width: root.sidebar-w;
         height: parent.height;
-        background: Theme.panel;
+        background: Theme.surface;
+        Rectangle {
+            x: root.rtl ? 0px : parent.width - 1px;
+            width: 1px; height: parent.height; background: Theme.line;
+        }
         VerticalLayout {
-            padding: 14px;
-            spacing: 6px;
-            Txt { text: "ONYX"; rtl: root.rtl; font-size: 26px; font-weight: 700; color: Theme.cyan; }
-            Txt { text: root.lbl-overview; rtl: root.rtl; font-size: 12px; color: Theme.muted; }
-            Rectangle { height: 10px; }
-            for item in root.nav: Rectangle {
-                height: 40px;
-                border-radius: 9px;
-                background: root.page == item.page ? #274b57 : (nav-touch.has-hover ? Theme.panel2 : transparent);
-                Txt {
-                    text: item.label;
-                    rtl: root.rtl;
-                    font-size: 15px;
-                    x: 12px;
-                    width: parent.width - 24px;
-                    vertical-alignment: center;
-                    color: root.page == item.page ? Theme.text : Theme.muted;
+            padding: 12px;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 9px;
+                alignment: root.rtl ? end : start;
+                if !root.collapsed && root.rtl: VerticalLayout {
+                    spacing: 0px;
+                    Txt { text: "ONYX"; rtl: true; font-size: 19px; font-weight: 700; color: Theme.text; }
                 }
-                nav-touch := TouchArea { clicked => { root.nav-picked(item.page); } }
+                Rectangle {
+                    width: 34px; height: 34px; border-radius: 8px;
+                    background: Theme.cyan-dim;
+                    border-width: 1px; border-color: Theme.cyan;
+                    Path {
+                        x: 5px; y: 9px; width: 24px; height: 16px;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 16;
+                        fit: fill;
+                        stroke: Theme.cyan; stroke-width: 2px; fill: transparent;
+                        commands: "M1 10 L7 10 L10 3 L14 14 L16.5 10 L23 10";
+                    }
+                }
+                if !root.collapsed && !root.rtl: VerticalLayout {
+                    spacing: 0px;
+                    Txt { text: "ONYX"; rtl: false; font-size: 19px; font-weight: 700; color: Theme.text; }
+                }
+            }
+            Rectangle { height: 8px; }
+            for item in root.nav: Rectangle {
+                height: 38px;
+                border-radius: 7px;
+                background: root.page == item.page ? Theme.cyan-dim
+                    : nav-touch.has-hover ? Theme.raised : transparent;
+                if root.page == item.page: Rectangle {
+                    x: root.rtl ? parent.width - 3px : 0px;
+                    width: 3px; height: 22px; y: 8px;
+                    border-radius: 1.5px; background: Theme.cyan;
+                }
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; spacing: 10px;
+                    alignment: root.collapsed ? center : (root.rtl ? end : start);
+                    if !root.collapsed && root.rtl: Txt {
+                        text: item.label; rtl: true; font-size: 13.5px;
+                        font-weight: root.page == item.page ? 700 : 400;
+                        color: root.page == item.page ? Theme.text : Theme.muted;
+                        vertical-alignment: center; wrap: no-wrap; overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    NavIcon {
+                        kind: item.page;
+                        tint: root.page == item.page ? Theme.cyan : Theme.muted;
+                        y: 10px;
+                    }
+                    if !root.collapsed && !root.rtl: Txt {
+                        text: item.label; rtl: false; font-size: 13.5px;
+                        font-weight: root.page == item.page ? 700 : 400;
+                        color: root.page == item.page ? Theme.text : Theme.muted;
+                        vertical-alignment: center; wrap: no-wrap; overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                nav-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.nav-picked(item.page); }
+                }
             }
             Rectangle { vertical-stretch: 1; }
-            Txt { text: root.status-line; rtl: root.rtl; font-size: 11px; color: Theme.muted; }
+            if !root.collapsed && root.status-line != "": Rectangle {
+                background: Theme.raised; border-radius: 7px;
+                border-width: 1px; border-color: Theme.line;
+                VerticalLayout {
+                    padding: 9px;
+                    Txt {
+                        text: Heat.humanize(root.status-line, root.rtl);
+                        rtl: root.rtl; font-size: 11.5px; color: Theme.muted;
+                    }
+                }
+            }
         }
     }
 
@@ -256,179 +918,1019 @@ export component AppWindow inherits Window {
         x: root.rtl ? 0px : root.sidebar-w;
         width: parent.width - root.sidebar-w;
         height: parent.height;
+        background: Theme.bg;
 
         // ---- Overview (page 0)
         if root.page == 0: VerticalLayout {
-            padding: 18px;
-            spacing: 12px;
-            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
-            if root.first-run-hint != "": Rectangle {
-                background: #1d3540; border-radius: 10px; height: 46px;
-                HorizontalLayout {
-                    padding: 10px; spacing: 10px;
-                    Txt { text: root.first-run-hint; rtl: root.rtl; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                    ActionButton { label: "✕"; min-width: 40px; clicked => { root.dismiss-hint(); } }
-                }
-            }
-            GridLayout {
+            padding: 20px;
+            spacing: 10px;
+            HorizontalLayout {
                 spacing: 12px;
-                Card { row: 0; col: root.rtl ? 3 : 0; title: root.lbl-cpu; value: root.ov-cpu-value; detail: root.ov-cpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
-                Card { row: 0; col: root.rtl ? 2 : 1; title: root.lbl-ram; value: root.ov-ram-value; detail: root.ov-ram-detail; rtl: root.rtl; horizontal-stretch: 1; }
-                Card { row: 0; col: root.rtl ? 1 : 2; title: root.lbl-gpu; value: root.ov-gpu-value; detail: root.ov-gpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
-                Card { row: 0; col: root.rtl ? 0 : 3; title: root.lbl-network; value: root.ov-net-value; detail: root.ov-net-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Txt {
+                    text: root.page-title; rtl: root.rtl; font-size: 20px; font-weight: 700;
+                    horizontal-stretch: 1; wrap: no-wrap;
+                }
+                Txt {
+                    text: root.lbl-overview; rtl: root.rtl; font-size: 12.5px; color: Theme.muted;
+                    vertical-alignment: center; wrap: no-wrap;
+                }
             }
-            Txt { text: root.ov-disk-detail; rtl: root.rtl; font-size: 13px; color: Theme.muted; }
-            Txt { text: root.ov-fps-detail; rtl: root.rtl; font-size: 13px; color: Theme.muted; }
+            if root.first-run-hint != "": Rectangle {
+                background: Theme.cyan-dim; border-radius: 8px; height: 46px;
+                border-width: 1px; border-color: Theme.cyan;
+                HorizontalLayout {
+                    padding: 8px; spacing: 10px;
+                    Txt {
+                        text: root.first-run-hint; rtl: root.rtl; font-size: 13px;
+                        vertical-alignment: center; horizontal-stretch: 1;
+                        wrap: no-wrap; overflow: elide;
+                    }
+                    ActionButton {
+                        label: root.rtl ? "فهمت" : "Got it"; width: 88px;
+                        clicked => { root.dismiss-hint(); }
+                    }
+                }
+            }
+            if root.rtl: HorizontalLayout {
+                spacing: 12px;
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.rtl ? "الأقراص" : "Disks";
+                    value: root.ov-disk-value;
+                    detail: root.ov-disk-detail;
+                    rtl: root.rtl; value-size: 14px;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-network; value: root.ov-net-value;
+                    detail: root.ov-net-detail; rtl: root.rtl;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-gpu; value: root.ov-gpu-value;
+                    detail: Heat.humanize(root.ov-gpu-detail, root.rtl); rtl: root.rtl;
+                    frac: root.ov-gpu-value.ends-with("%")
+                        ? root.ov-gpu-value.replace-all("%", "").to-float() / 100 : -1;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-ram; value: root.ov-ram-value;
+                    detail: root.ov-ram-detail; rtl: root.rtl;
+                    frac: root.ov-ram-value.replace-all("%", "").to-float() / 100;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-cpu; value: root.ov-cpu-value;
+                    detail: root.ov-cpu-detail; rtl: root.rtl;
+                    frac: root.ov-cpu-value.replace-all("%", "").to-float() / 100;
+                }
+            }
+            if !root.rtl: HorizontalLayout {
+                spacing: 12px;
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-cpu; value: root.ov-cpu-value;
+                    detail: root.ov-cpu-detail; rtl: root.rtl;
+                    frac: root.ov-cpu-value.replace-all("%", "").to-float() / 100;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-ram; value: root.ov-ram-value;
+                    detail: root.ov-ram-detail; rtl: root.rtl;
+                    frac: root.ov-ram-value.replace-all("%", "").to-float() / 100;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-gpu; value: root.ov-gpu-value;
+                    detail: Heat.humanize(root.ov-gpu-detail, root.rtl); rtl: root.rtl;
+                    frac: root.ov-gpu-value.ends-with("%")
+                        ? root.ov-gpu-value.replace-all("%", "").to-float() / 100 : -1;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.lbl-network; value: root.ov-net-value;
+                    detail: root.ov-net-detail; rtl: root.rtl;
+                }
+                KpiCard {
+                    width: (parent.width - 48px) / 5;
+                    title: root.rtl ? "الأقراص" : "Disks";
+                    value: root.ov-disk-value;
+                    detail: root.ov-disk-detail;
+                    rtl: root.rtl; value-size: 14px;
+                }
+            }
             Rectangle {
-                height: 90px; background: Theme.panel; border-radius: 12px;
+                height: 50px; background: Theme.surface; border-radius: 8px;
                 border-width: 1px; border-color: Theme.line;
-                Path {
-                    x: 12px; y: 10px; width: parent.width - 24px; height: 70px;
-                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
-                    stroke: Theme.cyan; stroke-width: 2px;
-                    commands: root.spark-cpu;
+                HorizontalLayout {
+                    padding-left: 14px; padding-right: 14px; spacing: 10px;
+                    if !root.rtl: Rectangle {
+                        width: 9px; height: 9px; y: 20px; border-radius: 4.5px;
+                        background: Theme.cyan;
+                    }
+                    Txt {
+                        text: root.ov-fps-detail; rtl: root.rtl; font-size: 13px;
+                        color: Theme.muted; vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.rtl: Rectangle {
+                        width: 9px; height: 9px; y: 20px; border-radius: 4.5px;
+                        background: Theme.cyan;
+                    }
                 }
             }
-            Txt { text: root.lbl-top; rtl: root.rtl; font-size: 16px; font-weight: 700; }
-            RowList { rows: root.ov-top-rows; rtl: root.rtl; vertical-stretch: 1; picked(id) => { root.proc-picked(id); } }
-            Txt { text: root.lbl-alerts + ": " + root.ov-alerts; rtl: root.rtl; font-size: 13px; color: Theme.warn; }
-        }
-
-        // ---- Processes (page 1)
-        if root.page == 1: VerticalLayout {
-            padding: 18px;
-            spacing: 10px;
-            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
-            HorizontalLayout {
-                spacing: 10px;
-                DarkInput {
-                    placeholder: root.lbl-search;
-                    text <=> root.proc-search;
-                    horizontal-stretch: 1;
-                    edited(t) => { root.proc-search-changed(t); }
-                }
-                CheckBox {
-                    text: root.lbl-tree;
-                    checked <=> root.tree-mode;
-                    toggled => { root.tree-toggled(self.checked); }
-                }
-                ActionButton { label: "CPU ↓"; min-width: 80px; clicked => { root.proc-sort(2); } }
-                ActionButton { label: "RAM ↓"; min-width: 80px; clicked => { root.proc-sort(3); } }
-                ActionButton { label: "Name"; min-width: 80px; clicked => { root.proc-sort(0); } }
+            ChartCard {
+                vertical-stretch: 1;
+                min-height: 120px;
+                title: root.spark-ram != ""
+                    ? (root.rtl ? "المعالج والذاكرة — آخر 60 ثانية" : "CPU and memory — last 60 seconds")
+                    : (root.rtl ? "المعالج — آخر 60 ثانية" : "CPU — last 60 seconds");
+                stats: root.spark-stats != "" ? root.spark-stats
+                    : (root.rtl ? "الآن " : "now ") + "\u{2066}" + root.ov-cpu-value + "\u{2069}";
+                commands: root.spark-cpu;
+                commands2: root.spark-ram;
+                empty-text: root.rtl ? "جارٍ جمع أول قراءات…" : "Collecting the first readings…";
+                rtl: root.rtl;
             }
-            Txt { text: root.proc-header; rtl: root.rtl; font-size: 12px; color: Theme.muted; }
-            Txt { text: root.proc-count; rtl: root.rtl; font-size: 12px; color: Theme.muted; }
-            if root.proc-empty != "": Txt { text: root.proc-empty; rtl: root.rtl; font-size: 15px; color: Theme.warn; }
-            RowList { rows: root.proc-rows; rtl: root.rtl; vertical-stretch: 1; picked(id) => { root.proc-picked(id); } }
+            Txt { text: root.lbl-top; rtl: root.rtl; font-size: 15px; font-weight: 700; }
+            HeaderRow {
+                labels: root.rtl
+                    ? ["الاسم", "PID", "المعالج", "الذاكرة", "القرص", "المستخدم"]
+                    : ["Name", "PID", "CPU", "Memory", "Disk", "User"];
+                rtl: root.rtl; sort-field: 2;
+            }
+            RowList {
+                rows: root.ov-top-rows; rtl: root.rtl; heat-mode: true;
+                height: 8 * 28px;
+                picked(id) => { root.proc-picked(id); }
+            }
             Rectangle {
-                background: Theme.panel; border-radius: 12px; border-width: 1px; border-color: Theme.line;
-                VerticalLayout {
-                    padding: 12px; spacing: 8px;
-                    Txt { text: root.proc-details; rtl: root.rtl; font-size: 13px; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        ActionButton { label: root.lbl-end-task; danger: true; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("end"); } }
-                        ActionButton { label: root.lbl-end-tree; danger: true; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("end-tree"); } }
-                        ActionButton { label: root.lbl-priority; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("priority"); } }
-                        ActionButton { label: root.lbl-affinity; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("affinity"); } }
-                        ActionButton { label: root.lbl-suspend; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("suspend"); } }
-                        ActionButton { label: root.lbl-resume; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("resume"); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        ActionButton { label: root.lbl-open-location; enabled-btn: root.has-selection; clicked => { root.proc-action("location"); } }
-                        ActionButton { label: root.lbl-properties; enabled-btn: root.has-selection; clicked => { root.proc-action("properties"); } }
-                        ActionButton { label: root.lbl-copy-pid; enabled-btn: root.has-selection; clicked => { root.proc-action("copy-pid"); } }
-                        ActionButton { label: root.lbl-copy-path; enabled-btn: root.has-selection; clicked => { root.proc-action("copy-path"); } }
-                        ActionButton { label: root.lbl-search-web; enabled-btn: root.has-selection; clicked => { root.proc-action("search-web"); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        DarkInput { placeholder: root.lbl-launch; text <=> root.launch-path; horizontal-stretch: 1; }
-                        ActionButton { label: root.lbl-launch; clicked => { root.proc-action("launch"); } }
+                height: 34px; background: Theme.surface; border-radius: 8px;
+                border-width: 1px; border-color: Theme.line;
+                HorizontalLayout {
+                    padding-left: 14px; padding-right: 14px;
+                    Txt {
+                        text: root.lbl-alerts + ": " + root.ov-alerts;
+                        rtl: root.rtl; font-size: 12.5px; color: Theme.warn;
+                        vertical-alignment: center; wrap: no-wrap; overflow: elide;
                     }
                 }
             }
         }
 
-        // ---- Generic pages 2..9 (performance, applications, startup, users,
-        //      services, HUD, rules, problem log)
-        if root.page >= 2 && root.page <= 9: VerticalLayout {
-            padding: 18px;
+        // ---- Processes / Details (page 1)
+        if root.page == 1: VerticalLayout {
+            padding: 20px;
             spacing: 10px;
-            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
-            Txt { text: root.page-intro; rtl: root.rtl; font-size: 13px; color: Theme.muted; }
-            if root.page-body != "": Txt { text: root.page-body; rtl: root.rtl; font-size: 14px; }
-            if root.page-input-label != "": HorizontalLayout {
-                spacing: 10px;
-                Txt { text: root.page-input-label; rtl: root.rtl; font-size: 13px; vertical-alignment: center; width: 220px; }
-                DarkInput {
-                    text <=> root.page-input;
-                    horizontal-stretch: 1;
-                    edited(t) => { root.page-input-changed(t, root.page-input2); }
+            if root.rtl: HorizontalLayout {
+                spacing: 12px;
+                Segmented {
+                    left-label: root.rtl ? "التفاصيل" : "Processes";
+                    right-label: root.rtl ? "العمليات" : "Details";
+                    right-on: root.rtl ? !root.details-mode : root.details-mode;
+                    rtl: root.rtl;
+                    picked(right) => {
+                        root.proc-action((root.rtl ? !right : right)
+                            ? "details-open" : "details-close");
+                    }
+                }
+                Txt {
+                    text: root.details-mode ? root.details-count : root.proc-count;
+                    rtl: root.rtl; font-size: 12.5px; color: Theme.muted;
+                    vertical-alignment: center; wrap: no-wrap; horizontal-stretch: 1;
+                }
+                Txt {
+                    text: root.page-title; rtl: root.rtl; font-size: 20px; font-weight: 700;
+                    wrap: no-wrap; vertical-alignment: center;
                 }
             }
-            if root.page-input2-label != "": HorizontalLayout {
-                spacing: 10px;
-                Txt { text: root.page-input2-label; rtl: root.rtl; font-size: 13px; vertical-alignment: center; width: 220px; }
-                DarkInput {
-                    text <=> root.page-input2;
-                    horizontal-stretch: 1;
-                    edited(t) => { root.page-input-changed(root.page-input, t); }
+            if !root.rtl: HorizontalLayout {
+                spacing: 12px;
+                Txt {
+                    text: root.page-title; rtl: root.rtl; font-size: 20px; font-weight: 700;
+                    wrap: no-wrap; vertical-alignment: center;
+                }
+                Txt {
+                    text: root.details-mode ? root.details-count : root.proc-count;
+                    rtl: root.rtl; font-size: 12.5px; color: Theme.muted;
+                    vertical-alignment: center; wrap: no-wrap; horizontal-stretch: 1;
+                }
+                Segmented {
+                    left-label: root.rtl ? "التفاصيل" : "Processes";
+                    right-label: root.rtl ? "العمليات" : "Details";
+                    right-on: root.rtl ? !root.details-mode : root.details-mode;
+                    rtl: root.rtl;
+                    picked(right) => {
+                        root.proc-action((root.rtl ? !right : right)
+                            ? "details-open" : "details-close");
+                    }
                 }
             }
-            if root.page-empty != "": Txt { text: root.page-empty; rtl: root.rtl; font-size: 15px; color: Theme.warn; }
-            RowList { rows: root.page-rows; rtl: root.rtl; vertical-stretch: 1; picked(id) => { root.page-picked(id); } }
+
+            if !root.details-mode: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                if root.rtl: HorizontalLayout {
+                    spacing: 10px;
+                    ActionButton {
+                        label: root.rtl ? "تشغيل" : "Run";
+                        primary: true; width: 96px;
+                        clicked => { root.proc-action("launch"); }
+                    }
+                    DarkInput {
+                        placeholder: root.lbl-launch;
+                        text <=> root.launch-path;
+                        rtl: root.rtl;
+                        width: 240px;
+                    }
+                    DarkCheck {
+                        label: root.lbl-tree;
+                        checked <=> root.tree-mode;
+                        rtl: root.rtl;
+                        toggled(on) => { root.tree-toggled(on); }
+                    }
+                    DarkInput {
+                        placeholder: root.lbl-search;
+                        text <=> root.proc-search;
+                        rtl: root.rtl;
+                        horizontal-stretch: 1;
+                        edited(t) => { root.proc-search-changed(t); }
+                    }
+                }
+                if !root.rtl: HorizontalLayout {
+                    spacing: 10px;
+                    DarkInput {
+                        placeholder: root.lbl-search;
+                        text <=> root.proc-search;
+                        rtl: root.rtl;
+                        horizontal-stretch: 1;
+                        edited(t) => { root.proc-search-changed(t); }
+                    }
+                    DarkCheck {
+                        label: root.lbl-tree;
+                        checked <=> root.tree-mode;
+                        rtl: root.rtl;
+                        toggled(on) => { root.tree-toggled(on); }
+                    }
+                    DarkInput {
+                        placeholder: root.lbl-launch;
+                        text <=> root.launch-path;
+                        rtl: root.rtl;
+                        width: 240px;
+                    }
+                    ActionButton {
+                        label: root.rtl ? "تشغيل" : "Run";
+                        primary: true; width: 96px;
+                        clicked => { root.proc-action("launch"); }
+                    }
+                }
+                HeaderRow {
+                    labels: root.rtl
+                        ? ["الاسم", "PID", "المعالج", "الذاكرة", "القرص", "المستخدم"]
+                        : ["Name", "PID", "CPU", "Memory", "Disk", "User"];
+                    rtl: root.rtl;
+                    sort-field: root.proc-sort-field;
+                    total-c: root.proc-total-cpu;
+                    total-d: root.proc-total-mem;
+                    total-e: root.proc-total-disk;
+                    sort(field) => {
+                        root.proc-sort-field = field;
+                        root.proc-sort(field);
+                    }
+                }
+                if root.proc-empty != "": EmptyCard {
+                    text: root.proc-empty; rtl: root.rtl; vertical-stretch: 1;
+                }
+                if root.proc-empty == "": RowList {
+                    rows: root.proc-rows; rtl: root.rtl; heat-mode: true;
+                    vertical-stretch: 1;
+                    picked(id) => { root.proc-picked(id); }
+                }
+                if !root.has-selection: Rectangle {
+                    height: 40px; background: Theme.surface; border-radius: 8px;
+                    border-width: 1px; border-color: Theme.line;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 14px;
+                        Txt {
+                            text: root.proc-details; rtl: root.rtl; font-size: 12.5px;
+                            color: Theme.muted; vertical-alignment: center;
+                            wrap: no-wrap; overflow: elide;
+                        }
+                    }
+                }
+                if root.has-selection: Rectangle {
+                    background: Theme.surface; border-radius: 8px;
+                    border-width: 1px; border-color: Theme.cyan;
+                    VerticalLayout {
+                        padding: 12px; spacing: 9px;
+                        Txt {
+                            text: Heat.humanize(root.proc-details, root.rtl);
+                            rtl: root.rtl; font-size: 12.5px;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: root.rtl ? end : start;
+                            ActionButton {
+                                label: root.lbl-end-task; danger: true;
+                                enabled-btn: !root.selection-protected;
+                                clicked => { root.proc-action("end"); }
+                            }
+                            ActionButton {
+                                label: root.lbl-end-tree; danger: true;
+                                enabled-btn: !root.selection-protected;
+                                clicked => { root.proc-action("end-tree"); }
+                            }
+                            ActionButton {
+                                label: root.lbl-priority;
+                                enabled-btn: !root.selection-protected;
+                                clicked => { root.proc-action("priority"); }
+                            }
+                            ActionButton {
+                                label: root.lbl-affinity;
+                                enabled-btn: !root.selection-protected;
+                                clicked => { root.proc-action("affinity"); }
+                            }
+                            ActionButton {
+                                label: root.lbl-suspend;
+                                enabled-btn: !root.selection-protected;
+                                clicked => { root.proc-action("suspend"); }
+                            }
+                            ActionButton {
+                                label: root.lbl-resume;
+                                enabled-btn: !root.selection-protected;
+                                clicked => { root.proc-action("resume"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: root.rtl ? end : start;
+                            ActionButton { label: root.lbl-open-location; clicked => { root.proc-action("location"); } }
+                            ActionButton { label: root.lbl-properties; clicked => { root.proc-action("properties"); } }
+                            ActionButton { label: root.lbl-copy-pid; clicked => { root.proc-action("copy-pid"); } }
+                            ActionButton { label: root.lbl-copy-path; clicked => { root.proc-action("copy-path"); } }
+                            ActionButton { label: root.lbl-search-web; clicked => { root.proc-action("search-web"); } }
+                        }
+                    }
+                }
+            }
+
+            if root.details-mode: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                if root.rtl: HorizontalLayout {
+                    spacing: 10px;
+                    ActionButton {
+                        label: root.rtl ? "تصدير CSV" : "Export CSV";
+                        primary: true; width: 130px;
+                        clicked => { root.proc-action("details-export"); }
+                    }
+                    Txt {
+                        text: root.rtl
+                            ? "اختر الأعمدة، وانقر عنوانًا للفرز. التصدير يكتب ملف CSV فعليًا ويعرض مساره."
+                            : "Pick columns, click a header to sort. Export writes a real CSV file and shows its path.";
+                        rtl: root.rtl; font-size: 12.5px; color: Theme.muted;
+                        vertical-alignment: center; horizontal-stretch: 1;
+                        wrap: no-wrap; overflow: elide;
+                    }
+                }
+                if !root.rtl: HorizontalLayout {
+                    spacing: 10px;
+                    Txt {
+                        text: root.rtl
+                            ? "اختر الأعمدة، وانقر عنوانًا للفرز. التصدير يكتب ملف CSV فعليًا ويعرض مساره."
+                            : "Pick columns, click a header to sort. Export writes a real CSV file and shows its path.";
+                        rtl: root.rtl; font-size: 12.5px; color: Theme.muted;
+                        vertical-alignment: center; horizontal-stretch: 1;
+                        wrap: no-wrap; overflow: elide;
+                    }
+                    ActionButton {
+                        label: root.rtl ? "تصدير CSV" : "Export CSV";
+                        primary: true; width: 130px;
+                        clicked => { root.proc-action("details-export"); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: root.rtl ? end : start;
+                    for chip[i] in root.details-columns: Chip {
+                        label: root.details-columns[root.rtl ? 6 - i : i].label;
+                        on: root.details-columns[root.rtl ? 6 - i : i].on;
+                        clicked => { root.proc-action("details-col:\{root.details-columns[root.rtl ? 6 - i : i].idx}"); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: root.rtl ? end : start;
+                    for chip[i] in root.details-columns-2: Chip {
+                        label: root.details-columns-2[root.rtl ? 5 - i : i].label;
+                        on: root.details-columns-2[root.rtl ? 5 - i : i].on;
+                        clicked => { root.proc-action("details-col:\{root.details-columns-2[root.rtl ? 5 - i : i].idx}"); }
+                    }
+                }
+                if root.details-status != "": Rectangle {
+                    height: 34px; background: Theme.cyan-dim; border-radius: 7px;
+                    border-width: 1px; border-color: Theme.cyan;
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px;
+                        Txt {
+                            text: root.details-status; rtl: root.rtl; font-size: 12.5px;
+                            color: Theme.text; vertical-alignment: center;
+                            wrap: no-wrap; overflow: elide;
+                        }
+                    }
+                }
+                // Details header (slots c0..c9, mirrored in RTL)
+                Rectangle {
+                    height: 34px; background: Theme.surface; border-radius: 6px;
+                    border-width: 1px; border-color: Theme.line;
+                    HorizontalLayout {
+                        for label[i] in root.details-headers: HeaderCell {
+                            label: root.details-headers[root.rtl ? root.details-col-count - 1 - i : i]
+;
+                            rtl: root.rtl; sortable: true;
+                            sorted: root.details-sort-slot == (root.rtl ? root.details-col-count - 1 - i : i);
+                            horizontal-stretch: (i == 0 || i == root.details-col-count - 1) ? 1 : 0;
+                            min-width: (root.rtl ? root.details-col-count - 1 - i : i) == 0 ? 180px
+                                : (root.rtl ? root.details-col-count - 1 - i : i) == root.details-col-count - 1 ? 160px : 88px;
+                            sort => {
+                                root.proc-action("details-sort:\{root.rtl ? root.details-col-count - 1 - i : i}");
+                            }
+                        }
+                    }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for row[i] in root.details-rows: Rectangle {
+                        height: 28px;
+                        background: row.selected ? Theme.cyan-dim
+                            : d-touch.has-hover ? Theme.raised
+                            : mod(i, 2) == 1 ? #10161f : Theme.surface;
+                        if row.selected: Rectangle {
+                            x: root.rtl ? parent.width - 3px : 0px;
+                            width: 3px; height: parent.height; background: Theme.cyan;
+                        }
+                        if root.rtl: HorizontalLayout {
+                            if root.details-col-count > 9: Cell { text: row.c9; rtl: true; min-width: 9 == 0 ? 180px : 9 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (9 == 0 || 9 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 9 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 9 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 9 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 8: Cell { text: row.c8; rtl: true; min-width: 8 == 0 ? 180px : 8 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (8 == 0 || 8 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 8 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 8 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 8 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 7: Cell { text: row.c7; rtl: true; min-width: 7 == 0 ? 180px : 7 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (7 == 0 || 7 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 7 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 7 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 7 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 6: Cell { text: row.c6; rtl: true; min-width: 6 == 0 ? 180px : 6 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (6 == 0 || 6 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 6 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 6 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 6 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 5: Cell { text: row.c5; rtl: true; min-width: 5 == 0 ? 180px : 5 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (5 == 0 || 5 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 5 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 5 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 5 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 4: Cell { text: row.c4; rtl: true; min-width: 4 == 0 ? 180px : 4 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (4 == 0 || 4 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 4 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 4 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 4 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 3: Cell { text: row.c3; rtl: true; min-width: 3 == 0 ? 180px : 3 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (3 == 0 || 3 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 3 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 3 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 3 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 2: Cell { text: row.c2; rtl: true; min-width: 2 == 0 ? 180px : 2 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (2 == 0 || 2 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 2 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 2 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 2 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 1: Cell { text: row.c1; rtl: true; min-width: 1 == 0 ? 180px : 1 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (1 == 0 || 1 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 1 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 1 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 1 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 0: Cell { text: row.c0; rtl: true; min-width: 0 == 0 ? 180px : 0 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (0 == 0 || 0 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 0 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 0 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 0 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                        }
+                        if !root.rtl: HorizontalLayout {
+                            if root.details-col-count > 0: Cell { text: row.c0; rtl: false; min-width: 0 == 0 ? 180px : 0 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (0 == 0 || 0 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 0 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 0 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 0 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 1: Cell { text: row.c1; rtl: false; min-width: 1 == 0 ? 180px : 1 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (1 == 0 || 1 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 1 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 1 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 1 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 2: Cell { text: row.c2; rtl: false; min-width: 2 == 0 ? 180px : 2 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (2 == 0 || 2 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 2 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 2 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 2 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 3: Cell { text: row.c3; rtl: false; min-width: 3 == 0 ? 180px : 3 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (3 == 0 || 3 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 3 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 3 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 3 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 4: Cell { text: row.c4; rtl: false; min-width: 4 == 0 ? 180px : 4 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (4 == 0 || 4 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 4 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 4 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 4 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 5: Cell { text: row.c5; rtl: false; min-width: 5 == 0 ? 180px : 5 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (5 == 0 || 5 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 5 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 5 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 5 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 6: Cell { text: row.c6; rtl: false; min-width: 6 == 0 ? 180px : 6 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (6 == 0 || 6 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 6 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 6 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 6 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 7: Cell { text: row.c7; rtl: false; min-width: 7 == 0 ? 180px : 7 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (7 == 0 || 7 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 7 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 7 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 7 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 8: Cell { text: row.c8; rtl: false; min-width: 8 == 0 ? 180px : 8 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (8 == 0 || 8 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 8 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 8 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 8 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                            if root.details-col-count > 9: Cell { text: row.c9; rtl: false; min-width: 9 == 0 ? 180px : 9 == root.details-col-count - 1 ? 160px : 88px;
+                                horizontal-stretch: (9 == 0 || 9 == root.details-col-count - 1) ? 1 : 0;
+                                tint: 9 == 0 && row.warn ? Theme.warn : Theme.text;
+                                heat: 9 == row.cpu-slot ? Heat.heat-color(row.cpu-heat) : 9 == row.mem-slot ? Heat.heat-color(row.mem-heat) : transparent; }
+                        }
+                        d-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.proc-picked(row.id); }
+                        }
+                    }
+                }
+                if root.has-selection: Rectangle {
+                    background: Theme.surface; border-radius: 8px;
+                    border-width: 1px; border-color: Theme.cyan;
+                    VerticalLayout {
+                        padding: 10px;
+                        Txt {
+                            text: Heat.humanize(root.proc-details, root.rtl);
+                            rtl: root.rtl; font-size: 12.5px;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Performance (page 2)
+        if root.page == 2: VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Txt { text: root.page-title; rtl: root.rtl; font-size: 20px; font-weight: 700; }
+            Txt { text: root.page-intro; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 14px;
+                vertical-stretch: 1;
+                height: root.height - 132px;
+                if !root.rtl: VerticalLayout {
+                    width: 240px; spacing: 8px;
+                    for item in root.perf-items: Rectangle {
+                        height: max(72px, (root.height - 172px) / 6); border-radius: 8px;
+                        background: item.selected ? Theme.cyan-dim
+                            : p-touch2.has-hover ? Theme.raised : Theme.surface;
+                        border-width: 1px;
+                        border-color: item.selected ? Theme.cyan : Theme.line;
+                        HorizontalLayout {
+                            padding: 10px; spacing: 10px;
+                            Rectangle {
+                                width: 62px; height: 44px; y: 5px;
+                                background: #0d131c; border-radius: 5px;
+                                border-width: 1px; border-color: Theme.line;
+                                Rectangle { y: parent.height / 2; height: 1px; width: parent.width; background: #1a2432; }
+                                Rectangle { y: parent.height - 4px; height: 1px; width: parent.width; background: Theme.line; }
+                                if item.spark != "": Path {
+                                    x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+                                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                                    fit: fill;
+                                    stroke: Theme.cyan; stroke-width: 1.6px; fill: #22d3ee40;
+                                    commands: item.spark;
+                                }
+                                if item.spark == "": Text {
+                                    text: root.rtl ? "لا رسم" : "no chart";
+                                    color: Theme.faint; font-size: 10px;
+                                    font-family: "Noto Kufi Arabic";
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 1px; horizontal-stretch: 1;
+                                Txt {
+                                    text: item.label; rtl: false; font-size: 14px; font-weight: 700;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                                Txt {
+                                    text: item.value; rtl: false; font-size: 12.5px;
+                                    color: item.available ? Theme.cyan : Theme.warn;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                                Txt {
+                                    text: item.sub; rtl: false; font-size: 11px; color: Theme.faint;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                            }
+                        }
+                        p-touch2 := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.page-action(item.idx); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 12px;
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        if root.rtl: Txt {
+                            text: root.perf-subtitle; rtl: true; font-size: 12.5px;
+                            color: Theme.muted; vertical-alignment: center;
+                            wrap: no-wrap; overflow: elide;
+                        }
+                        Txt {
+                            text: root.perf-title; rtl: root.rtl; font-size: 17px; font-weight: 700;
+                            wrap: no-wrap; horizontal-stretch: 1;
+                        }
+                        if !root.rtl: Txt {
+                            text: root.perf-subtitle; rtl: false; font-size: 12.5px;
+                            color: Theme.muted; vertical-alignment: center;
+                            wrap: no-wrap; overflow: elide;
+                        }
+                    }
+                    ChartCard {
+                        vertical-stretch: 1;
+                        min-height: 210px;
+                        title: root.rtl ? "الاستخدام — آخر 60 ثانية" : "Utilization — last 60 seconds";
+                        stats: root.perf-chart-stats;
+                        commands: root.perf-chart;
+                        empty-text: root.perf-empty;
+                        empty-detail: root.perf-empty-detail;
+                        rtl: root.rtl;
+                    }
+                    GridLayout {
+                        spacing: 8px;
+                        for detail[i] in root.perf-details: Rectangle {
+                            row: i / 4;
+                            col: root.rtl ? 3 - mod(i, 4) : mod(i, 4);
+                            horizontal-stretch: 1;
+                            height: 46px; background: Theme.surface; border-radius: 7px;
+                            border-width: 1px; border-color: Theme.line;
+                            Txt {
+                                text: detail; rtl: root.rtl; font-size: 12.5px;
+                                x: 10px; width: parent.width - 20px; height: parent.height;
+                                vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                            }
+                        }
+                    }
+                    if root.perf-rows.length > 0: HeaderRow {
+                        labels: root.perf-headers; rtl: root.rtl;
+                    }
+                    if root.perf-rows.length > 0: RowList {
+                        rows: root.perf-rows; rtl: root.rtl;
+                        vertical-stretch: 1;
+                        picked(id) => { root.page-picked(id); }
+                    }
+                }
+                // Component list (240px, mirrored)
+                if root.rtl: VerticalLayout {
+                    width: 240px; spacing: 8px;
+                    for item in root.perf-items: Rectangle {
+                        height: max(72px, (root.height - 172px) / 6); border-radius: 8px;
+                        background: item.selected ? Theme.cyan-dim
+                            : p-touch.has-hover ? Theme.raised : Theme.surface;
+                        border-width: 1px;
+                        border-color: item.selected ? Theme.cyan : Theme.line;
+                        HorizontalLayout {
+                            padding: 8px; spacing: 10px;
+                            VerticalLayout {
+                                spacing: 1px; horizontal-stretch: 1;
+                                Txt {
+                                    text: item.label; rtl: true; font-size: 14px; font-weight: 700;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                                Txt {
+                                    text: item.value; rtl: true; font-size: 12.5px;
+                                    color: item.available ? Theme.cyan : Theme.warn;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                                Txt {
+                                    text: item.sub; rtl: true; font-size: 11px; color: Theme.faint;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                            }
+                            Rectangle {
+                                width: 62px; height: 44px; y: 5px;
+                                background: #0d131c; border-radius: 5px;
+                                border-width: 1px; border-color: Theme.line;
+                                Rectangle { y: parent.height / 2; height: 1px; width: parent.width; background: #1a2432; }
+                                Rectangle { y: parent.height - 4px; height: 1px; width: parent.width; background: Theme.line; }
+                                if item.spark != "": Path {
+                                    x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+                                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                                    fit: fill;
+                                    stroke: Theme.cyan; stroke-width: 1.6px; fill: #22d3ee40;
+                                    commands: item.spark;
+                                }
+                                if item.spark == "": Text {
+                                    text: root.rtl ? "لا رسم" : "no chart";
+                                    color: Theme.faint; font-size: 10px;
+                                    font-family: "Noto Kufi Arabic";
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                        }
+                        p-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.page-action(item.idx); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- HUD (page 7): live preview + settings
+        if root.page == 7: VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Txt { text: root.page-title; rtl: root.rtl; font-size: 20px; font-weight: 700; }
+            Txt { text: root.page-intro; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
+            HorizontalLayout {
+                spacing: 14px;
+                vertical-stretch: 1;
+                if root.rtl: VerticalLayout {
+                    width: 380px; spacing: 10px;
+                    Txt {
+                        text: "الإعدادات"; rtl: true; font-size: 15px; font-weight: 700;
+                    }
+                    if root.page-input-label != "": VerticalLayout {
+                        spacing: 6px; height: 64px;
+                        Txt { text: root.page-input-label; rtl: true; font-size: 12.5px; color: Theme.muted; }
+                        DarkInput {
+                            text <=> root.page-input; rtl: true;
+                            placeholder: "game.exe";
+                            edited(t) => { root.page-input-changed(t, root.page-input2); }
+                        }
+                    }
+                    for label[i] in root.page-actions: ActionButton {
+                        label: label; min-width: 200px;
+                        primary: i == 1;
+                        clicked => { root.page-action(i); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                VerticalLayout {
+                    spacing: 10px; horizontal-stretch: 1;
+                    Txt {
+                        text: root.rtl ? "معاينة حية" : "Live preview";
+                        rtl: root.rtl; font-size: 15px; font-weight: 700;
+                    }
+                    Rectangle {
+                        vertical-stretch: 1; min-height: 190px; border-radius: 10px;
+                        background: #0d131c;
+                        border-width: 1px; border-color: Theme.line;
+                        Rectangle {
+                            width: 340px; height: 132px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            background: #101820e6;
+                            border-radius: 12px;
+                            border-width: 1px; border-color: Theme.cyan;
+                            VerticalLayout {
+                                padding: 14px; spacing: 5px;
+                                Txt {
+                                    text: root.hud-preview-line; rtl: root.rtl;
+                                    font-size: 20px; font-weight: 700; color: Theme.cyan;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                                Txt {
+                                    text: root.hud-preview-sub; rtl: root.rtl;
+                                    font-size: 13px; color: Theme.muted;
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        background: Theme.surface; border-radius: 8px;
+                        border-width: 1px; border-color: Theme.line;
+                        VerticalLayout {
+                            padding: 14px;
+                            Txt { text: root.page-body; rtl: root.rtl; font-size: 13px; }
+                        }
+                    }
+                }
+                if !root.rtl: VerticalLayout {
+                    width: 380px; spacing: 10px;
+                    Txt {
+                        text: "Settings"; rtl: false; font-size: 15px; font-weight: 700;
+                    }
+                    if root.page-input-label != "": VerticalLayout {
+                        spacing: 6px; height: 64px;
+                        Txt { text: root.page-input-label; rtl: false; font-size: 12.5px; color: Theme.muted; }
+                        DarkInput {
+                            text <=> root.page-input; rtl: false;
+                            placeholder: "game.exe";
+                            edited(t) => { root.page-input-changed(t, root.page-input2); }
+                        }
+                    }
+                    for label[i] in root.page-actions: ActionButton {
+                        label: label; min-width: 200px;
+                        primary: i == 1;
+                        clicked => { root.page-action(i); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+        }
+
+        // ---- Generic pages 3,4,5,6,8,9
+        if root.page == 3 || root.page == 4 || root.page == 5 || root.page == 6
+            || root.page == 8 || root.page == 9: VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            if root.rtl: HorizontalLayout {
+                spacing: 10px;
                 for label[i] in root.page-actions: ActionButton {
-                    label: label;
+                    label: label; width: 128px;
+                    primary: i == 0;
                     clicked => { root.page-action(i); }
                 }
+                Txt {
+                    text: root.page-title; rtl: true; font-size: 20px; font-weight: 700;
+                    wrap: no-wrap; vertical-alignment: center; horizontal-stretch: 1;
+                }
+            }
+            if !root.rtl: HorizontalLayout {
+                spacing: 10px;
+                Txt {
+                    text: root.page-title; rtl: false; font-size: 20px; font-weight: 700;
+                    wrap: no-wrap; vertical-alignment: center; horizontal-stretch: 1;
+                }
+                for label[i] in root.page-actions: ActionButton {
+                    label: label; width: 128px;
+                    primary: i == 0;
+                    clicked => { root.page-action(i); }
+                }
+            }
+            Txt { text: root.page-intro; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
+            if (root.page-input-label != "" || root.page-input2-label != "") && root.rtl: HorizontalLayout {
+                spacing: 12px; height: 64px;
+                if root.page-input2-label != "": VerticalLayout {
+                    spacing: 5px; horizontal-stretch: 1;
+                    Txt { text: root.page-input2-label; rtl: true; font-size: 12.5px; color: Theme.muted; }
+                    DarkInput {
+                        text <=> root.page-input2; rtl: true;
+                        edited(t) => { root.page-input-changed(root.page-input, t); }
+                    }
+                }
+                if root.page-input-label != "": VerticalLayout {
+                    spacing: 5px; horizontal-stretch: 1;
+                    Txt { text: root.page-input-label; rtl: true; font-size: 12.5px; color: Theme.muted; }
+                    DarkInput {
+                        text <=> root.page-input; rtl: true;
+                        edited(t) => { root.page-input-changed(t, root.page-input2); }
+                    }
+                }
+            }
+            if (root.page-input-label != "" || root.page-input2-label != "") && !root.rtl: HorizontalLayout {
+                spacing: 12px; height: 64px;
+                if root.page-input-label != "": VerticalLayout {
+                    spacing: 5px; horizontal-stretch: 1;
+                    Txt { text: root.page-input-label; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
+                    DarkInput {
+                        text <=> root.page-input; rtl: root.rtl;
+                        edited(t) => { root.page-input-changed(t, root.page-input2); }
+                    }
+                }
+                if root.page-input2-label != "": VerticalLayout {
+                    spacing: 5px; horizontal-stretch: 1;
+                    Txt { text: root.page-input2-label; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
+                    DarkInput {
+                        text <=> root.page-input2; rtl: root.rtl;
+                        edited(t) => { root.page-input-changed(root.page-input, t); }
+                    }
+                }
+            }
+            if root.page-body != "": Rectangle {
+                background: Theme.surface; border-radius: 8px;
+                border-width: 1px; border-color: Theme.line;
+                VerticalLayout {
+                    padding: 12px;
+                    Txt { text: root.page-body; rtl: root.rtl; font-size: 12.5px; }
+                }
+            }
+            if root.page-rows.length > 0: HeaderRow {
+                labels: root.page-headers; rtl: root.rtl;
+            }
+            if root.page-rows.length == 0 && root.page-empty != "": EmptyCard {
+                text: root.page-empty; rtl: root.rtl; vertical-stretch: 1;
+            }
+            if root.page-rows.length > 0: RowList {
+                rows: root.page-rows; rtl: root.rtl;
+                vertical-stretch: 1;
+                picked(id) => { root.page-picked(id); }
+            }
+            if root.page-rows.length == 0 && root.page-empty == "": EmptyCard {
+                text: root.rtl ? "لا بيانات لعرضها هنا الآن — السبب فوق، وزر إعادة المحاولة يعيد القراءة."
+                    : "Nothing to show here yet — the reason is above, and Retry reads again.";
+                rtl: root.rtl; vertical-stretch: 1;
             }
         }
 
         // ---- Settings (page 10)
         if root.page == 10: VerticalLayout {
-            padding: 18px;
+            padding: 20px;
             spacing: 12px;
-            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
-            Txt { text: root.settings-body; rtl: root.rtl; font-size: 14px; }
-            HorizontalLayout {
-                spacing: 8px;
-                ActionButton { label: "العربية / English"; clicked => { root.settings-action("language"); } }
-                ActionButton { label: "1s / 2s / 5s"; clicked => { root.settings-action("refresh"); } }
-                ActionButton { label: root.lbl-confirm; clicked => { root.settings-action("export"); } }
+            Txt { text: root.page-title; rtl: root.rtl; font-size: 20px; font-weight: 700; }
+            Rectangle {
+                background: Theme.surface; border-radius: 8px;
+                border-width: 1px; border-color: Theme.line;
+                VerticalLayout {
+                    padding: 14px;
+                    Txt { text: root.settings-body; rtl: root.rtl; font-size: 13px; }
+                }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                ActionButton { label: "HUD"; clicked => { root.settings-action("hud"); } }
-                ActionButton { label: "✕"; danger: true; clicked => { root.settings-action("clear-history"); } }
-            }
-            Rectangle { vertical-stretch: 1; }
+            SettingRow {
+                    height: max(82px, (root.height - 268px) / 5);
+                    rtl: root.rtl;
+                    title: root.rtl ? "اللغة" : "Language";
+                    desc: root.rtl
+                        ? "العربية بمرآة كاملة من اليمين، أو الإنجليزية من اليسار. التبديل فوري ويُحفظ."
+                        : "Arabic fully mirrored right-to-left, or English left-to-right. Switches instantly and is saved.";
+                    btn-label: root.rtl ? "Switch to English" : "التبديل للعربية";
+                    clicked => { root.settings-action("language"); }
+                }
+            SettingRow {
+                    height: max(82px, (root.height - 268px) / 5);
+                    rtl: root.rtl;
+                    title: root.rtl ? "معدل التحديث" : "Refresh rate";
+                    desc: root.rtl
+                        ? "كل قد إيه تتحدث القراءات الحية. الأسرع أوضح لحظيًا ويستهلك معالجًا أكثر قليلًا."
+                        : "How often live readings update. Faster feels clearer and uses slightly more CPU.";
+                    btn-label: root.refresh-label;
+                    clicked => { root.settings-action("refresh"); }
+                }
+            SettingRow {
+                    height: max(82px, (root.height - 268px) / 5);
+                    rtl: root.rtl;
+                    title: root.rtl ? "تصدير سجل المشاكل" : "Export problem log";
+                    desc: root.rtl
+                        ? "معاينة نصية للسجل تظهر فوق قبل أي نسخ، عشان تراجع اللي هيتشارك."
+                        : "A text preview of the log appears above before anything is copied, so you review what would be shared.";
+                    btn-label: root.rtl ? "معاينة التصدير" : "Preview export";
+                    clicked => { root.settings-action("export"); }
+                }
+            SettingRow {
+                    height: max(82px, (root.height - 268px) / 5);
+                    rtl: root.rtl;
+                    title: root.rtl ? "نافذة HUD للألعاب" : "Game HUD window";
+                    desc: root.rtl
+                        ? "عدّاد FPS صغير فوق اللعبة. الإعدادات والتشغيل من صفحة HUD."
+                        : "A small FPS overlay above the game. Settings and launch live on the HUD page.";
+                    btn-label: root.rtl ? "فتح صفحة HUD" : "Open HUD page";
+                    clicked => { root.settings-action("hud"); }
+                }
+            SettingRow {
+                    height: max(82px, (root.height - 268px) / 5);
+                    rtl: root.rtl; danger: true;
+                    title: root.rtl ? "مسح سجل التطبيقات" : "Clear app history";
+                    desc: root.rtl
+                        ? "يمسح سجل الاستخدام المحلي نهائيًا بعد تأكيد. لا يؤثر على البرامج نفسها."
+                        : "Permanently deletes the local usage history after confirmation. Programs themselves are unaffected.";
+                    btn-label: root.rtl ? "مسح السجل" : "Clear history";
+                    clicked => { root.settings-action("clear-history"); }
+                }
         }
     }
 
     // Confirm overlay
     if root.confirm-visible: Rectangle {
         width: parent.width; height: parent.height;
-        background: #000000aa;
+        background: #000000b8;
         Rectangle {
-            width: 520px; height: 230px;
+            width: 520px; height: 236px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            background: Theme.panel2;
-            border-radius: 14px;
+            background: Theme.raised;
+            border-radius: 10px;
             border-width: 1px; border-color: Theme.warn;
             VerticalLayout {
-                padding: 18px; spacing: 12px;
-                Txt { text: root.confirm-title; rtl: root.rtl; font-size: 19px; font-weight: 700; }
-                Txt { text: root.confirm-body; rtl: root.rtl; font-size: 14px; }
+                padding: 20px; spacing: 12px;
+                Txt {
+                    text: "⚠  " + root.confirm-title;
+                    rtl: root.rtl; font-size: 17px; font-weight: 700;
+                }
+                Txt { text: root.confirm-body; rtl: root.rtl; font-size: 13.5px; color: Theme.muted; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 10px;
-                    ActionButton { label: root.lbl-cancel; clicked => { root.confirm-no(); } }
-                    ActionButton { label: root.lbl-confirm; danger: true; clicked => { root.confirm-yes(); } }
+                    alignment: root.rtl ? start : end;
+                    ActionButton {
+                        label: root.lbl-cancel; min-width: 120px;
+                        clicked => { root.confirm-no(); }
+                    }
+                    ActionButton {
+                        label: root.lbl-confirm; danger: true; min-width: 150px;
+                        clicked => { root.confirm-yes(); }
+                    }
                 }
             }
         }
@@ -449,16 +1951,27 @@ export component HudWindow inherits Window {
     in property <float> opacity-frac: 0.82;
     in property <length> font-px: 15px;
     Rectangle {
-        background: rgba(16, 20, 24, root.opacity-frac);
+        background: rgba(13, 19, 28, root.opacity-frac);
         border-radius: 12px;
         border-width: 1px;
-        border-color: #2fd4f2;
+        border-color: Theme.cyan;
         VerticalLayout {
-            padding: 12px;
-            spacing: 4px;
-            Text { text: root.line1; color: #2fd4f2; font-size: root.font-px + 7px; font-weight: 700; font-family: "Noto Kufi Arabic"; }
-            Text { text: root.line2; color: #e9f4f7; font-size: root.font-px; font-family: "Noto Kufi Arabic"; wrap: word-wrap; }
-            Text { text: root.line3; color: #93a7b2; font-size: root.font-px - 2px; font-family: "Noto Kufi Arabic"; wrap: word-wrap; }
+            padding: 14px;
+            spacing: 5px;
+            Text {
+                text: Heat.humanize(root.line1, true);
+                color: Theme.cyan; font-size: root.font-px + 7px; font-weight: 700;
+                font-family: "Noto Kufi Arabic"; overflow: elide;
+            }
+            Text {
+                text: root.line2; color: Theme.text; font-size: root.font-px;
+                font-family: "Noto Kufi Arabic"; wrap: word-wrap;
+            }
+            Text {
+                text: Heat.humanize(root.line3, true);
+                color: Theme.muted; font-size: root.font-px - 2px;
+                font-family: "Noto Kufi Arabic"; wrap: word-wrap;
+            }
         }
     }
 }

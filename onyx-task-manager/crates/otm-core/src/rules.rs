@@ -22,15 +22,29 @@ impl PriorityClass {
             PriorityClass::Realtime => "realtime",
         }
     }
+    /// Parse the `as_str` spelling back; `None` for anything unknown.
+    /// Kept as the inherent API existing callers use (otm-store),
+    /// delegating to the standard `FromStr` impl below so both
+    /// spellings agree; removing it would break that caller for no
+    /// behaviour gain, hence the targeted allow.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
+        <Self as std::str::FromStr>::from_str(s).ok()
+    }
+}
+
+impl std::str::FromStr for PriorityClass {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "idle" => Some(Self::Idle),
-            "below_normal" => Some(Self::BelowNormal),
-            "normal" => Some(Self::Normal),
-            "above_normal" => Some(Self::AboveNormal),
-            "high" => Some(Self::High),
-            "realtime" => Some(Self::Realtime),
-            _ => None,
+            "idle" => Ok(Self::Idle),
+            "below_normal" => Ok(Self::BelowNormal),
+            "normal" => Ok(Self::Normal),
+            "above_normal" => Ok(Self::AboveNormal),
+            "high" => Ok(Self::High),
+            "realtime" => Ok(Self::Realtime),
+            other => Err(format!("unknown priority class: {other}")),
         }
     }
 }

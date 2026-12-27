@@ -7,7 +7,7 @@
 mod i18n;
 mod pages;
 
-use i18n::{fmt_bytes, fmt_rate, strings, Lang};
+use i18n::{fmt_bytes, fmt_rate, humanize_reason, ltr, strings, Lang};
 use otm_core::diagnosis::{detect, diagnose};
 use otm_core::process_view::{descendants, filter_processes, sort_processes, tree_rows, SortKey};
 use otm_core::ring::RingBuffer;
@@ -78,6 +78,8 @@ pub struct AppState {
     pub users_cache: Vec<otm_platform::UserSession>,
     pub gpu_cache: Availability<Vec<GpuInfo>>,
     pub export_preview: String,
+    /// Collapsed process-group ids (-1 Apps, -2 Background, -3 System).
+    pub collapsed_groups: HashSet<i32>,
 }
 
 impl AppState {
@@ -315,6 +317,7 @@ fn main() {
         users_cache: Vec::new(),
         gpu_cache: Availability::Unavailable("not sampled yet".into()),
         export_preview: String::new(),
+        collapsed_groups: HashSet::new(),
     }));
 
     let ui = AppWindow::new().expect("create window");
@@ -414,6 +417,16 @@ fn main() {
         let (s, u) = (state.clone(), ui.as_weak());
         ui.on_proc_picked(move |id| {
             let mut st = s.borrow_mut();
+            if id < 0 {
+                // Group header row: fold/unfold, never a PID.
+                if !st.collapsed_groups.remove(&id) {
+                    st.collapsed_groups.insert(id);
+                }
+                if let Some(ui) = u.upgrade() {
+                    refresh_processes(&ui, &st);
+                }
+                return;
+            }
             st.selected_pid = Some(id as u32);
             if st.page == 0 {
                 st.page = 1;
@@ -421,6 +434,7 @@ fn main() {
             if let Some(ui) = u.upgrade() {
                 ui.set_page(st.page);
                 refresh_processes(&ui, &st);
+                pages::refresh_details_if_open(&ui, &st);
             }
         });
     }
@@ -443,7 +457,7 @@ fn main() {
         });
     }
     {
-        let (s, u) = (state.clone(), ui.as_weak());
+        let s = state.clone();
         ui.on_page_input_changed(move |a, b| {
             let mut st = s.borrow_mut();
             st.page_input = a.to_string();
@@ -664,19 +678,28 @@ fn refresh_visible(ui: &AppWindow, st: &mut AppState) {
     ui.set_status_line(st.status.clone().into());
     match st.page {
         0 => refresh_overview(ui, st),
-        1 => refresh_processes(ui, st),
+        1 => {
+            refresh_processes(ui, st);
+            // Details stays live every tick while it is open.
+            pages::refresh_details_if_open(ui, st);
+        }
         _ => pages::refresh_page(ui, st),
     }
 }
 
+/// 60-second window commands (100x40 viewbox), newest point pinned to
+/// the right edge so a short history occupies only its real share of
+/// the axis instead of stretching to look like a full minute.
 fn spark_commands(history: &[f32]) -> String {
     if history.len() < 2 {
         return String::new();
     }
+    let n = history.len().min(60);
+    let values = &history[history.len() - n..];
     let mut out = String::new();
-    for (i, v) in history.iter().enumerate() {
-        let x = i as f32 / (history.len() - 1) as f32 * 100.0;
-        let y = 40.0 - (v.clamp(0.0, 100.0) * 0.38);
+    for (i, v) in values.iter().enumerate() {
+        let x = 100.0 - (n - 1 - i) as f32 * (100.0 / 59.0);
+        let y = 39.0 - v.clamp(0.0, 100.0) * 0.37;
         out.push_str(&format!(
             "{} {:.1} {:.1} ",
             if i == 0 { "M" } else { "L" },
@@ -684,7 +707,20 @@ fn spark_commands(history: &[f32]) -> String {
             y
         ));
     }
+    let first_x = (100.0 - (n - 1) as f32 * (100.0 / 59.0)).max(0.0);
+    out.push_str(&format!("L 100 40 L {first_x:.1} 40 Z"));
     out
+}
+
+/// Short display name for a CPU brand string: first three words
+/// ("AMD EPYC", "Intel Core i7-3720QM") so the KPI card never elides.
+fn short_cpu_name(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().take(3).collect();
+    if words.is_empty() {
+        "CPU".to_string()
+    } else {
+        words.join(" ")
+    }
 }
 
 fn refresh_overview(ui: &AppWindow, st: &AppState) {
@@ -697,16 +733,15 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     ui.set_ov_cpu_value(format!("{:.0}%", snap.cpu_total_percent).into());
     ui.set_ov_cpu_detail(
         format!(
-            "{} • {} {} / {} {} • {}: {}",
-            snap.cpu_name,
+            "{}\n{} {} • {} {} • {}",
+            ltr(&short_cpu_name(&snap.cpu_name)),
             snap.cpu_cores_physical
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "?".into()),
             if st.ar() { "نواة" } else { "cores" },
             snap.cpu_threads_logical,
             if st.ar() { "خيط" } else { "threads" },
-            t.source,
-            snap.source
+            ltr(&snap.source)
         )
         .into(),
     );
@@ -718,7 +753,7 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     ui.set_ov_ram_value(format!("{:.0}%", ram_pct).into());
     ui.set_ov_ram_detail(
         format!(
-            "{} / {} • {} {}",
+            "{} / {}\n{} {}",
             fmt_bytes(snap.memory_used_bytes),
             fmt_bytes(snap.memory_total_bytes),
             if st.ar() { "متاح" } else { "available" },
@@ -738,11 +773,11 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
             );
             ui.set_ov_gpu_detail(
                 format!(
-                    "{} • VRAM {}",
-                    g.name,
+                    "{}\nVRAM {}",
+                    ltr(&g.name),
                     match &g.dedicated_memory_bytes {
                         Availability::Available(v) => fmt_bytes(*v),
-                        Availability::Unavailable(r) => format!("{} ({})", t.unavailable, r),
+                        Availability::Unavailable(_) => t.unavailable.to_string(),
                     }
                 )
                 .into(),
@@ -752,16 +787,26 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
             ui.set_ov_gpu_value(t.unavailable.into());
             ui.set_ov_gpu_detail(
                 if st.ar() {
-                    "لا بطاقة رسوميات مكتشفة"
+                    "لا بطاقة مكتشفة\nعلى هذا الجهاز"
                 } else {
-                    "no GPU adapter found"
+                    "No adapter found\non this device"
                 }
                 .into(),
             );
         }
         Availability::Unavailable(reason) => {
             ui.set_ov_gpu_value(t.unavailable.into());
-            ui.set_ov_gpu_detail(reason.clone().into());
+            let lower = reason.to_ascii_lowercase();
+            let short = if lower.contains("windows") {
+                if st.ar() {
+                    "متاح على Windows فقط\nلا قراءة على هذا النظام".to_string()
+                } else {
+                    "Windows only\nno reading on this OS".to_string()
+                }
+            } else {
+                humanize_reason(st.lang, reason).0
+            };
+            ui.set_ov_gpu_detail(short.into());
         }
     }
     let down: u64 = snap.networks.iter().map(|n| n.received_rate).sum();
@@ -769,37 +814,86 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     ui.set_ov_net_value(format!("↓{}", fmt_rate(down).replace(" ", "")).into());
     ui.set_ov_net_detail(
         format!(
-            "↑ {} • {} {}",
+            "↑ {}\n{} {}",
             fmt_rate(up),
             snap.networks.len(),
             if st.ar() { "واجهة" } else { "interfaces" }
         )
         .into(),
     );
-    let disk_line = snap
+    // Disk KPI: the system volume's used/total as the value, the rest
+    // as a short second line — never one long elided string.
+    let primary_disk = snap
         .disks
         .iter()
-        .take(3)
-        .map(|d| {
-            format!(
-                "{} {} / {}",
-                d.mount,
-                fmt_bytes(d.total_bytes.saturating_sub(d.available_bytes)),
-                fmt_bytes(d.total_bytes)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("   •   ");
-    ui.set_ov_disk_detail(
+        .find(|d| d.mount == "/" || d.mount.eq_ignore_ascii_case("C:\\"))
+        .or_else(|| snap.disks.iter().max_by_key(|d| d.total_bytes));
+    match primary_disk {
+        Some(d) => {
+            ui.set_ov_disk_value(
+                format!(
+                    "{} / {}",
+                    fmt_bytes(d.total_bytes.saturating_sub(d.available_bytes)),
+                    fmt_bytes(d.total_bytes)
+                )
+                .into(),
+            );
+            let others = snap.disks.len().saturating_sub(1);
+            ui.set_ov_disk_detail(
+                if others > 0 {
+                    format!(
+                        "{} • +{} {}",
+                        ltr(&d.mount),
+                        others,
+                        if st.ar() {
+                            "أقسام أخرى"
+                        } else {
+                            "more volumes"
+                        }
+                    )
+                } else {
+                    format!("{} • {}", ltr(&d.mount), ltr(&d.file_system))
+                }
+                .into(),
+            );
+        }
+        None => {
+            ui.set_ov_disk_value(t.unavailable.into());
+            ui.set_ov_disk_detail(
+                if st.ar() {
+                    "لا أقراص مكتشفة"
+                } else {
+                    "No disks found"
+                }
+                .into(),
+            );
+        }
+    }
+    ui.set_ov_fps_detail(pages::fps_line(st).into());
+    // CPU + RAM history from the same ring samples so the two lines
+    // share one honest time axis; stats name the real window length.
+    let samples: Vec<_> = st.ring.iter().collect();
+    let last60: Vec<_> = samples.iter().rev().take(60).rev().collect();
+    let cpu_series: Vec<f32> = last60.iter().map(|s| s.cpu_percent).collect();
+    let ram_series: Vec<f32> = last60.iter().map(|s| s.memory_used_percent).collect();
+    ui.set_spark_cpu(spark_commands(&cpu_series).into());
+    ui.set_spark_ram(spark_commands(&ram_series).into());
+    ui.set_spark_stats(
         format!(
-            "{}: {}",
-            if st.ar() { "الأقراص" } else { "Disks" },
-            disk_line
+            "{} {} • {} {} • {} {}",
+            if st.ar() { "معالج" } else { "CPU" },
+            ltr(&format!("{:.0}%", snap.cpu_total_percent)),
+            if st.ar() { "ذاكرة" } else { "RAM" },
+            ltr(&format!("{ram_pct:.0}%")),
+            if st.ar() { "آخر" } else { "last" },
+            ltr(&format!(
+                "{} {}",
+                last60.len().max(1),
+                if st.ar() { "ثانية" } else { "s" }
+            ))
         )
         .into(),
     );
-    ui.set_ov_fps_detail(pages::fps_line(st).into());
-    ui.set_spark_cpu(spark_commands(&st.cpu_history).into());
 
     let mut sorted: Vec<&ProcessInfo> = st.processes.iter().collect();
     sorted.sort_by(|a, b| {
@@ -839,6 +933,151 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     );
 }
 
+/// Process groups, Windows Task Manager style. Ids are the negative
+/// group-header row ids the UI renders as foldable section bands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcGroup {
+    Apps,
+    Background,
+    System,
+}
+impl ProcGroup {
+    fn header_id(self) -> i32 {
+        match self {
+            ProcGroup::Apps => -1,
+            ProcGroup::Background => -2,
+            ProcGroup::System => -3,
+        }
+    }
+}
+
+/// PIDs owning a visible, unowned, titled top-level window — the
+/// Windows "Apps" test. Raw user32 declarations (no extra dependency;
+/// otm-app has no `windows` crate), same pattern as AttachConsole in
+/// the self-test. Empty set off Windows.
+#[cfg(windows)]
+fn visible_window_pids() -> HashSet<u32> {
+    use std::ffi::c_void;
+    type Hwnd = *mut c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            callback: unsafe extern "system" fn(Hwnd, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+        fn GetWindow(hwnd: Hwnd, cmd: u32) -> Hwnd;
+        fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
+    }
+    unsafe extern "system" fn collect(hwnd: Hwnd, lparam: isize) -> i32 {
+        let set = &mut *(lparam as *mut HashSet<u32>);
+        const GW_OWNER: u32 = 4;
+        if IsWindowVisible(hwnd) != 0
+            && GetWindow(hwnd, GW_OWNER).is_null()
+            && GetWindowTextLengthW(hwnd) > 0
+        {
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 {
+                set.insert(pid);
+            }
+        }
+        1 // keep enumerating
+    }
+    let mut set: HashSet<u32> = HashSet::new();
+    unsafe {
+        EnumWindows(collect, &mut set as *mut HashSet<u32> as isize);
+    }
+    set
+}
+
+#[cfg(not(windows))]
+fn visible_window_pids() -> HashSet<u32> {
+    HashSet::new()
+}
+
+/// Classify one process. `windows` selects the rule set so both are
+/// unit-testable on any host:
+/// - Windows: protected/critical or a system account (SYSTEM / LOCAL
+///   SERVICE / NETWORK SERVICE) → Windows processes; a visible
+///   top-level window → Apps; an exe under \Windows\ → Windows
+///   processes; anything else → Background.
+/// - Linux (honest approximation, labelled as such in the UI): a
+///   kernel thread (no exe path) → System & kernel; the session
+///   user's processes → Apps; services and other users → Background.
+fn classify_process(
+    p: &ProcessInfo,
+    has_visible_window: bool,
+    current_user: Option<&str>,
+    windows: bool,
+) -> ProcGroup {
+    if windows {
+        let user_leaf = p
+            .user
+            .as_deref()
+            .unwrap_or("")
+            .rsplit('\\')
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if p.protected
+            || is_critical_name(&p.name)
+            || matches!(
+                user_leaf.as_str(),
+                "SYSTEM" | "LOCAL SERVICE" | "NETWORK SERVICE"
+            )
+        {
+            return ProcGroup::System;
+        }
+        if has_visible_window {
+            return ProcGroup::Apps;
+        }
+        if p.exe_path
+            .as_deref()
+            .map(|path| {
+                path.to_ascii_lowercase()
+                    .replace('/', "\\")
+                    .contains("\\windows\\")
+            })
+            .unwrap_or(false)
+        {
+            return ProcGroup::System;
+        }
+        ProcGroup::Background
+    } else if p.exe_path.is_none() {
+        ProcGroup::System
+    } else if match (p.user.as_deref(), current_user) {
+        (Some(user), Some(current)) => user == current,
+        (Some(user), None) => user != "root",
+        _ => false,
+    } {
+        ProcGroup::Apps
+    } else {
+        ProcGroup::Background
+    }
+}
+
+fn group_title(group: ProcGroup, ar: bool, windows: bool) -> (&'static str, &'static str) {
+    // (title, honest one-line explanation of the rule on this OS)
+    match (group, ar, windows) {
+        (ProcGroup::Apps, true, true) => ("تطبيقات", "لها نافذة مرئية"),
+        (ProcGroup::Apps, false, true) => ("Apps", "visible window"),
+        (ProcGroup::Apps, true, false) => ("تطبيقات", "جلسة المستخدم — تقريب Linux"),
+        (ProcGroup::Apps, false, false) => ("Apps", "user session — Linux approximation"),
+        (ProcGroup::Background, true, true) => ("عمليات خلفية", "بلا نافذة مرئية"),
+        (ProcGroup::Background, false, true) => ("Background processes", "no visible window"),
+        (ProcGroup::Background, true, false) => ("عمليات خلفية", "خدمات ومستخدمون آخرون"),
+        (ProcGroup::Background, false, false) => {
+            ("Background processes", "services and other users")
+        }
+        (ProcGroup::System, true, true) => ("عمليات Windows", "نظام وحسابات نظام"),
+        (ProcGroup::System, false, true) => ("Windows processes", "system and system accounts"),
+        (ProcGroup::System, true, false) => ("النظام والنواة", "خيوط نواة بلا ملف تنفيذي"),
+        (ProcGroup::System, false, false) => ("System & kernel", "kernel threads, no exe"),
+    }
+}
+
 pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
     let t = st.t();
     ui.set_page_title(t.nav[1].into());
@@ -869,40 +1108,112 @@ pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
         .into(),
     );
 
+    // Header totals: system CPU/memory from the snapshot, disk as the
+    // summed per-process rate (the only disk rate we really measure).
+    let disk_total: u64 = st
+        .processes
+        .iter()
+        .map(|p| p.disk_read_rate + p.disk_write_rate)
+        .sum();
+    match &st.snapshot {
+        Some(snap) => {
+            ui.set_proc_total_cpu(format!("{:.0}%", snap.cpu_total_percent).into());
+            let mem_pct = if snap.memory_total_bytes > 0 {
+                snap.memory_used_bytes as f64 / snap.memory_total_bytes as f64 * 100.0
+            } else {
+                0.0
+            };
+            ui.set_proc_total_mem(format!("{mem_pct:.0}%").into());
+        }
+        None => {
+            ui.set_proc_total_cpu("…".into());
+            ui.set_proc_total_mem("…".into());
+        }
+    }
+    ui.set_proc_total_disk(fmt_rate(disk_total).into());
+
+    let proc_row = |p: &ProcessInfo, indent: &str| -> Row {
+        let mut r = row(
+            &format!("{indent}{}", p.name),
+            &p.pid.to_string(),
+            &format!("{:.1}%", p.cpu_percent),
+            &fmt_bytes(p.memory_bytes),
+            &fmt_rate(p.disk_read_rate + p.disk_write_rate),
+            p.user.as_deref().unwrap_or("—"),
+            p.pid as i32,
+        );
+        r.selected = st.selected_pid == Some(p.pid);
+        r.warn = p.protected;
+        r
+    };
+
     let mut rows: Vec<Row> = Vec::new();
     if st.tree_mode {
         let all: Vec<ProcessInfo> = filtered.iter().map(|p| (*p).clone()).collect();
         for (p, depth) in tree_rows(&all) {
-            let indent = "    ".repeat(depth);
-            let mut r = row(
-                &format!("{}{}", indent, p.name),
-                &p.pid.to_string(),
-                &format!("{:.1}%", p.cpu_percent),
-                &fmt_bytes(p.memory_bytes),
-                &fmt_rate(p.disk_read_rate + p.disk_write_rate),
-                p.user.as_deref().unwrap_or("—"),
-                p.pid as i32,
-            );
-            r.selected = st.selected_pid == Some(p.pid);
-            r.warn = p.protected;
-            rows.push(r);
+            rows.push(proc_row(&p, &"    ".repeat(depth)));
         }
     } else {
+        // Grouped: Apps / Background / System with foldable headers.
+        // An active search force-expands every group so matches are
+        // never hidden inside a folded section.
+        let windows = cfg!(windows);
+        let visible = visible_window_pids();
+        let current_user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .ok();
         let mut list = filtered;
         sort_processes(&mut list, st.sort_key, false);
-        for p in list.iter().take(800) {
-            let mut r = row(
-                &p.name,
-                &p.pid.to_string(),
-                &format!("{:.1}%", p.cpu_percent),
-                &fmt_bytes(p.memory_bytes),
-                &fmt_rate(p.disk_read_rate + p.disk_write_rate),
-                p.user.as_deref().unwrap_or("—"),
-                p.pid as i32,
-            );
-            r.selected = st.selected_pid == Some(p.pid);
-            r.warn = p.protected;
-            rows.push(r);
+        for group in [ProcGroup::Apps, ProcGroup::Background, ProcGroup::System] {
+            let members: Vec<&&ProcessInfo> = list
+                .iter()
+                .filter(|p| {
+                    classify_process(
+                        p,
+                        visible.contains(&p.pid),
+                        current_user.as_deref(),
+                        windows,
+                    ) == group
+                })
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            let header_id = group.header_id();
+            let collapsed = st.search.trim().is_empty() && st.collapsed_groups.contains(&header_id);
+            let (title, explain) = group_title(group, st.ar(), windows);
+            let cpu_sum: f32 = members.iter().map(|p| p.cpu_percent).sum();
+            let mem_sum: u64 = members.iter().map(|p| p.memory_bytes).sum();
+            let arrow = if collapsed {
+                if st.ar() {
+                    "◂"
+                } else {
+                    "▸"
+                }
+            } else {
+                "▾"
+            };
+            rows.push(row(
+                &format!("{arrow} {title}"),
+                &format!(
+                    "({}) • {} {} • {} {} — {explain}",
+                    members.len(),
+                    if st.ar() { "معالج" } else { "CPU" },
+                    ltr(&format!("{cpu_sum:.1}%")),
+                    if st.ar() { "ذاكرة" } else { "RAM" },
+                    fmt_bytes(mem_sum),
+                ),
+                "",
+                "",
+                "",
+                "",
+                header_id,
+            ));
+            if !collapsed {
+                for p in members.iter().take(800) {
+                    rows.push(proc_row(p, ""));
+                }
+            }
         }
     }
     ui.set_proc_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -967,6 +1278,15 @@ fn refresh_hud(hud: &HudWindow, st: &AppState) {
                 fmt_bytes(snap.memory_used_bytes),
                 fmt_bytes(snap.memory_total_bytes)
             ));
+        }
+        if cfg.show_gpu {
+            parts.push(match &snap.gpus {
+                Availability::Available(gs) if !gs.is_empty() => match &gs[0].utilization_percent {
+                    Availability::Available(v) => format!("GPU {v:.0}%"),
+                    Availability::Unavailable(_) => "GPU —".to_string(),
+                },
+                _ => "GPU —".to_string(),
+            });
         }
         if cfg.show_network {
             let down: u64 = snap.networks.iter().map(|n| n.received_rate).sum();
@@ -1050,5 +1370,131 @@ pub fn fps_state_text(state: &FpsState) -> String {
     match state.detail() {
         Some(d) => format!("{} — {}", state.as_str(), d),
         None => state.as_str().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(name: &str, user: Option<&str>, exe: Option<&str>, protected: bool) -> ProcessInfo {
+        ProcessInfo {
+            pid: 100,
+            parent_pid: None,
+            name: name.to_string(),
+            exe_path: exe.map(|s| s.to_string()),
+            user: user.map(|s| s.to_string()),
+            status: "Run".to_string(),
+            cpu_percent: 0.0,
+            cpu_time_secs: 0,
+            memory_bytes: 0,
+            virtual_memory_bytes: 0,
+            disk_read_bytes: 0,
+            disk_write_bytes: 0,
+            disk_read_rate: 0,
+            disk_write_rate: 0,
+            start_time_unix: 0,
+            run_time_secs: 0,
+            threads: None,
+            handles: None,
+            gpu_percent: Availability::Unavailable("test".into()),
+            gpu_memory_bytes: Availability::Unavailable("test".into()),
+            network_rate: Availability::Unavailable("test".into()),
+            protected,
+            protection_reason: None,
+        }
+    }
+
+    #[test]
+    fn windows_classification() {
+        // Visible window -> Apps, even from a normal install path.
+        let app = proc(
+            "game.exe",
+            Some("PC\\abdullah"),
+            Some("C:\\Games\\game.exe"),
+            false,
+        );
+        assert_eq!(classify_process(&app, true, None, true), ProcGroup::Apps);
+        // No window, user path -> Background.
+        assert_eq!(
+            classify_process(&app, false, None, true),
+            ProcGroup::Background
+        );
+        // System account -> Windows processes even with a window.
+        let svc = proc(
+            "svchost.exe",
+            Some("NT AUTHORITY\\SYSTEM"),
+            Some("C:\\Windows\\System32\\svchost.exe"),
+            false,
+        );
+        assert_eq!(classify_process(&svc, true, None, true), ProcGroup::System);
+        // Protected/critical -> Windows processes.
+        let dwm = proc(
+            "dwm.exe",
+            Some("Window Manager\\DWM-1"),
+            Some("C:\\Windows\\System32\\dwm.exe"),
+            true,
+        );
+        assert_eq!(classify_process(&dwm, true, None, true), ProcGroup::System);
+        // No window but exe under \Windows\ -> Windows processes.
+        let conhost = proc(
+            "conhost.exe",
+            Some("PC\\abdullah"),
+            Some("C:\\Windows\\System32\\conhost.exe"),
+            false,
+        );
+        assert_eq!(
+            classify_process(&conhost, false, None, true),
+            ProcGroup::System
+        );
+    }
+
+    #[test]
+    fn linux_classification_is_the_declared_approximation() {
+        let kernel = proc("kworker/0:1", Some("root"), None, false);
+        assert_eq!(
+            classify_process(&kernel, false, Some("user"), false),
+            ProcGroup::System
+        );
+        let session = proc(
+            "onyx-task-manag",
+            Some("user"),
+            Some("/data/otm/app"),
+            false,
+        );
+        assert_eq!(
+            classify_process(&session, false, Some("user"), false),
+            ProcGroup::Apps
+        );
+        let service = proc("dockerd", Some("root"), Some("/usr/bin/dockerd"), false);
+        assert_eq!(
+            classify_process(&service, false, Some("user"), false),
+            ProcGroup::Background
+        );
+        let other = proc(
+            "postgres",
+            Some("postgres"),
+            Some("/usr/lib/postgres"),
+            false,
+        );
+        assert_eq!(
+            classify_process(&other, false, Some("user"), false),
+            ProcGroup::Background
+        );
+    }
+
+    #[test]
+    fn spark_window_is_right_aligned_and_closed() {
+        let few = spark_commands(&[10.0, 20.0]);
+        assert!(
+            few.starts_with("M 98.3"),
+            "short history must not stretch: {few}"
+        );
+        assert!(few.ends_with("Z"));
+        assert_eq!(spark_commands(&[5.0]), "");
+        assert_eq!(
+            short_cpu_name("AMD EPYC 7763 64-Core Processor"),
+            "AMD EPYC 7763"
+        );
     }
 }

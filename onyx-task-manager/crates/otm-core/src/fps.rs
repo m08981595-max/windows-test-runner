@@ -25,7 +25,8 @@ impl FrameStats {
         }
     }
     pub fn push_frame_time_ms(&mut self, ms: f64) {
-        if !(ms > 0.0) || ms > 10_000.0 {
+        // NaN rejected explicitly: it is neither <= 0 nor > 10_000.
+        if ms.is_nan() || ms <= 0.0 || ms > 10_000.0 {
             return;
         }
         if self.frame_times_ms.len() >= self.capacity {
@@ -42,9 +43,11 @@ impl FrameStats {
         let avg_ms = total / n as f64;
         let last = *self.frame_times_ms.back().unwrap();
         let mut sorted: Vec<f64> = self.frame_times_ms.iter().copied().collect();
-        sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
-        let slow_count = ((n as f64) * 0.01).ceil().max(1.0) as usize;
-        let slow_avg = sorted[..slow_count.min(n)].iter().sum::<f64>() / slow_count.min(n) as f64;
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let slow_count = (((n as f64) * 0.01).ceil().max(1.0) as usize).min(n);
+        // Slowest frames are the largest frame times: the tail of the
+        // ascending sort.
+        let slow_avg = sorted[n - slow_count..].iter().sum::<f64>() / slow_count as f64;
         Some(FpsSummary {
             fps_current: 1000.0 / last,
             fps_average: 1000.0 / avg_ms,

@@ -1,10 +1,10 @@
 //! Pages 2..10 content and all actions. Every button either performs the
 //! real action through otm-platform / otm-store or reports the exact
 //! refusal. Requested vs applied is always shown for limits.
-use crate::i18n::{fmt_bytes, fmt_rate, Lang};
+use crate::i18n::{fmt_bytes, fmt_rate, humanize_line, humanize_reason, ltr, Lang};
 use crate::{
-    copy_to_clipboard, descendants_of, fps_state_text, now_ms, open_url, priority_cycle,
-    refresh_processes, AppState, AppWindow, ConfirmKind, HudWindow, Row,
+    copy_to_clipboard, descendants_of, now_ms, open_url, priority_cycle, refresh_processes,
+    AppState, AppWindow, ChipItem, ConfirmKind, DetailRow, HudWindow, PerfItem, Row,
 };
 use otm_core::rules::{PriorityClass, ProfileKind, Rule};
 use otm_core::*;
@@ -59,7 +59,48 @@ fn set_page(
     ui.set_page_input2_label(input2_label.into());
 }
 
+fn set_headers(ui: &AppWindow, labels: [&str; 6]) {
+    let v: Vec<slint::SharedString> = labels.into_iter().map(|a| a.into()).collect();
+    ui.set_page_headers(ModelRc::from(Rc::new(VecModel::from(v))));
+}
+
+/// User-facing error text: plain sentence first, technical code as a
+/// small detail line. Raw platform English never headlines in Arabic.
+fn err_text(ar: bool, raw: &str) -> String {
+    humanize_line(if ar { Lang::Ar } else { Lang::En }, raw)
+}
+
+fn localize_state(ar: bool, raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let ar_text = match lower.as_str() {
+        "running" | "active" => "يعمل",
+        "stopped" => "متوقف",
+        "start_pending" => "جارٍ البدء",
+        "stop_pending" => "جارٍ الإيقاف",
+        "paused" => "موقوف مؤقتًا",
+        "automatic" => "تلقائي",
+        "manual" => "يدوي",
+        "disabled" => "معطّل",
+        "boot" => "عند الإقلاع",
+        "system" => "نظام",
+        "connected" => "متصل",
+        "disconnected" => "غير متصل",
+        "idle" => "خامل",
+        "sleep" | "sleeping" => "نائم",
+        "disk sleep" | "uninterruptible" => "نوم قرص",
+        "zombie" => "منتهٍ بانتظار الأب",
+        "tracing stop" | "stopped (tracing)" => "متوقف للتتبع",
+        _ => return raw.to_string(),
+    };
+    if ar {
+        ar_text.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
 pub fn fps_line(st: &AppState) -> String {
+    let ar = st.ar();
     match st.fps_tracker.summary() {
         Some(s) => format!(
             "FPS {:.0} (avg) • {:.1} ms • 1% low {:.0} • {}",
@@ -68,7 +109,76 @@ pub fn fps_line(st: &AppState) -> String {
             s.fps_one_percent_low,
             st.fps_tracker.target_process().unwrap_or("—")
         ),
-        None => format!("FPS: {}", fps_state_text(&st.fps_tracker.state())),
+        None => {
+            let (head, code) = match st.fps_tracker.state() {
+                FpsState::Active => (
+                    if ar {
+                        "القياس يعمل، بانتظار أول إطارات…"
+                    } else {
+                        "Measuring, waiting for the first frames…"
+                    },
+                    "active",
+                ),
+                FpsState::GameNotDetected => (
+                    if ar {
+                        "لا لعبة مكتشفة بعد — شغّل اللعبة أو اكتب اسم ملفها في صفحة HUD وابدأ القياس."
+                    } else {
+                        "No game detected yet — start the game, or type its exe name on the HUD page and start measuring."
+                    },
+                    "game_not_detected",
+                ),
+                FpsState::PresentMonMissing => (
+                    if ar {
+                        "أداة قياس FPS (PresentMon) غير موجودة بجانب التطبيق."
+                    } else {
+                        "The FPS measurement tool (PresentMon) is not beside the app."
+                    },
+                    "presentmon_missing",
+                ),
+                FpsState::PermissionRequired(_) => (
+                    if ar {
+                        "قياس FPS يحتاج صلاحيات أعلى (مسؤول أو مجموعة Performance Log Users)."
+                    } else {
+                        "FPS measurement needs higher permissions (administrator or Performance Log Users)."
+                    },
+                    "permission_required",
+                ),
+                FpsState::Unsupported(_) => (
+                    if ar {
+                        "قياس FPS غير مدعوم على هذا النظام أو مسار الرسوميات."
+                    } else {
+                        "FPS measurement is not supported on this OS or graphics path."
+                    },
+                    "unsupported",
+                ),
+            };
+            let state = st.fps_tracker.state();
+            let detail = state.detail().unwrap_or(code);
+            format!("FPS: {head}\n({detail})")
+        }
+    }
+}
+
+thread_local! {
+    static APP_HISTORY_PERIOD: std::cell::RefCell<i64> = const { std::cell::RefCell::new(0) };
+    static STARTUP_PENDING_DISABLE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn fmt_ago(ar: bool, secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 120 {
+        if ar {
+            "الآن".into()
+        } else {
+            "just now".into()
+        }
+    } else if secs < 3600 {
+        format!("{} {}", secs / 60, if ar { "دقيقة" } else { "min ago" })
+    } else if secs < 86400 {
+        format!("{} {}", secs / 3600, if ar { "ساعة" } else { "h ago" })
+    } else {
+        format!("{} {}", secs / 86400, if ar { "يوم" } else { "d ago" })
     }
 }
 
@@ -78,7 +188,17 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
     match st.page {
         2 => performance_page(ui, st),
         3 => {
-            let history = st.store.list_app_history().unwrap_or_default();
+            let period = APP_HISTORY_PERIOD.with(|v| *v.borrow());
+            let query = st.page_input.trim().to_ascii_lowercase();
+            let now_s = now_ms() / 1000;
+            let history: Vec<_> = st
+                .store
+                .list_app_history()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|h| query.is_empty() || h.exe_name.to_ascii_lowercase().contains(&query))
+                .filter(|h| period == 0 || h.last_seen_unix >= now_s - period)
+                .collect();
             let rows: Vec<Row> = history
                 .iter()
                 .enumerate()
@@ -92,35 +212,79 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                         } else {
                             "not collected"
                         },
-                        "",
-                        "",
+                        &format!(
+                            "{} {}",
+                            if ar { "آخر ظهور" } else { "last seen" },
+                            fmt_ago(ar, now_s - h.last_seen_unix)
+                        ),
+                        &format!(
+                            "{} {}",
+                            if ar { "أول ظهور" } else { "first seen" },
+                            fmt_ago(ar, now_s - h.first_seen_unix)
+                        ),
                         i as i32,
                         st.page_selected == i as i32,
                         false,
                     )
                 })
                 .collect();
+            set_headers(
+                ui,
+                if ar {
+                    [
+                        "التطبيق",
+                        "زمن المعالج",
+                        "مرات البدء",
+                        "الشبكة",
+                        "آخر ظهور",
+                        "أول ظهور",
+                    ]
+                } else {
+                    [
+                        "App",
+                        "CPU time",
+                        "Launches",
+                        "Network",
+                        "Last seen",
+                        "First seen",
+                    ]
+                },
+            );
             set_page(
                 ui,
                 t.nav[3],
                 if ar {
-                    "سجل منذ أول تفعيل لهذه الميزة على هذا الجهاز — لا يشمل ما قبل تثبيت التطبيق. شبكة كل تطبيق لا تُجمع (تحتاج ETW بصلاحيات مرتفعة) فتظهر «غير مُجمعة» بدل رقم مخترع."
+                    "سجل منذ أول تفعيل لهذه الميزة على هذا الجهاز — لا يشمل ما قبل تثبيت التطبيق. شبكة كل تطبيق لا تُجمع (تحتاج ETW بصلاحيات مرتفعة) فتظهر «غير مُجمعة» بدل رقم مخترع. الناشر غير مقروء من ملفات البرامج حاليًا."
                 } else {
-                    "History since this feature was first enabled on this device — it does not cover time before the app was installed. Per-app network is not collected (needs elevated ETW), shown as such instead of an invented number."
+                    "History since this feature was first enabled on this device — it does not cover time before the app was installed. Per-app network is not collected (needs elevated ETW), shown as such instead of an invented number. Publisher is not read from program files yet."
                 },
                 "",
                 rows,
                 if history.is_empty() {
                     if ar {
-                        "لسه مفيش سجل — الجمع بدأ الآن وسيظهر هنا مع الاستخدام."
+                        "لا سجل مطابق — الجمع بدأ الآن وسيظهر هنا مع الاستخدام، أو امسح البحث/الفترة."
                     } else {
-                        "No history yet — collection just started and will appear here as you use apps."
+                        "No matching history — collection just started and will appear here, or clear the search/period."
                     }
                 } else {
                     ""
                 },
-                vec![if ar { "تحديث" } else { "Refresh" }],
-                "",
+                vec![
+                    if ar { "تحديث" } else { "Refresh" },
+                    match (ar, period) {
+                        (true, 0) => "الفترة: الكل",
+                        (true, 86400) => "الفترة: آخر يوم",
+                        (true, _) => "الفترة: آخر أسبوع",
+                        (false, 0) => "Period: all",
+                        (false, 86400) => "Period: last day",
+                        (false, _) => "Period: last week",
+                    },
+                ],
+                if ar {
+                    "ابحث باسم التطبيق"
+                } else {
+                    "Search by app name"
+                },
                 "",
             );
         }
@@ -133,7 +297,7 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                             ui,
                             t.nav[4],
                             "",
-                            &e.0,
+                            &err_text(ar, &e.0),
                             vec![],
                             "",
                             vec![if ar {
@@ -167,15 +331,38 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                             "Disabled"
                         },
                         &e.source,
-                        e.publisher.as_deref().unwrap_or("—"),
+                        e.publisher.as_deref().unwrap_or(if ar {
+                            "غير معروف"
+                        } else {
+                            "unknown"
+                        }),
                         &e.command,
-                        "",
+                        if ar {
+                            "غير مقاس"
+                        } else {
+                            "not measured"
+                        },
                         i as i32,
                         st.page_selected == i as i32,
                         !e.enabled,
                     )
                 })
                 .collect();
+            set_headers(
+                ui,
+                if ar {
+                    ["الاسم", "الحالة", "المصدر", "الناشر", "الأمر", "تأثير البدء"]
+                } else {
+                    [
+                        "Name",
+                        "State",
+                        "Source",
+                        "Publisher",
+                        "Command",
+                        "Startup impact",
+                    ]
+                },
+            );
             set_page(
                 ui,
                 t.nav[4],
@@ -221,7 +408,7 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                             ui,
                             t.nav[5],
                             "",
-                            &e.0,
+                            &err_text(ar, &e.0),
                             vec![],
                             "",
                             vec![if ar {
@@ -255,7 +442,7 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                             &u.user_name
                         },
                         &u.session_id.to_string(),
-                        &u.state,
+                        &localize_state(ar, &u.state),
                         &format!("{:.1}%", cpu),
                         &fmt_bytes(mem),
                         &format!("{} {}", mine.len(), if ar { "عملية" } else { "processes" }),
@@ -265,6 +452,21 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                     )
                 })
                 .collect();
+            set_headers(
+                ui,
+                if ar {
+                    [
+                        "المستخدم",
+                        "الجلسة",
+                        "الحالة",
+                        "المعالج",
+                        "الذاكرة",
+                        "العمليات",
+                    ]
+                } else {
+                    ["User", "Session", "State", "CPU", "Memory", "Processes"]
+                },
+            );
             set_page(
                 ui,
                 t.nav[5],
@@ -290,7 +492,7 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                             ui,
                             t.nav[6],
                             "",
-                            &e.0,
+                            &err_text(ar, &e.0),
                             vec![],
                             "",
                             vec![if ar {
@@ -305,15 +507,21 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                     }
                 }
             }
+            let svc_query = st.page_input.trim().to_ascii_lowercase();
             let rows: Vec<Row> = st
                 .services_cache
                 .iter()
                 .enumerate()
+                .filter(|(_, s)| {
+                    svc_query.is_empty()
+                        || s.name.to_ascii_lowercase().contains(&svc_query)
+                        || s.display_name.to_ascii_lowercase().contains(&svc_query)
+                })
                 .map(|(i, s)| {
                     row(
                         &s.display_name,
-                        &s.state,
-                        &s.start_type,
+                        &localize_state(ar, &s.state),
+                        &localize_state(ar, &s.start_type),
                         &s.name,
                         &s.pid.map(|p| p.to_string()).unwrap_or_else(|| "—".into()),
                         if otm_platform::is_protected_service(&s.name) {
@@ -331,6 +539,28 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                     )
                 })
                 .collect();
+            set_headers(
+                ui,
+                if ar {
+                    [
+                        "الاسم",
+                        "الحالة",
+                        "نوع البدء",
+                        "اسم الخدمة",
+                        "PID",
+                        "الحماية",
+                    ]
+                } else {
+                    [
+                        "Name",
+                        "State",
+                        "Start type",
+                        "Service name",
+                        "PID",
+                        "Protection",
+                    ]
+                },
+            );
             set_page(
                 ui,
                 t.nav[6],
@@ -359,14 +589,37 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                     },
                     if ar { "تحديث" } else { "Refresh" },
                 ],
-                "",
+                if ar {
+                    "ابحث باسم الخدمة"
+                } else {
+                    "Search services"
+                },
                 "",
             );
         }
         7 => {
             let cfg = &st.hud_config;
+            let mark = |on: bool| if on { "✓" } else { "○" };
+            let elements = format!(
+                "{}: {} FPS • {} {} • {} {} • {} GPU • {} {} • {} {}",
+                if ar {
+                    "العناصر الظاهرة"
+                } else {
+                    "Shown elements"
+                },
+                mark(cfg.show_fps),
+                mark(cfg.show_cpu),
+                if ar { "معالج" } else { "CPU" },
+                mark(cfg.show_ram),
+                if ar { "ذاكرة" } else { "RAM" },
+                mark(cfg.show_gpu),
+                mark(cfg.show_network),
+                if ar { "شبكة" } else { "Network" },
+                mark(cfg.show_disk),
+                if ar { "قرص" } else { "Disk" },
+            );
             let body = format!(
-                "{}\n{}: {} • {}: {}% • {}: {}px • click-through: {}\n{}",
+                "{}\n{}: {} • {}: {}% • {}: {}px • {}: {}\n{}\n{}",
                 fps_line(st),
                 if ar {
                     "اللعبة/العملية"
@@ -378,12 +631,53 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                 cfg.opacity_percent,
                 if ar { "الخط" } else { "Font" },
                 cfg.font_size_px,
-                cfg.click_through,
+                if ar {
+                    "مرور النقرات"
+                } else {
+                    "Click-through"
+                },
+                if cfg.click_through {
+                    if ar {
+                        "مفعّل"
+                    } else {
+                        "on"
+                    }
+                } else if ar {
+                    "موقوف"
+                } else {
+                    "off"
+                },
+                elements,
                 if ar {
                     "قياس FPS من PresentMon (ETW) بدون حقن في اللعبة. بعض ألعاب Exclusive Fullscreen أو Anti-Cheat قد تمنع ظهور النافذة أو القياس — لن نحاول الالتفاف."
                 } else {
                     "FPS comes from PresentMon (ETW), no injection into the game. Some Exclusive Fullscreen or anti-cheat titles may block the overlay or measurement — we do not work around that."
                 }
+            );
+            ui.set_hud_preview_line(
+                match st.fps_tracker.summary() {
+                    Some(sample) => format!("FPS: {:.0}", sample.fps_average),
+                    None => {
+                        if ar {
+                            "\u{2066}FPS\u{2069}: لا لعبة بعد".to_string()
+                        } else {
+                            "FPS: no game yet".to_string()
+                        }
+                    }
+                }
+                .into(),
+            );
+            ui.set_hud_preview_sub(
+                format!(
+                    "{}: {} • {} {}% • {} {}px",
+                    if ar { "الهدف" } else { "Target" },
+                    st.fps_tracker.target_process().unwrap_or("—"),
+                    if ar { "الشفافية" } else { "Opacity" },
+                    cfg.opacity_percent,
+                    if ar { "الخط" } else { "Font" },
+                    cfg.font_size_px
+                )
+                .into(),
             );
             set_page(
                 ui,
@@ -428,6 +722,48 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                     } else {
                         "Opacity +/-"
                     },
+                    match (ar, cfg.font_size_px) {
+                        (true, 12) => "حجم الخط: 12px",
+                        (true, 16) => "حجم الخط: 16px",
+                        (true, 18) => "حجم الخط: 18px",
+                        (true, 20) => "حجم الخط: 20px",
+                        (true, _) => "حجم الخط: 14px",
+                        (false, 12) => "Font size: 12px",
+                        (false, 16) => "Font size: 16px",
+                        (false, 18) => "Font size: 18px",
+                        (false, 20) => "Font size: 20px",
+                        (false, _) => "Font size: 14px",
+                    },
+                    match (ar, cfg.show_cpu) {
+                        (true, true) => "✓ إظهار المعالج",
+                        (true, false) => "○ إظهار المعالج",
+                        (false, true) => "✓ Show CPU",
+                        (false, false) => "○ Show CPU",
+                    },
+                    match (ar, cfg.show_ram) {
+                        (true, true) => "✓ إظهار الذاكرة",
+                        (true, false) => "○ إظهار الذاكرة",
+                        (false, true) => "✓ Show RAM",
+                        (false, false) => "○ Show RAM",
+                    },
+                    match (ar, cfg.show_gpu) {
+                        (true, true) => "✓ إظهار GPU",
+                        (true, false) => "○ إظهار GPU",
+                        (false, true) => "✓ Show GPU",
+                        (false, false) => "○ Show GPU",
+                    },
+                    match (ar, cfg.show_network) {
+                        (true, true) => "✓ إظهار الشبكة",
+                        (true, false) => "○ إظهار الشبكة",
+                        (false, true) => "✓ Show network",
+                        (false, false) => "○ Show network",
+                    },
+                    match (ar, cfg.show_disk) {
+                        (true, true) => "✓ إظهار القرص",
+                        (true, false) => "○ إظهار القرص",
+                        (false, true) => "✓ Show disk",
+                        (false, false) => "○ Show disk",
+                    },
                 ],
                 if ar {
                     "اسم ملف اللعبة"
@@ -439,14 +775,33 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
         }
         8 => rules_page(ui, st),
         9 => {
-            let events = st.store.list_events(100).unwrap_or_default();
+            let prob_query = st.page_input.trim().to_ascii_lowercase();
+            let events: Vec<_> = st
+                .store
+                .list_events(100)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| {
+                    prob_query.is_empty()
+                        || e.kind.to_ascii_lowercase().contains(&prob_query)
+                        || e.summary.to_ascii_lowercase().contains(&prob_query)
+                        || e.component.to_ascii_lowercase().contains(&prob_query)
+                })
+                .collect();
             let rows: Vec<Row> = events
                 .iter()
                 .enumerate()
                 .map(|(i, e)| {
                     row(
                         &e.kind,
-                        &e.severity.as_str(),
+                        match (ar, e.severity) {
+                            (true, Severity::Info) => "معلومة",
+                            (true, Severity::Warning) => "تحذير",
+                            (true, Severity::Critical) => "حرج",
+                            (false, Severity::Info) => "info",
+                            (false, Severity::Warning) => "warning",
+                            (false, Severity::Critical) => "critical",
+                        },
                         &e.component,
                         e.related_name.as_deref().unwrap_or("—"),
                         &e.summary,
@@ -474,9 +829,24 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                     } else {
                         "Export preview"
                     },
-                    &st.export_preview[..st.export_preview.len().min(1500)]
+                    &st.export_preview[..st.export_preview.len().min(600)]
                 )
             };
+            set_headers(
+                ui,
+                if ar {
+                    ["النوع", "الشدة", "المكوّن", "المرتبط", "الملخص", "المصدر"]
+                } else {
+                    [
+                        "Kind",
+                        "Severity",
+                        "Component",
+                        "Related",
+                        "Summary",
+                        "Source",
+                    ]
+                },
+            );
             set_page(
                 ui,
                 t.nav[9],
@@ -498,14 +868,18 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                 },
                 vec![
                     if ar {
-                        "معاينة تقرير التصدير"
+                        "معاينة التصدير"
                     } else {
-                        "Preview export report"
+                        "Preview export"
                     },
                     if ar { "مسح السجل" } else { "Clear log" },
                     if ar { "تحديث" } else { "Refresh" },
                 ],
-                "",
+                if ar {
+                    "فلتر بالنوع أو المكوّن"
+                } else {
+                    "Filter by kind or component"
+                },
                 "",
             );
         }
@@ -550,125 +924,826 @@ fn pretty_diagnosis(json: &str, ar: bool) -> String {
     out
 }
 
+fn chart_commands(values: &[f32], max: f32) -> String {
+    if values.len() < 2 || max <= 0.0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let n = values.len();
+    for (i, v) in values.iter().enumerate() {
+        // Right-aligned 60-second window: newest point at x=100.
+        let x = 100.0 - (n - 1 - i) as f32 * (100.0 / 59.0);
+        let y = 39.0 - (v.clamp(0.0, max) / max) * 37.0;
+        out.push_str(&format!(
+            "{} {:.1} {:.1} ",
+            if i == 0 { "M" } else { "L" },
+            x,
+            y
+        ));
+    }
+    let first_x = 100.0 - (n - 1) as f32 * (100.0 / 59.0);
+    out.push_str(&format!("L 100 40 L {:.1} 40 Z", first_x.max(0.0)));
+    out
+}
+
 fn performance_page(ui: &AppWindow, st: &mut AppState) {
     let ar = st.ar();
     let t = st.t();
-    let tabs = [
-        "CPU",
-        "RAM",
-        "GPU",
-        "Disk",
-        "Network",
-        if ar { "حساسات" } else { "Sensors" },
-    ];
+    ui.set_page_title(t.nav[2].into());
+    ui.set_page_intro(
+        if ar {
+            "اختر مكوّنًا من القائمة. كل قراءة بمصدرها، والغائب يظهر بسبب غيابه — لا تقدير للحرارة أبدًا."
+        } else {
+            "Pick a component from the list. Every reading names its source; missing data shows why — temperatures are never estimated."
+        }
+        .into(),
+    );
     let Some(snap) = &st.snapshot else {
-        set_page(ui, t.nav[2], "", "…", vec![], "", tabs.to_vec(), "", "");
+        ui.set_perf_title("…".into());
         return;
     };
-    let (body, rows) = match st.perf_tab {
-        0 => (format!("{}\n{} {} / {} {} • {} {}",
-                snap.cpu_name,
-                snap.cpu_cores_physical.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
-                if ar { "نواة" } else { "cores" }, snap.cpu_threads_logical,
-                if ar { "خيط" } else { "threads" },
-                if ar { "التردد" } else { "Frequency" },
-                match &snap.cpu_frequency_mhz {
-                    Availability::Available(f) => format!("{} MHz", f),
-                    Availability::Unavailable(r) => format!("{} ({})", t.unavailable, r),
-                }),
-            snap.cpu_per_core_percent.iter().enumerate().map(|(i, v)| row(
-                &format!("{} {}", if ar { "نواة" } else { "Core" }, i),
-                &format!("{:.1}%", v), "", "", "", "", i as i32, false, *v > 90.0)).collect()),
-        1 => {
-            let mut sorted: Vec<&ProcessInfo> = st.processes.iter().collect();
-            sorted.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
-            (format!("{} {} / {} • {} {} • swap {} / {} • committed: {}",
-                if ar { "المستخدم" } else { "Used" }, fmt_bytes(snap.memory_used_bytes),
-                fmt_bytes(snap.memory_total_bytes),
-                if ar { "متاح" } else { "available" }, fmt_bytes(snap.memory_available_bytes),
-                fmt_bytes(snap.swap_used_bytes), fmt_bytes(snap.swap_total_bytes),
-                match &snap.committed_bytes {
-                    Availability::Available(v) => fmt_bytes(*v),
-                    Availability::Unavailable(r) => format!("{} ({})", t.unavailable, r),
-                }),
-            sorted.iter().take(30).enumerate().map(|(i, p)| row(
-                &p.name, &p.pid.to_string(), &fmt_bytes(p.memory_bytes),
-                &fmt_bytes(p.virtual_memory_bytes), "", "", i as i32, false, false)).collect())
-        }
-        2 => match &snap.gpus {
-            Availability::Available(gs) => (String::new(), gs.iter().enumerate().map(|(i, g)| row(
-                &g.name,
-                &match &g.utilization_percent {
+    // Last-60-seconds history from the ring buffer (real samples).
+    let samples: Vec<_> = st.ring.iter().cloned().collect();
+    let last60: Vec<_> = samples.iter().rev().take(60).rev().collect();
+    let series =
+        |f: &dyn Fn(&MetricSample) -> f32| -> Vec<f32> { last60.iter().map(|s| f(s)).collect() };
+    let cpu_series = series(&|s| s.cpu_percent);
+    let mem_series = series(&|s| s.memory_used_percent);
+    let disk_series = series(&|s| (s.disk_read_rate + s.disk_write_rate) as f32);
+    let net_series = series(&|s| (s.network_down_rate + s.network_up_rate) as f32);
+    let gpu_series = series(&|s| s.gpu_percent.unwrap_or(0.0));
+    let max_of = |v: &[f32]| v.iter().cloned().fold(1.0f32, f32::max);
+
+    let ram_pct = if snap.memory_total_bytes > 0 {
+        snap.memory_used_bytes as f64 / snap.memory_total_bytes as f64 * 100.0
+    } else {
+        0.0
+    };
+    let disk_rate: u64 = st
+        .processes
+        .iter()
+        .map(|p| p.disk_read_rate + p.disk_write_rate)
+        .sum();
+    let net_down: u64 = snap.networks.iter().map(|n| n.received_rate).sum();
+    let net_up: u64 = snap.networks.iter().map(|n| n.transmitted_rate).sum();
+    let (gpu_value, gpu_sub, gpu_available) = match &snap.gpus {
+        Availability::Available(gs) if !gs.is_empty() => {
+            let g = &gs[0];
+            (
+                match &g.utilization_percent {
                     Availability::Available(v) => format!("{:.0}%", v),
                     Availability::Unavailable(_) => t.unavailable.to_string(),
                 },
-                &match &g.dedicated_memory_bytes {
-                    Availability::Available(v) => fmt_bytes(*v),
-                    Availability::Unavailable(_) => "—".into(),
-                },
-                &match &g.shared_memory_bytes {
-                    Availability::Available(v) => fmt_bytes(*v),
-                    Availability::Unavailable(_) => "—".into(),
-                },
-                &match &g.temperature_c {
-                    Availability::Available(v) => format!("{:.0}°C", v),
-                    Availability::Unavailable(_) => "—".into(),
-                },
-                &match &g.driver {
-                    Availability::Available(d) => d.clone(),
-                    Availability::Unavailable(_) => "—".into(),
-                },
-                i as i32, false, false)).collect()),
-            Availability::Unavailable(r) => (format!("GPU: {} — {}", t.unavailable, r), vec![]),
+                g.name.clone(),
+                true,
+            )
+        }
+        Availability::Available(_) => (
+            t.unavailable.to_string(),
+            if ar {
+                "لا بطاقة مكتشفة".into()
+            } else {
+                "no adapter found".into()
+            },
+            false,
+        ),
+        Availability::Unavailable(r) => (
+            t.unavailable.to_string(),
+            humanize_reason(st.lang, r).0,
+            false,
+        ),
+    };
+    let (sensor_value, sensor_sub, sensor_available) = match &snap.sensors {
+        Availability::Available(list) if !list.is_empty() => (
+            list[0]
+                .temperature_c
+                .map(|v| format!("{:.0}°C", v))
+                .unwrap_or_else(|| t.unavailable.to_string()),
+            list[0].label.clone(),
+            true,
+        ),
+        Availability::Available(_) => (
+            t.unavailable.to_string(),
+            if ar {
+                "لا حساسات".into()
+            } else {
+                "no sensors".into()
+            },
+            false,
+        ),
+        Availability::Unavailable(r) => (
+            t.unavailable.to_string(),
+            humanize_reason(st.lang, r).0,
+            false,
+        ),
+    };
+
+    let tab = st.perf_tab.min(5);
+    let items = vec![
+        PerfItem {
+            label: t.cpu.into(),
+            value: format!("{:.0}%", snap.cpu_total_percent).into(),
+            sub: match &snap.cpu_frequency_mhz {
+                Availability::Available(f) => format!("{:.2} GHz", *f as f64 / 1000.0),
+                Availability::Unavailable(_) => snap.cpu_name.clone(),
+            }
+            .into(),
+            spark: chart_commands(&cpu_series, 100.0).into(),
+            selected: tab == 0,
+            idx: 0,
+            available: true,
         },
-        3 => (if ar { "الأقسام المنطقية من sysinfo؛ معدل القرص الفيزيائي وزمن الاستجابة من عدّادات Windows PDH عند توفرها." }
-              else { "Logical volumes from sysinfo; physical disk throughput/response come from Windows PDH counters where available." }.to_string(),
-            snap.disks.iter().enumerate().map(|(i, d)| row(
-                &d.mount, &d.file_system,
-                &format!("{} / {}", fmt_bytes(d.total_bytes.saturating_sub(d.available_bytes)),
-                         fmt_bytes(d.total_bytes)),
-                &match &d.read_rate {
-                    Availability::Available(v) => fmt_rate(*v),
-                    Availability::Unavailable(_) => t.unavailable.to_string(),
+        PerfItem {
+            label: t.ram.into(),
+            value: format!(
+                "{} / {}",
+                fmt_bytes(snap.memory_used_bytes),
+                fmt_bytes(snap.memory_total_bytes)
+            )
+            .into(),
+            sub: format!("{:.0}%", ram_pct).into(),
+            spark: chart_commands(&mem_series, 100.0).into(),
+            selected: tab == 1,
+            idx: 1,
+            available: true,
+        },
+        PerfItem {
+            label: t.gpu.into(),
+            value: gpu_value.clone().into(),
+            sub: gpu_sub.clone().into(),
+            spark: if gpu_available {
+                chart_commands(&gpu_series, 100.0)
+            } else {
+                String::new()
+            }
+            .into(),
+            selected: tab == 2,
+            idx: 2,
+            available: gpu_available,
+        },
+        PerfItem {
+            label: if ar { "القرص" } else { "Disk" }.into(),
+            value: fmt_rate(disk_rate).into(),
+            sub: snap
+                .disks
+                .first()
+                .map(|d| format!("{} {}", d.mount, fmt_bytes(d.total_bytes)))
+                .unwrap_or_default()
+                .into(),
+            spark: chart_commands(&disk_series, max_of(&disk_series)).into(),
+            selected: tab == 3,
+            idx: 3,
+            available: true,
+        },
+        PerfItem {
+            label: t.network.into(),
+            value: format!("↓ {} ↑ {}", fmt_rate(net_down), fmt_rate(net_up)).into(),
+            sub: format!(
+                "{} {}",
+                snap.networks.len(),
+                if ar { "واجهة" } else { "interfaces" }
+            )
+            .into(),
+            spark: chart_commands(&net_series, max_of(&net_series)).into(),
+            selected: tab == 4,
+            idx: 4,
+            available: true,
+        },
+        PerfItem {
+            label: if ar { "حساسات" } else { "Sensors" }.into(),
+            value: sensor_value.clone().into(),
+            sub: sensor_sub.clone().into(),
+            spark: "".into(),
+            selected: tab == 5,
+            idx: 5,
+            available: sensor_available,
+        },
+    ];
+    ui.set_perf_items(ModelRc::from(Rc::new(VecModel::from(items))));
+
+    let stats_pct = |v: &[f32], cur: f32| -> String {
+        let min = v.iter().cloned().fold(f32::MAX, f32::min);
+        let max = v.iter().cloned().fold(0.0f32, f32::max);
+        // Name the real window: a 5-sample history is labelled 5s,
+        // not dressed up as a full minute.
+        let window = v.len().max(1);
+        if v.is_empty() {
+            format!("{:.0}%", cur)
+        } else if ar {
+            format!(
+                "الآن {} • الأدنى {} • الأعلى {} • آخر {}",
+                ltr(&format!("{:.0}%", cur)),
+                ltr(&format!("{:.0}%", min)),
+                ltr(&format!("{:.0}%", max)),
+                ltr(&format!("{window} ثانية"))
+            )
+        } else {
+            format!(
+                "now {:.0}% • min {:.0}% • max {:.0}% • last {}s",
+                cur, min, max, window
+            )
+        }
+    };
+    let uptime = format!(
+        "{}:{:02}:{:02}",
+        snap.uptime_secs / 3600,
+        (snap.uptime_secs % 3600) / 60,
+        snap.uptime_secs % 60
+    );
+    let threads: u64 = st
+        .processes
+        .iter()
+        .filter_map(|p| p.threads)
+        .map(|v| v as u64)
+        .sum();
+    let handles: u64 = st
+        .processes
+        .iter()
+        .filter_map(|p| p.handles)
+        .map(|v| v as u64)
+        .sum();
+
+    let (title, subtitle, chart, chart_stats, empty, empty_detail, details, rows, headers): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Vec<String>,
+        Vec<Row>,
+        [&str; 6],
+    ) = match tab {
+        0 => (
+            t.cpu.to_string(),
+            snap.cpu_name.clone(),
+            chart_commands(&cpu_series, 100.0),
+            stats_pct(&cpu_series, snap.cpu_total_percent),
+            String::new(),
+            String::new(),
+            vec![
+                format!(
+                    "{}: {:.0}%",
+                    if ar {
+                        "الاستخدام"
+                    } else {
+                        "Utilization"
+                    },
+                    snap.cpu_total_percent
+                ),
+                format!(
+                    "{}: {}",
+                    if ar { "التردد" } else { "Speed" },
+                    match &snap.cpu_frequency_mhz {
+                        Availability::Available(f) => format!("{:.2} GHz", *f as f64 / 1000.0),
+                        Availability::Unavailable(r) => humanize_reason(st.lang, r).0,
+                    }
+                ),
+                format!(
+                    "{}: {}",
+                    if ar { "العمليات" } else { "Processes" },
+                    snap.process_count
+                ),
+                format!(
+                    "{}: {}",
+                    if ar { "الخيوط" } else { "Threads" },
+                    if threads > 0 {
+                        threads.to_string()
+                    } else {
+                        "—".into()
+                    }
+                ),
+                format!(
+                    "{}: {}",
+                    if ar { "المقابض" } else { "Handles" },
+                    if handles > 0 {
+                        handles.to_string()
+                    } else {
+                        "—".into()
+                    }
+                ),
+                format!(
+                    "{}: {}",
+                    if ar {
+                        "مدة التشغيل"
+                    } else {
+                        "Up time"
+                    },
+                    ltr(&uptime)
+                ),
+                format!(
+                    "{}: {} / {}",
+                    if ar {
+                        "أنوية / خيوط"
+                    } else {
+                        "Cores / threads"
+                    },
+                    snap.cpu_cores_physical
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                    snap.cpu_threads_logical
+                ),
+                format!("{}: {}", t.source, snap.source),
+            ],
+            snap.cpu_per_core_percent
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    row(
+                        &format!("{} {}", if ar { "نواة" } else { "Core" }, i),
+                        &format!("{:.1}%", v),
+                        "",
+                        "",
+                        "",
+                        "",
+                        i as i32,
+                        false,
+                        *v > 90.0,
+                    )
+                })
+                .collect(),
+            if ar {
+                ["النواة", "الاستخدام", "", "", "", ""]
+            } else {
+                ["Core", "Utilization", "", "", "", ""]
+            },
+        ),
+        1 => {
+            let mut sorted: Vec<&ProcessInfo> = st.processes.iter().collect();
+            sorted.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+            (
+                t.ram.to_string(),
+                format!(
+                    "{} / {}",
+                    fmt_bytes(snap.memory_used_bytes),
+                    fmt_bytes(snap.memory_total_bytes)
+                ),
+                chart_commands(&mem_series, 100.0),
+                stats_pct(&mem_series, ram_pct as f32),
+                String::new(),
+                String::new(),
+                vec![
+                    format!(
+                        "{}: {}",
+                        if ar { "المستخدم" } else { "Used" },
+                        fmt_bytes(snap.memory_used_bytes)
+                    ),
+                    format!(
+                        "{}: {}",
+                        if ar { "المتاح" } else { "Available" },
+                        fmt_bytes(snap.memory_available_bytes)
+                    ),
+                    format!(
+                        "{}: {}",
+                        if ar { "الكلي" } else { "Total" },
+                        fmt_bytes(snap.memory_total_bytes)
+                    ),
+                    format!("{}: {:.0}%", if ar { "النسبة" } else { "Percent" }, ram_pct),
+                    format!(
+                        "swap: {} / {}",
+                        fmt_bytes(snap.swap_used_bytes),
+                        fmt_bytes(snap.swap_total_bytes)
+                    ),
+                    format!(
+                        "{}: {}",
+                        if ar { "الملتزم" } else { "Committed" },
+                        match &snap.committed_bytes {
+                            Availability::Available(v) => fmt_bytes(*v),
+                            Availability::Unavailable(r) => humanize_reason(st.lang, r).0,
+                        }
+                    ),
+                    format!(
+                        "{}: {}",
+                        if ar { "العمليات" } else { "Processes" },
+                        snap.process_count
+                    ),
+                    format!("{}: {}", t.source, snap.source),
+                ],
+                sorted
+                    .iter()
+                    .take(30)
+                    .enumerate()
+                    .map(|(i, p)| {
+                        row(
+                            &p.name,
+                            &p.pid.to_string(),
+                            &fmt_bytes(p.memory_bytes),
+                            &fmt_bytes(p.virtual_memory_bytes),
+                            "",
+                            "",
+                            i as i32,
+                            false,
+                            false,
+                        )
+                    })
+                    .collect(),
+                if ar {
+                    ["العملية", "PID", "الذاكرة", "افتراضية", "", ""]
+                } else {
+                    ["Process", "PID", "Memory", "Virtual", "", ""]
                 },
-                &match &d.response_ms {
-                    Availability::Available(v) => format!("{:.1} ms", v),
-                    Availability::Unavailable(_) => "—".into(),
+            )
+        }
+        2 => match &snap.gpus {
+            Availability::Available(gs) if !gs.is_empty() => {
+                let g = &gs[0];
+                (
+                    t.gpu.to_string(),
+                    g.name.clone(),
+                    chart_commands(&gpu_series, 100.0),
+                    stats_pct(
+                        &gpu_series,
+                        match &g.utilization_percent {
+                            Availability::Available(v) => *v,
+                            Availability::Unavailable(_) => 0.0,
+                        },
+                    ),
+                    String::new(),
+                    String::new(),
+                    vec![
+                        format!(
+                            "{}: {}",
+                            if ar {
+                                "الاستخدام"
+                            } else {
+                                "Utilization"
+                            },
+                            match &g.utilization_percent {
+                                Availability::Available(v) => format!("{:.0}%", v),
+                                Availability::Unavailable(r) => humanize_reason(st.lang, r).0,
+                            }
+                        ),
+                        format!(
+                            "VRAM: {}",
+                            match &g.dedicated_memory_bytes {
+                                Availability::Available(v) => fmt_bytes(*v),
+                                Availability::Unavailable(r) => humanize_reason(st.lang, r).0,
+                            }
+                        ),
+                        format!(
+                            "{}: {}",
+                            if ar {
+                                "ذاكرة مشتركة"
+                            } else {
+                                "Shared memory"
+                            },
+                            match &g.shared_memory_bytes {
+                                Availability::Available(v) => fmt_bytes(*v),
+                                Availability::Unavailable(r) => humanize_reason(st.lang, r).0,
+                            }
+                        ),
+                        format!(
+                            "{}: {}",
+                            if ar { "الحرارة" } else { "Temperature" },
+                            match &g.temperature_c {
+                                Availability::Available(v) => format!("{:.0}°C", v),
+                                Availability::Unavailable(r) => humanize_reason(st.lang, r).0,
+                            }
+                        ),
+                        format!(
+                            "{}: {}",
+                            if ar { "التعريف" } else { "Driver" },
+                            match &g.driver {
+                                Availability::Available(d) => d.clone(),
+                                Availability::Unavailable(r) => humanize_reason(st.lang, r).0,
+                            }
+                        ),
+                        format!("{}: {}", if ar { "البطاقات" } else { "Adapters" }, gs.len()),
+                        format!("{}: {}", t.source, snap.source),
+                        String::new(),
+                    ],
+                    gs.iter()
+                        .enumerate()
+                        .map(|(i, g)| {
+                            row(
+                                &g.name,
+                                &match &g.utilization_percent {
+                                    Availability::Available(v) => format!("{:.0}%", v),
+                                    Availability::Unavailable(_) => t.unavailable.to_string(),
+                                },
+                                &match &g.dedicated_memory_bytes {
+                                    Availability::Available(v) => fmt_bytes(*v),
+                                    Availability::Unavailable(_) => "—".into(),
+                                },
+                                &match &g.shared_memory_bytes {
+                                    Availability::Available(v) => fmt_bytes(*v),
+                                    Availability::Unavailable(_) => "—".into(),
+                                },
+                                &match &g.temperature_c {
+                                    Availability::Available(v) => format!("{:.0}°C", v),
+                                    Availability::Unavailable(_) => "—".into(),
+                                },
+                                &match &g.driver {
+                                    Availability::Available(d) => d.clone(),
+                                    Availability::Unavailable(_) => "—".into(),
+                                },
+                                i as i32,
+                                false,
+                                false,
+                            )
+                        })
+                        .collect(),
+                    if ar {
+                        [
+                            "البطاقة",
+                            "الاستخدام",
+                            "VRAM",
+                            "مشتركة",
+                            "الحرارة",
+                            "التعريف",
+                        ]
+                    } else {
+                        ["Adapter", "Utilization", "VRAM", "Shared", "Temp", "Driver"]
+                    },
+                )
+            }
+            Availability::Available(_) => (
+                t.gpu.to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                if ar {
+                    "لا بطاقة رسوميات مكتشفة على هذا الجهاز.".into()
+                } else {
+                    "No GPU adapter found on this device.".into()
                 },
-                if d.removable { "removable" } else { "" },
-                i as i32, false, false)).collect()),
-        4 => (if ar { "معدلات الواجهات حقيقية من عدّادات النظام. إسناد الشبكة لكل عملية غير مُجمع بدون ETW مرتفع الصلاحية." }
-              else { "Interface rates are real OS counters. Per-process network attribution is not collected without elevated ETW." }.to_string(),
-            snap.networks.iter().enumerate().map(|(i, n)| row(
-                &n.name, &format!("↓ {}", fmt_rate(n.received_rate)),
-                &format!("↑ {}", fmt_rate(n.transmitted_rate)),
-                &format!("Σ ↓{} ↑{}", fmt_bytes(n.received_total_session),
-                         fmt_bytes(n.transmitted_total_session)),
-                n.mac.as_deref().unwrap_or("—"), "", i as i32, false, false)).collect()),
+                String::new(),
+                vec![],
+                vec![],
+                ["", "", "", "", "", ""],
+            ),
+            Availability::Unavailable(r) => {
+                let (head, detail) = humanize_reason(st.lang, r);
+                (
+                    t.gpu.to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    head,
+                    detail,
+                    vec![],
+                    vec![],
+                    ["", "", "", "", "", ""],
+                )
+            }
+        },
+        3 => (
+            if ar {
+                "القرص".into()
+            } else {
+                "Disk".into()
+            },
+            if ar {
+                "الأقسام المنطقية؛ معدل القرص الفيزيائي من عدّادات Windows عند توفرها".into()
+            } else {
+                "Logical volumes; physical throughput from Windows counters where available".into()
+            },
+            chart_commands(&disk_series, max_of(&disk_series)),
+            format!(
+                "{} {} • {} {}",
+                if ar { "الآن" } else { "now" },
+                fmt_rate(disk_rate),
+                if ar { "الأعلى" } else { "max" },
+                fmt_rate(max_of(&disk_series) as u64)
+            ),
+            String::new(),
+            String::new(),
+            snap.disks
+                .iter()
+                .take(4)
+                .flat_map(|d| {
+                    [
+                        format!(
+                            "{}: {} / {}",
+                            ltr(&d.mount),
+                            fmt_bytes(d.total_bytes.saturating_sub(d.available_bytes)),
+                            fmt_bytes(d.total_bytes)
+                        ),
+                        format!(
+                            "{} {}",
+                            d.file_system,
+                            if d.removable {
+                                if ar {
+                                    "• قابل للإزالة"
+                                } else {
+                                    "• removable"
+                                }
+                            } else {
+                                ""
+                            }
+                        ),
+                    ]
+                })
+                .collect(),
+            snap.disks
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    row(
+                        &ltr(&d.mount),
+                        &d.file_system,
+                        &format!(
+                            "{} / {}",
+                            fmt_bytes(d.total_bytes.saturating_sub(d.available_bytes)),
+                            fmt_bytes(d.total_bytes)
+                        ),
+                        &match &d.read_rate {
+                            Availability::Available(v) => fmt_rate(*v),
+                            Availability::Unavailable(_) => t.unavailable.to_string(),
+                        },
+                        &match &d.response_ms {
+                            Availability::Available(v) => format!("{:.1} ms", v),
+                            Availability::Unavailable(_) => "—".into(),
+                        },
+                        if d.removable {
+                            if ar {
+                                "قابل للإزالة"
+                            } else {
+                                "removable"
+                            }
+                        } else {
+                            ""
+                        },
+                        i as i32,
+                        false,
+                        false,
+                    )
+                })
+                .collect(),
+            if ar {
+                [
+                    "القسم",
+                    "النظام",
+                    "المستخدم / الكلي",
+                    "القراءة",
+                    "الاستجابة",
+                    "النوع",
+                ]
+            } else {
+                [
+                    "Volume",
+                    "File system",
+                    "Used / total",
+                    "Read",
+                    "Response",
+                    "Type",
+                ]
+            },
+        ),
+        4 => (
+            t.network.to_string(),
+            if ar {
+                "معدلات الواجهات حقيقية؛ إسناد الشبكة لكل عملية غير مُجمع بدون ETW مرتفع".into()
+            } else {
+                "Real interface rates; per-process attribution needs elevated ETW".into()
+            },
+            chart_commands(&net_series, max_of(&net_series)),
+            format!(
+                "↓ {} ↑ {} • {} {}",
+                fmt_rate(net_down),
+                fmt_rate(net_up),
+                if ar { "الأعلى" } else { "max" },
+                fmt_rate(max_of(&net_series) as u64)
+            ),
+            String::new(),
+            String::new(),
+            vec![
+                format!(
+                    "{}: ↓ {}",
+                    if ar { "الاستقبال" } else { "Receive" },
+                    fmt_rate(net_down)
+                ),
+                format!(
+                    "{}: ↑ {}",
+                    if ar { "الإرسال" } else { "Send" },
+                    fmt_rate(net_up)
+                ),
+                format!(
+                    "{}: {}",
+                    if ar { "الواجهات" } else { "Interfaces" },
+                    snap.networks.len()
+                ),
+                format!("{}: {}", t.source, snap.source),
+            ],
+            snap.networks
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    row(
+                        &n.name,
+                        &format!("↓ {}", fmt_rate(n.received_rate)),
+                        &format!("↑ {}", fmt_rate(n.transmitted_rate)),
+                        &format!(
+                            "Σ ↓{} ↑{}",
+                            fmt_bytes(n.received_total_session),
+                            fmt_bytes(n.transmitted_total_session)
+                        ),
+                        n.mac.as_deref().unwrap_or("—"),
+                        "",
+                        i as i32,
+                        false,
+                        false,
+                    )
+                })
+                .collect(),
+            if ar {
+                ["الواجهة", "استقبال", "إرسال", "مجموع الجلسة", "MAC", ""]
+            } else {
+                ["Interface", "Receive", "Send", "Session total", "MAC", ""]
+            },
+        ),
         _ => match &snap.sensors {
-            Availability::Available(list) => (String::new(), list.iter().enumerate().map(|(i, s)| row(
-                &s.label,
-                &s.temperature_c.map(|v| format!("{:.1}°C", v))
-                    .unwrap_or_else(|| t.unavailable.to_string()),
-                "", "", "", "", i as i32, false, false)).collect()),
-            Availability::Unavailable(r) => (format!("{} — {}", t.unavailable, r), vec![]),
+            Availability::Available(list) if !list.is_empty() => (
+                if ar {
+                    "حساسات".into()
+                } else {
+                    "Sensors".into()
+                },
+                String::new(),
+                String::new(),
+                String::new(),
+                if ar {
+                    "لا تاريخ رسم للحساسات بعد — القيم الحالية في الجدول.".into()
+                } else {
+                    "No sensor history chart yet — current values are in the table.".into()
+                },
+                String::new(),
+                vec![],
+                list.iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        row(
+                            &s.label,
+                            &s.temperature_c
+                                .map(|v| format!("{:.1}°C", v))
+                                .unwrap_or_else(|| t.unavailable.to_string()),
+                            "",
+                            "",
+                            "",
+                            "",
+                            i as i32,
+                            false,
+                            false,
+                        )
+                    })
+                    .collect(),
+                if ar {
+                    ["الحساس", "الحرارة", "", "", "", ""]
+                } else {
+                    ["Sensor", "Temperature", "", "", "", ""]
+                },
+            ),
+            Availability::Available(_) => (
+                if ar {
+                    "حساسات".into()
+                } else {
+                    "Sensors".into()
+                },
+                String::new(),
+                String::new(),
+                String::new(),
+                if ar {
+                    "لا حساسات حرارة على هذا الجهاز.".into()
+                } else {
+                    "No temperature sensors on this device.".into()
+                },
+                String::new(),
+                vec![],
+                vec![],
+                ["", "", "", "", "", ""],
+            ),
+            Availability::Unavailable(r) => {
+                let (head, detail) = humanize_reason(st.lang, r);
+                (
+                    if ar {
+                        "حساسات".into()
+                    } else {
+                        "Sensors".into()
+                    },
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    head,
+                    detail,
+                    vec![],
+                    vec![],
+                    ["", "", "", "", "", ""],
+                )
+            }
         },
     };
-    set_page(
-        ui,
-        t.nav[2],
-        if ar {
-            "اختر مكوّنًا. كل قراءة بمصدرها، والغائب يظهر بسبب غيابه — لا تقدير للحرارة أبدًا."
-        } else {
-            "Pick a component. Every reading names its source; missing data shows why — temperatures are never estimated."
-        },
-        &body,
-        rows,
-        "",
-        tabs.to_vec(),
-        "",
-        "",
-    );
+
+    ui.set_perf_title(title.into());
+    ui.set_perf_subtitle(subtitle.into());
+    ui.set_perf_chart(chart.into());
+    ui.set_perf_chart_stats(chart_stats.into());
+    ui.set_perf_empty(empty.into());
+    ui.set_perf_empty_detail(empty_detail.into());
+    let details: Vec<slint::SharedString> = details.into_iter().map(|d| d.into()).collect();
+    ui.set_perf_details(ModelRc::from(Rc::new(VecModel::from(details))));
+    ui.set_perf_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+    let headers: Vec<slint::SharedString> = headers.into_iter().map(|h| h.into()).collect();
+    ui.set_perf_headers(ModelRc::from(Rc::new(VecModel::from(headers))));
 }
 
 fn rules_page(ui: &AppWindow, st: &mut AppState) {
@@ -729,6 +1804,28 @@ fn rules_page(ui: &AppWindow, st: &mut AppState) {
             )
         })
         .collect();
+    set_headers(
+        ui,
+        if ar {
+            [
+                "البرنامج",
+                "الحالة",
+                "حد المعالج",
+                "حد الذاكرة",
+                "الأولوية",
+                "نوع الحد",
+            ]
+        } else {
+            [
+                "Program",
+                "State",
+                "CPU limit",
+                "Memory limit",
+                "Priority",
+                "Limit kind",
+            ]
+        },
+    );
     set_page(
         ui,
         t.nav[8],
@@ -755,15 +1852,11 @@ fn rules_page(ui: &AppWindow, st: &mut AppState) {
                 "Add rule"
             },
             if ar {
-                "تفعيل/إيقاف المحددة"
+                "تفعيل/إيقاف"
             } else {
-                "Toggle selected"
+                "Toggle"
             },
-            if ar {
-                "حذف المحددة"
-            } else {
-                "Delete selected"
-            },
+            if ar { "حذف" } else { "Delete" },
             if ar {
                 "الملف التالي"
             } else {
@@ -773,6 +1866,11 @@ fn rules_page(ui: &AppWindow, st: &mut AppState) {
                 "تشغيل تحت Job"
             } else {
                 "Launch under Job"
+            },
+            if ar {
+                "اختبار جاف"
+            } else {
+                "Dry test"
             },
         ],
         if ar {
@@ -793,11 +1891,11 @@ fn settings_page(ui: &AppWindow, st: &mut AppState) {
     let t = st.t();
     let own = st.processes.iter().find(|p| p.pid == std::process::id());
     let body = format!(
-        "{}\n{}: {} • {}: {} • {}: {}\n{}: {} • elevated: {}\n{}",
+        "{}\n{}: {} • {}: {} • {}: {}\n{}: {} • {}: {}\n{}",
         if ar {
-            "اللغة / Language — معدل التحديث — تصدير تقرير بمعاينة — إظهار HUD — مسح السجل (بتأكيد)."
+            "إعدادات محلية فقط على هذا الجهاز."
         } else {
-            "Language — refresh rate — export report with preview — show HUD — clear history (with confirmation)."
+            "Local settings on this device only."
         },
         if ar {
             "استهلاك التطبيق نفسه"
@@ -828,21 +1926,412 @@ fn settings_page(ui: &AppWindow, st: &mut AppState) {
         } else {
             "everything local in SQLite, nothing uploaded, command lines are not recorded"
         },
-        otm_platform::is_elevated(),
         if ar {
-            "الأزرار أسفل: لغة، تحديث، معاينة تصدير، HUD، مسح."
+            "يعمل كمسؤول"
         } else {
-            "Buttons below: language, refresh, export preview, HUD, clear."
+            "Running elevated"
+        },
+        if otm_platform::is_elevated() {
+            if ar {
+                "نعم"
+            } else {
+                "yes"
+            }
+        } else if ar {
+            "لا — وهو الوضع الآمن الافتراضي"
+        } else {
+            "no — the safe default"
+        },
+        if ar {
+            "كل خيار أسفل بسطر شرح، ولا يُطبق تغيير خطر بلا تأكيد."
+        } else {
+            "Every option below explains itself; nothing risky applies without confirmation."
         }
     );
     ui.set_page_title(t.nav[10].into());
     ui.set_settings_body(body.into());
+    let ms: u64 = st
+        .store
+        .get_setting("refresh_ms")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1000);
+    ui.set_refresh_label(
+        match (ar, ms) {
+            (true, 2000) => "كل ثانيتين",
+            (true, 5000) => "كل 5 ثوانٍ",
+            (true, _) => "كل ثانية",
+            (false, 2000) => "Every 2s",
+            (false, 5000) => "Every 5s",
+            (false, _) => "Every 1s",
+        }
+        .into(),
+    );
 }
 
 // ---------------------------------------------------------------- actions
 
+// ---------------------------------------------------------------- Details
+// Full-width Details view inside the Processes page (segmented tab, so
+// the 11-page navigation of the Rawy spec stays intact). State lives
+// here because AppState is owned by main.rs; the UI thread is the only
+// caller. Columns are selectable (default 8 of 13 — paradox of choice),
+// sorting is by header click, CSV export writes a real file through
+// otm_core::process_view::to_csv and shows its path.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetCol {
+    Name,
+    Pid,
+    Parent,
+    User,
+    Status,
+    Cpu,
+    Memory,
+    Virtual,
+    DiskRead,
+    DiskWrite,
+    Threads,
+    Handles,
+    Path,
+}
+
+const DET_COLS: [(DetCol, &str, &str); 13] = [
+    (DetCol::Name, "الاسم", "Name"),
+    (DetCol::Pid, "PID", "PID"),
+    (DetCol::Parent, "الأب PID", "Parent PID"),
+    (DetCol::User, "المستخدم", "User"),
+    (DetCol::Status, "الحالة", "Status"),
+    (DetCol::Cpu, "المعالج", "CPU"),
+    (DetCol::Memory, "الذاكرة", "Memory"),
+    (DetCol::Virtual, "افتراضية", "Virtual"),
+    (DetCol::DiskRead, "قراءة القرص", "Disk read"),
+    (DetCol::DiskWrite, "كتابة القرص", "Disk write"),
+    (DetCol::Threads, "الخيوط", "Threads"),
+    (DetCol::Handles, "المقابض", "Handles"),
+    (DetCol::Path, "المسار", "Path"),
+];
+
+struct DetailsState {
+    visible: Vec<DetCol>,
+    sort: DetCol,
+    asc: bool,
+    status: String,
+}
+
+thread_local! {
+    static DETAILS: std::cell::RefCell<DetailsState> = const {
+        std::cell::RefCell::new(DetailsState {
+            visible: Vec::new(),
+            sort: DetCol::Cpu,
+            asc: false,
+            status: String::new(),
+        })
+    };
+}
+
+fn details_default_visible() -> Vec<DetCol> {
+    vec![
+        DetCol::Name,
+        DetCol::Pid,
+        DetCol::User,
+        DetCol::Status,
+        DetCol::Cpu,
+        DetCol::Memory,
+        DetCol::Threads,
+        DetCol::Path,
+    ]
+}
+
+fn det_cell(col: DetCol, p: &ProcessInfo, ar: bool) -> String {
+    match col {
+        DetCol::Name => p.name.clone(),
+        DetCol::Pid => p.pid.to_string(),
+        DetCol::Parent => p
+            .parent_pid
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "—".into()),
+        DetCol::User => p.user.clone().unwrap_or_else(|| "—".into()),
+        DetCol::Status => localize_state(ar, &p.status),
+        DetCol::Cpu => format!("{:.1}%", p.cpu_percent),
+        DetCol::Memory => fmt_bytes(p.memory_bytes),
+        DetCol::Virtual => fmt_bytes(p.virtual_memory_bytes),
+        DetCol::DiskRead => fmt_rate(p.disk_read_rate),
+        DetCol::DiskWrite => fmt_rate(p.disk_write_rate),
+        DetCol::Threads => p
+            .threads
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "—".into()),
+        DetCol::Handles => p
+            .handles
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "—".into()),
+        DetCol::Path => p.exe_path.as_deref().map(ltr).unwrap_or_else(|| "—".into()),
+    }
+}
+
+fn det_sort(procs: &mut Vec<&ProcessInfo>, col: DetCol, asc: bool) {
+    use std::cmp::Ordering;
+    let cmp = |a: &&ProcessInfo, b: &&ProcessInfo| -> Ordering {
+        match col {
+            DetCol::Name => a
+                .name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase()),
+            DetCol::Pid => a.pid.cmp(&b.pid),
+            DetCol::Parent => a.parent_pid.cmp(&b.parent_pid),
+            DetCol::User => a.user.cmp(&b.user),
+            DetCol::Status => a.status.cmp(&b.status),
+            DetCol::Cpu => a
+                .cpu_percent
+                .partial_cmp(&b.cpu_percent)
+                .unwrap_or(Ordering::Equal),
+            DetCol::Memory => a.memory_bytes.cmp(&b.memory_bytes),
+            DetCol::Virtual => a.virtual_memory_bytes.cmp(&b.virtual_memory_bytes),
+            DetCol::DiskRead => a.disk_read_rate.cmp(&b.disk_read_rate),
+            DetCol::DiskWrite => a.disk_write_rate.cmp(&b.disk_write_rate),
+            DetCol::Threads => a.threads.cmp(&b.threads),
+            DetCol::Handles => a.handles.cmp(&b.handles),
+            DetCol::Path => a.exe_path.cmp(&b.exe_path),
+        }
+    };
+    procs.sort_by(|a, b| if asc { cmp(a, b) } else { cmp(b, a) });
+}
+
+/// Live-refresh Details from the UI tick while it is open, so its
+/// rows/values/selection never freeze at the moment it was opened.
+pub fn refresh_details_if_open(ui: &AppWindow, st: &AppState) {
+    if ui.get_details_mode() {
+        details_refresh(ui, st);
+    }
+}
+
+fn details_refresh(ui: &AppWindow, st: &AppState) {
+    let ar = st.ar();
+    DETAILS.with(|cell| {
+        let mut d = cell.borrow_mut();
+        if d.visible.is_empty() {
+            d.visible = details_default_visible();
+        }
+        let visible = d.visible.clone();
+        let mut procs: Vec<&ProcessInfo> = st.processes.iter().collect();
+        det_sort(&mut procs, d.sort, d.asc);
+        let cpu_slot = visible
+            .iter()
+            .position(|c| *c == DetCol::Cpu)
+            .map(|v| v as i32)
+            .unwrap_or(-1);
+        let mem_slot = visible
+            .iter()
+            .position(|c| *c == DetCol::Memory)
+            .map(|v| v as i32)
+            .unwrap_or(-1);
+        let rows: Vec<DetailRow> = procs
+            .iter()
+            .map(|p| {
+                let mut cells: [String; 10] = Default::default();
+                for (i, col) in visible.iter().take(10).enumerate() {
+                    cells[i] = det_cell(*col, p, ar);
+                }
+                let mem_mb = p.memory_bytes as f32 / 1048576.0;
+                DetailRow {
+                    c0: cells[0].clone().into(),
+                    c1: cells[1].clone().into(),
+                    c2: cells[2].clone().into(),
+                    c3: cells[3].clone().into(),
+                    c4: cells[4].clone().into(),
+                    c5: cells[5].clone().into(),
+                    c6: cells[6].clone().into(),
+                    c7: cells[7].clone().into(),
+                    c8: cells[8].clone().into(),
+                    c9: cells[9].clone().into(),
+                    id: p.pid as i32,
+                    selected: st.selected_pid == Some(p.pid),
+                    warn: p.protected,
+                    cpu_heat: p.cpu_percent,
+                    mem_heat: if mem_mb >= 600.0 {
+                        35.0
+                    } else if mem_mb >= 150.0 {
+                        20.0
+                    } else if mem_mb >= 25.0 {
+                        5.0
+                    } else {
+                        0.0
+                    },
+                    cpu_slot,
+                    mem_slot,
+                }
+            })
+            .collect();
+        ui.set_details_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+        let headers: Vec<slint::SharedString> = visible
+            .iter()
+            .take(10)
+            .map(|col| {
+                DET_COLS
+                    .iter()
+                    .find(|(c, _, _)| c == col)
+                    .map(|(_, a, e)| if ar { *a } else { *e })
+                    .unwrap_or("")
+                    .into()
+            })
+            .collect();
+        ui.set_details_headers(ModelRc::from(Rc::new(VecModel::from(headers))));
+        let chips: Vec<ChipItem> = DET_COLS
+            .iter()
+            .enumerate()
+            .map(|(i, (col, a, e))| ChipItem {
+                label: if ar { *a } else { *e }.into(),
+                on: visible.contains(col),
+                idx: i as i32,
+            })
+            .collect();
+        let (chips1, chips2) = chips.split_at(7.min(chips.len()));
+        ui.set_details_columns(ModelRc::from(Rc::new(VecModel::from(chips1.to_vec()))));
+        ui.set_details_columns_2(ModelRc::from(Rc::new(VecModel::from(chips2.to_vec()))));
+        ui.set_details_col_count(visible.len().min(10) as i32);
+        ui.set_details_sort_slot(
+            visible
+                .iter()
+                .position(|c| *c == d.sort)
+                .map(|v| v as i32)
+                .unwrap_or(-1),
+        );
+        ui.set_details_sort_asc(d.asc);
+        ui.set_details_status(d.status.clone().into());
+        ui.set_details_count(
+            format!("{} {}", procs.len(), if ar { "عملية" } else { "processes" }).into(),
+        );
+    });
+}
+
+fn details_export(ui: &AppWindow, st: &mut AppState) {
+    let ar = st.ar();
+    let (sort, asc) = DETAILS.with(|cell| {
+        let d = cell.borrow();
+        (d.sort, d.asc)
+    });
+    let mut procs: Vec<&ProcessInfo> = st.processes.iter().collect();
+    det_sort(&mut procs, sort, asc);
+    let csv = otm_core::process_view::to_csv(&procs);
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".into());
+    let downloads = std::path::Path::new(&home).join("Downloads");
+    let dir = if downloads.is_dir() {
+        downloads
+    } else {
+        std::path::PathBuf::from(&home)
+    };
+    let path = dir.join(format!("onyx-processes-{}.csv", now_ms() / 1000));
+    let msg = match std::fs::write(&path, &csv) {
+        Ok(()) => {
+            if ar {
+                format!(
+                    "تم تصدير {} عملية إلى {}",
+                    procs.len(),
+                    ltr(&path.display().to_string())
+                )
+            } else {
+                format!("Exported {} processes to {}", procs.len(), path.display())
+            }
+        }
+        Err(e) => err_text(ar, &format!("CSV export failed: {e}")),
+    };
+    DETAILS.with(|cell| cell.borrow_mut().status = msg.clone());
+    st.status = msg;
+    details_refresh(ui, st);
+}
+
+/// Returns true when the action was a Details action (handled here).
+fn details_action(ui: &AppWindow, st: &mut AppState, action: &str) -> bool {
+    let ar = st.ar();
+    match action {
+        "details-open" => {
+            ui.set_details_mode(true);
+            details_refresh(ui, st);
+            true
+        }
+        "details-close" => {
+            ui.set_details_mode(false);
+            refresh_processes(ui, st);
+            true
+        }
+        "details-export" => {
+            details_export(ui, st);
+            true
+        }
+        _ if action.starts_with("details-col:") => {
+            if let Ok(idx) = action["details-col:".len()..].parse::<usize>() {
+                if let Some((col, _, _)) = DET_COLS.get(idx) {
+                    DETAILS.with(|cell| {
+                        let mut d = cell.borrow_mut();
+                        if d.visible.is_empty() {
+                            d.visible = details_default_visible();
+                        }
+                        if let Some(pos) = d.visible.iter().position(|c| c == col) {
+                            if d.visible.len() <= 3 {
+                                d.status = if ar {
+                                    "لازم 3 أعمدة على الأقل عشان الجدول يفضل مقروء.".into()
+                                } else {
+                                    "Keep at least 3 columns so the table stays readable.".into()
+                                };
+                            } else {
+                                d.visible.remove(pos);
+                            }
+                        } else if d.visible.len() >= 10 {
+                            d.status = if ar {
+                                "الحد الأقصى 10 أعمدة ظاهرة — أخفِ عمودًا أولًا.".into()
+                            } else {
+                                "At most 10 visible columns — hide one first.".into()
+                            };
+                        } else {
+                            // Keep canonical column order regardless of click order.
+                            let order = |c: &DetCol| {
+                                DET_COLS.iter().position(|(x, _, _)| x == c).unwrap_or(99)
+                            };
+                            d.visible.push(*col);
+                            d.visible.sort_by_key(|c| order(c));
+                        }
+                    });
+                }
+            }
+            details_refresh(ui, st);
+            true
+        }
+        _ if action.starts_with("details-sort:") => {
+            if let Ok(slot) = action["details-sort:".len()..].parse::<usize>() {
+                DETAILS.with(|cell| {
+                    let mut d = cell.borrow_mut();
+                    if d.visible.is_empty() {
+                        d.visible = details_default_visible();
+                    }
+                    if let Some(col) = d.visible.get(slot).copied() {
+                        if d.sort == col {
+                            d.asc = !d.asc;
+                        } else {
+                            d.sort = col;
+                            d.asc = matches!(
+                                col,
+                                DetCol::Name | DetCol::User | DetCol::Status | DetCol::Path
+                            );
+                        }
+                    }
+                });
+            }
+            details_refresh(ui, st);
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn proc_action(ui: &AppWindow, st: &mut AppState, action: &str) {
     let ar = st.ar();
+    if details_action(ui, st, action) {
+        return;
+    }
     if action == "launch" {
         let path = ui.get_launch_path().to_string();
         if path.trim().is_empty() {
@@ -877,7 +2366,7 @@ pub fn proc_action(ui: &AppWindow, st: &mut AppState, action: &str) {
                     pid
                 )
             }
-            Err(e) => e.0,
+            Err(e) => err_text(ar, &e.0),
         };
         return;
     }
@@ -943,7 +2432,7 @@ pub fn proc_action(ui: &AppWindow, st: &mut AppState, action: &str) {
                     );
                     format!("{}: {} → {}", proc_.name, before, next.as_str())
                 }
-                Err(e) => e.0,
+                Err(e) => err_text(ar, &e.0),
             };
         }
         "affinity" => {
@@ -987,7 +2476,7 @@ pub fn proc_action(ui: &AppWindow, st: &mut AppState, action: &str) {
                     );
                     format!("{} affinity {:#x} → {:#x}", proc_.name, before, next)
                 }
-                Err(e) => e.0,
+                Err(e) => err_text(ar, &e.0),
             };
         }
         "suspend" | "resume" => {
@@ -1025,7 +2514,7 @@ pub fn proc_action(ui: &AppWindow, st: &mut AppState, action: &str) {
                         }
                     )
                 }
-                Err(e) => e.0,
+                Err(e) => err_text(ar, &e.0),
             };
         }
         "location" | "properties" => {
@@ -1038,7 +2527,7 @@ pub fn proc_action(ui: &AppWindow, st: &mut AppState, action: &str) {
                     };
                     match r {
                         Ok(()) => path.clone(),
-                        Err(e) => e.0,
+                        Err(e) => err_text(ar, &e.0),
                     }
                 }
                 None => if ar {
@@ -1150,7 +2639,7 @@ pub fn confirm_yes(ui: &AppWindow, st: &mut AppState) {
                                 "user confirmed",
                                 &e.0,
                             );
-                            e.0
+                            err_text(ar, &e.0)
                         }
                     };
                 }
@@ -1179,7 +2668,7 @@ pub fn confirm_yes(ui: &AppWindow, st: &mut AppState) {
                         if ar { "عملية" } else { "processes" }
                     )
                 }
-                Err(e) => e.0,
+                Err(e) => err_text(ar, &e.0),
             };
         }
         ConfirmKind::ServiceStart(name) => {
@@ -1199,7 +2688,7 @@ pub fn confirm_yes(ui: &AppWindow, st: &mut AppState) {
                     st.services_cache.clear();
                     format!("{} {}", name, if ar { "بدأت" } else { "started" })
                 }
-                Err(e) => e.0,
+                Err(e) => err_text(ar, &e.0),
             };
         }
         ConfirmKind::ServiceStop(name) => {
@@ -1219,7 +2708,7 @@ pub fn confirm_yes(ui: &AppWindow, st: &mut AppState) {
                     st.services_cache.clear();
                     format!("{} {}", name, if ar { "توقفت" } else { "stopped" })
                 }
-                Err(e) => e.0,
+                Err(e) => err_text(ar, &e.0),
             };
         }
         ConfirmKind::ClearHistory => {
@@ -1243,6 +2732,18 @@ pub fn page_action(ui: &AppWindow, hud: Option<&HudWindow>, st: &mut AppState, i
         2 => {
             st.perf_tab = idx.max(0) as usize;
         }
+        3 => {
+            if idx == 1 {
+                APP_HISTORY_PERIOD.with(|v| {
+                    let mut v = v.borrow_mut();
+                    *v = match *v {
+                        0 => 86400,
+                        86400 => 7 * 86400,
+                        _ => 0,
+                    };
+                });
+            }
+        }
         4 => {
             if idx == 2 {
                 st.startup_cache.clear();
@@ -1250,6 +2751,27 @@ pub fn page_action(ui: &AppWindow, hud: Option<&HudWindow>, st: &mut AppState, i
             if (idx == 0 || idx == 1) && st.page_selected >= 0 {
                 if let Some(entry) = st.startup_cache.get(st.page_selected as usize).cloned() {
                     let enable = idx == 0;
+                    if !enable && entry.enabled {
+                        let pending = STARTUP_PENDING_DISABLE.with(|v| v.borrow().clone());
+                        if pending.as_deref() != Some(entry.name.as_str()) {
+                            STARTUP_PENDING_DISABLE
+                                .with(|v| *v.borrow_mut() = Some(entry.name.clone()));
+                            st.status = if ar {
+                                format!(
+                                    "تعطيل «{}» يعني أنه لن يعمل تلقائيًا عند بدء التشغيل. اضغط «تعطيل المحدد» مرة أخرى للتأكيد.",
+                                    entry.name
+                                )
+                            } else {
+                                format!(
+                                    "Disabling \u{201c}{}\u{201d} means it will not run automatically at startup. Press Disable selected again to confirm.",
+                                    entry.name
+                                )
+                            };
+                            refresh_page(ui, st);
+                            return;
+                        }
+                        STARTUP_PENDING_DISABLE.with(|v| *v.borrow_mut() = None);
+                    }
                     st.status = match otm_platform::set_startup_enabled(&entry, enable) {
                         Ok(before) => {
                             st.log_action(
@@ -1280,7 +2802,7 @@ pub fn page_action(ui: &AppWindow, hud: Option<&HudWindow>, st: &mut AppState, i
                                 }
                             )
                         }
-                        Err(e) => e.0,
+                        Err(e) => err_text(ar, &e.0),
                     };
                 }
             }
@@ -1449,7 +2971,7 @@ fn hud_action(hud: Option<&HudWindow>, st: &mut AppState, idx: i32) {
                         } else {
                             FpsState::Unsupported(e.clone())
                         });
-                    st.status = e;
+                    st.status = err_text(ar, &e);
                 }
             }
         }
@@ -1468,7 +2990,25 @@ fn hud_action(hud: Option<&HudWindow>, st: &mut AppState, idx: i32) {
         3 => {
             st.hud_config.click_through = !st.hud_config.click_through;
             apply_click_through(st);
-            st.status = format!("click-through: {}", st.hud_config.click_through);
+            st.status = format!(
+                "{}: {}",
+                if ar {
+                    "مرور النقرات للعبة"
+                } else {
+                    "Click-through"
+                },
+                if st.hud_config.click_through {
+                    if ar {
+                        "مفعّل"
+                    } else {
+                        "on"
+                    }
+                } else if ar {
+                    "موقوف"
+                } else {
+                    "off"
+                }
+            );
         }
         4 => {
             st.hud_config.opacity_percent = match st.hud_config.opacity_percent {
@@ -1483,7 +3023,77 @@ fn hud_action(hud: Option<&HudWindow>, st: &mut AppState, idx: i32) {
                 st.hud_config.opacity_percent
             );
         }
+        5 => {
+            st.hud_config.font_size_px = match st.hud_config.font_size_px {
+                14 => 16,
+                16 => 18,
+                18 => 20,
+                20 => 12,
+                _ => 14,
+            };
+            st.status = format!(
+                "{} {}px",
+                if ar {
+                    "حجم خط HUD"
+                } else {
+                    "HUD font size"
+                },
+                st.hud_config.font_size_px
+            );
+        }
+        6..=10 => {
+            // Element toggles. Refuse to hide the last shown metric:
+            // an empty HUD is a config error, said out loud.
+            let cfg = &mut st.hud_config;
+            let shown = [
+                cfg.show_fps,
+                cfg.show_cpu,
+                cfg.show_ram,
+                cfg.show_gpu,
+                cfg.show_network,
+                cfg.show_disk,
+            ]
+            .iter()
+            .filter(|on| **on)
+            .count();
+            let slot = match idx {
+                6 => &mut cfg.show_cpu,
+                7 => &mut cfg.show_ram,
+                8 => &mut cfg.show_gpu,
+                9 => &mut cfg.show_network,
+                _ => &mut cfg.show_disk,
+            };
+            if *slot && shown <= 1 {
+                st.status = if ar {
+                    "لازم عنصر واحد على الأقل يفضل ظاهر في HUD.".into()
+                } else {
+                    "At least one HUD element must stay visible.".into()
+                };
+            } else {
+                *slot = !*slot;
+                let on = *slot;
+                st.status = format!(
+                    "{}: {}",
+                    if ar { "عنصر HUD" } else { "HUD element" },
+                    if on {
+                        if ar {
+                            "ظاهر"
+                        } else {
+                            "shown"
+                        }
+                    } else if ar {
+                        "مخفي"
+                    } else {
+                        "hidden"
+                    }
+                );
+            }
+        }
         _ => {}
+    }
+    // Settings save immediately, not only on exit.
+    if let Ok(json) = serde_json::to_string(&st.hud_config) {
+        let _ = st.store.set_setting("hud_config", &json);
     }
 }
 
@@ -1491,6 +3101,7 @@ fn hud_action(hud: Option<&HudWindow>, st: &mut AppState, idx: i32) {
 /// title and set WS_EX_TRANSPARENT through the platform layer; elsewhere
 /// the state is reported honestly instead of pretending.
 fn apply_click_through(st: &mut AppState) {
+    let ar = st.ar();
     #[cfg(windows)]
     {
         match otm_platform::find_window_by_title("ONYX HUD") {
@@ -1498,18 +3109,33 @@ fn apply_click_through(st: &mut AppState) {
                 if let Err(e) =
                     otm_platform::set_hud_click_through(hwnd, st.hud_config.click_through)
                 {
-                    st.status = e.0;
+                    st.status = err_text(ar, &e.0);
                 }
             }
-            Err(e) => st.status = e.0,
+            Err(e) => st.status = err_text(ar, &e.0),
         }
     }
     #[cfg(not(windows))]
     {
-        st.status = format!(
-            "click-through={} (applies on Windows; this build cannot set it here)",
-            st.hud_config.click_through
-        );
+        st.status = if ar {
+            format!(
+                "مرور النقرات للعبة: {} — يُطبق على Windows؛ هذه النسخة لا تستطيع ضبطه هنا.",
+                if st.hud_config.click_through {
+                    "مفعّل"
+                } else {
+                    "موقوف"
+                }
+            )
+        } else {
+            format!(
+                "Click-through: {} — applies on Windows; this build cannot set it here.",
+                if st.hud_config.click_through {
+                    "on"
+                } else {
+                    "off"
+                }
+            )
+        };
     }
 }
 
@@ -1654,10 +3280,55 @@ fn rules_action(st: &mut AppState, idx: i32) {
                             applied
                         )
                     }
-                    Err(e) => e.0,
+                    Err(e) => err_text(ar, &e.0),
                 },
-                Err(e) => e.0,
+                Err(e) => err_text(ar, &e.0),
             };
+        }
+        5 => {
+            // Dry test: report what the selected (or typed) rule would
+            // match right now, without applying anything.
+            let typed = st.page_input.trim().to_ascii_lowercase();
+            let target = if !typed.is_empty() {
+                typed
+            } else {
+                rules
+                    .get(st.page_selected.max(0) as usize)
+                    .map(|r| r.exe_name.to_ascii_lowercase())
+                    .unwrap_or_default()
+            };
+            if target.is_empty() {
+                st.status = if ar {
+                    "اختر قاعدة أو اكتب اسم ملف أولًا للاختبار الجاف.".into()
+                } else {
+                    "Pick a rule or type an exe name first for the dry test.".into()
+                };
+            } else {
+                let matched: Vec<&ProcessInfo> = st
+                    .processes
+                    .iter()
+                    .filter(|p| p.name.to_ascii_lowercase() == target)
+                    .collect();
+                let cpu: f32 = matched.iter().map(|p| p.cpu_percent).sum();
+                let mem: u64 = matched.iter().map(|p| p.memory_bytes).sum();
+                st.status = if ar {
+                    format!(
+                        "اختبار جاف: {} عملية مطابقة لـ{} الآن (معالج {:.1}%، ذاكرة {}). لم يُطبق أي تغيير.",
+                        matched.len(),
+                        target,
+                        cpu,
+                        fmt_bytes(mem)
+                    )
+                } else {
+                    format!(
+                        "Dry test: {} processes match {} now (CPU {:.1}%, memory {}). Nothing was applied.",
+                        matched.len(),
+                        target,
+                        cpu,
+                        fmt_bytes(mem)
+                    )
+                };
+            }
         }
         _ => {}
     }
@@ -1686,6 +3357,17 @@ pub fn settings_action(
                 _ => 1000,
             };
             interval.store(next, Ordering::Relaxed);
+            ui.set_refresh_label(
+                match (ar, next) {
+                    (true, 1000) => "كل ثانية",
+                    (true, 2000) => "كل ثانيتين",
+                    (true, _) => "كل 5 ثوانٍ",
+                    (false, 1000) => "Every 1s",
+                    (false, 2000) => "Every 2s",
+                    (false, _) => "Every 5s",
+                }
+                .into(),
+            );
             let _ = st.store.set_setting("refresh_ms", &next.to_string());
             st.status = format!(
                 "{} {}ms",
