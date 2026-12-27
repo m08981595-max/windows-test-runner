@@ -152,12 +152,29 @@ jobs:
           $summary += ($lines | Select-Object -First 5)
           $summary += "capture stderr:"
           $summary += @(Get-Content presentmon-capture-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20)
+          $summary += "capture file bytes: $((Get-Item presentmon-capture.csv -ErrorAction SilentlyContinue).Length)"
           # Feed whatever was really captured through the real parser.
           cargo run -p otm-hud --example parse_presentmon_csv -- presentmon-capture.csv 2>&1 | Tee-Object -FilePath presentmon-parser-output.txt
           $summary += "parser exit code: $LASTEXITCODE"
+          # Our app uses a software renderer (no DXGI presents), so a
+          # targeted capture may legitimately see zero frames. Second,
+          # diagnostic attempt: untargeted capture, which should see the
+          # desktop compositor (dwm.exe) presenting if ETW works here.
+          # Labelled diagnostic only; the product path is the targeted one.
+          $pm2Args = @('--output_stdout', '--no_console_stats', '--session_name', 'ONYXTaskManagerCI', '--stop_existing_session')
+          $pm2 = Start-Process -FilePath (Resolve-Path presentmon/PresentMon.exe).Path -ArgumentList $pm2Args -PassThru -NoNewWindow -RedirectStandardOutput presentmon-capture-all.csv -RedirectStandardError presentmon-capture-all-err.txt
+          Start-Sleep -Seconds 8
+          if (-not $pm2.HasExited) { Stop-Process -Id $pm2.Id -Force; $summary += "untargeted PresentMon stopped by CI after 8s (still capturing)" }
+          else { $summary += "untargeted PresentMon exited on its own, exit code: $($pm2.ExitCode)" }
+          $summary += "untargeted capture file bytes: $((Get-Item presentmon-capture-all.csv -ErrorAction SilentlyContinue).Length)"
+          $summary += "untargeted stderr:"
+          $summary += @(Get-Content presentmon-capture-all-err.txt -ErrorAction SilentlyContinue | Select-Object -First 10)
+          cargo run -p otm-hud --example parse_presentmon_csv -- presentmon-capture-all.csv 2>&1 | Tee-Object -FilePath presentmon-parser-all-output.txt
+          $summary += "untargeted parser exit code: $LASTEXITCODE"
           $summary | Tee-Object -FilePath presentmon-capture-summary.txt
-          $parserOut = (Get-Content presentmon-parser-output.txt -Raw -ErrorAction SilentlyContinue) -replace "`r?`n", '; '
-          Write-Host "::notice title=PresentMon capture::$($summary[0]); $($summary[1]); $($summary[2]); parser: $parserOut"
+          $parserOut = ((Get-Content presentmon-parser-output.txt -Raw -ErrorAction SilentlyContinue) -replace "`r?`n", '; ') -replace 'Compiling[^;]*; ', ''
+          $parserAllOut = ((Get-Content presentmon-parser-all-output.txt -Raw -ErrorAction SilentlyContinue) -replace "`r?`n", '; ') -replace 'Compiling[^;]*; ', ''
+          Write-Host "::notice title=PresentMon capture::$($summary[0]); $($summary[1]); $($summary[2]); parser: $parserOut | untargeted parser: $parserAllOut"
           "## PresentMon capture`n$($summary -join "`n")`nparser: $parserOut" >> $env:GITHUB_STEP_SUMMARY
           exit 0
       - name: Package portable zip (app + PresentMon + license)
@@ -189,6 +206,9 @@ jobs:
             onyx-task-manager/presentmon-capture-err.txt
             onyx-task-manager/presentmon-capture-summary.txt
             onyx-task-manager/presentmon-parser-output.txt
+            onyx-task-manager/presentmon-capture-all.csv
+            onyx-task-manager/presentmon-capture-all-err.txt
+            onyx-task-manager/presentmon-parser-all-output.txt
             onyx-task-manager/screenshot-overview-ar.png
             onyx-task-manager/screenshot-summary.txt
           retention-days: 14

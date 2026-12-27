@@ -15,12 +15,28 @@ fn main() -> ExitCode {
         eprintln!("usage: parse_presentmon_csv <presentmon-capture.csv>");
         return ExitCode::from(1);
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+    // PresentMon's redirected stdout is not guaranteed UTF-8 (observed on
+    // the Windows runner 2026-12-27: capture file was not valid UTF-8).
+    // Decode UTF-16LE when it looks like it, otherwise lossy UTF-8; the
+    // header/frame detection below then judges the real content.
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
         Err(e) => {
             eprintln!("cannot read {path}: {e}");
             return ExitCode::from(1);
         }
+    };
+    println!("file_bytes: {}", bytes.len());
+    let text = if bytes.starts_with(&[0xFF, 0xFE])
+        || (bytes.len() > 100 && bytes[1..100].iter().step_by(2).filter(|b| **b == 0).count() > 40)
+    {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
     };
     let mut parser: Option<PresentMonParser> = None;
     let mut total_lines = 0usize;
