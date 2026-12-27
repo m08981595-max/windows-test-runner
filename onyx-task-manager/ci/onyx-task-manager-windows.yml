@@ -69,6 +69,8 @@ jobs:
           $out = (Get-Content presentmon-help.txt -Raw -ErrorAction SilentlyContinue)
           $err = (Get-Content presentmon-help-err.txt -Raw -ErrorAction SilentlyContinue)
           if (-not $out -and -not $err) { throw "PresentMon --help produced no output at all; binary did not run" }
+          $firstLine = (($out + $err) -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+          Write-Host "::notice title=PresentMon --help::exit $($p.ExitCode) first: $firstLine"
       - name: Headless self-test (real metrics, strict)
         shell: pwsh
         run: |
@@ -84,6 +86,10 @@ jobs:
           if ($json.self_test -ne 'pass') { throw "self-test JSON does not report pass" }
           if ($json.processes.count -le 0) { throw "self-test collected no processes" }
           if ($json.memory.total_bytes -le 0) { throw "self-test memory total is 0" }
+          $svc = if ($json.services.available) { "services $($json.services.count) running $($json.services.running)" } else { "services unavailable: $($json.services.reason)" }
+          $gpu = if ($json.gpus.Available) { "gpus $($json.gpus.Available.Count): $($json.gpus.Available[0].name)" } else { "gpus unavailable: $($json.gpus.Unavailable)" }
+          Write-Host "::notice title=self-test::pass cpu $($json.cpu.total_percent)pct threads $($json.cpu.threads_logical) mem $($json.memory.used_bytes)/$($json.memory.total_bytes) procs $($json.processes.count) disks $($json.disks.Count) nets $($json.networks.Count) $svc $gpu presentmon_found $($json.presentmon.found) elevated $($json.elevated) source $($json.source)"
+          "## self-test`n``pass`` cpu $($json.cpu.total_percent)% mem $($json.memory.used_bytes)/$($json.memory.total_bytes) procs $($json.processes.count) $svc $gpu" >> $env:GITHUB_STEP_SUMMARY
       - name: Screenshot attempt (honest, non-interactive session may fail)
         shell: pwsh
         continue-on-error: true
@@ -119,6 +125,9 @@ jobs:
             $summary += "screenshot FAILED: $($_.Exception.Message)"
           }
           $summary | Tee-Object -FilePath screenshot-summary.txt
+          Write-Host "::notice title=screenshot::$($summary -join '; ')"
+          "## screenshot`n$($summary -join "`n")" >> $env:GITHUB_STEP_SUMMARY
+          exit 0
       - name: PresentMon capture attempt + real parser check (honest)
         shell: pwsh
         continue-on-error: true
@@ -147,6 +156,10 @@ jobs:
           cargo run -p otm-hud --example parse_presentmon_csv -- presentmon-capture.csv 2>&1 | Tee-Object -FilePath presentmon-parser-output.txt
           $summary += "parser exit code: $LASTEXITCODE"
           $summary | Tee-Object -FilePath presentmon-capture-summary.txt
+          $parserOut = (Get-Content presentmon-parser-output.txt -Raw -ErrorAction SilentlyContinue) -replace "`r?`n", '; '
+          Write-Host "::notice title=PresentMon capture::$($summary[0]); $($summary[1]); $($summary[2]); parser: $parserOut"
+          "## PresentMon capture`n$($summary -join "`n")`nparser: $parserOut" >> $env:GITHUB_STEP_SUMMARY
+          exit 0
       - name: Package portable zip (app + PresentMon + license)
         shell: pwsh
         run: |
