@@ -51,7 +51,9 @@ Copyright (C) 2017-2024 Intel Corporation). MIT يسمح بالاستخدام و
 1. تضمين نص ترخيص PresentMon وإشعار Intel في مجلد التطبيق/صفحة «حول».
 2. تثبيت إصدار محدد معروف (pin) والتحقق من بصمته (SHA-256) وقت التغليف،
    لا «أحدث إصدار» عشوائيًا — أعمدة CSV والأعلام تتغير بين الإصدارات.
-   (لم يُنفَّذ بعد: لا ثنائي مدمج حاليًا، والبحث بجانب التطبيق ثم PATH.)
+   (نُفِّذ في موجة 2، 2026-12-27: الإصدار المثبّت 2.6.1 وبصمته تحت،
+   والـCI ينزّله من إصدار GitHub الرسمي ويفشل عند أي اختلاف بصمة،
+   ويضعه بجانب التطبيق مع ملف الترخيص في الحزمة.)
 3. عدم تقديمه كأنه من صنعنا أو معتمد من Intel.
 
 ## الصلاحيات (ETW)
@@ -235,3 +237,28 @@ Copyright (C) 2017-2024 Intel Corporation). MIT يسمح بالاستخدام و
 
 - https://github.com/KeremAvciogli/PeekFPS/
 - https://github.com/p1ccalo/fps-counter
+
+## موجة 2 — تثبيت الإصدار والتحقق في CI (2026-12-27)
+
+الإصدار المثبّت (pin) في `ci/onyx-task-manager-windows.yml`:
+
+| البند | القيمة |
+|---|---|
+| الإصدار | PresentMon 2.6.1 (كونسول x64)، من إصدار GitHub الرسمي `GameTechDev/PresentMon` وسم `v2.6.1` |
+| الملف | `PresentMon-2.6.1-x64.exe` — 980,320 بايت |
+| SHA-256 | `809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a` (بصمة `digest` المنشورة في GitHub Releases API لهذا الأصل بالذات؛ الـCI يفشل عند أي اختلاف) |
+| الترخيص | `LICENSE.txt` من نفس الوسم، SHA-256 ‏`4c949341b1893c8c6ad82f7fb4eedf622cd1fd9c22a9af8f19b2dac19d1947b6`، يُشحن في الحزمة باسم `PresentMon-LICENSE.txt` بجانب `PresentMon.exe` |
+| موضع الشحن | بجانب `onyx-task-manager.exe` في حزمة Portable ZIP — وهو أول موضع يبحث فيه `locate_presentmon` |
+
+خطوات الـCI (Windows Server 2025 على GitHub، ليس Windows 11 ولا جهاز
+المستخدم): تنزيل + تحقق بصمة، تشغيل `--help` كإثبات أن الثنائي يعمل،
+محاولة التقاط حقيقية بأعلام المنتج نفسها (`--process_name
+onyx-task-manager.exe --output_stdout --no_console_stats --session_name
+ONYXTaskManagerCI --stop_existing_session`) أثناء تشغيل التطبيق نفسه،
+ثم تمرير المخرجات الفعلية على الـparser الحقيقي
+(`crates/otm-hud/examples/parse_presentmon_csv.rs`). لا injection ولا
+hooking في أي خطوة.
+
+نتيجة تشغيل CI تُسجَّل هنا بعد التنفيذ، بما فيها عدد الإطارات الملتقطة
+فعلًا إن وُجدت؛ غياب إطارات على runner غير تفاعلي لا يُخفى ولا يُستبدل
+برقم تقديري، وTM-11 يبقى BLOCKED حتى التقاط داخل لعبة حقيقية.

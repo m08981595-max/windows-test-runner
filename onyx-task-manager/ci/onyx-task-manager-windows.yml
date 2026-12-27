@@ -1,0 +1,197 @@
+name: ONYX Task Manager (Windows)
+on:
+  push:
+    paths:
+      - 'onyx-task-manager/**'
+      - '!onyx-task-manager/docs/**'
+      - '.github/workflows/onyx-task-manager-windows.yml'
+  workflow_dispatch:
+jobs:
+  build-test:
+    # windows-latest is Windows Server 2025, NOT Windows 11 desktop and
+    # NOT the user's device. Results are recorded as such.
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: onyx-task-manager
+    env:
+      # Intel PresentMon console, pinned. SHA-256 is the digest published
+      # by the official GitHub release API for this exact asset
+      # (GameTechDev/PresentMon v2.6.1, PresentMon-2.6.1-x64.exe,
+      # 980320 bytes). The download step fails on any mismatch.
+      PRESENTMON_VERSION: '2.6.1'
+      PRESENTMON_URL: 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe'
+      PRESENTMON_SHA256: '809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a'
+      PRESENTMON_LICENSE_URL: 'https://raw.githubusercontent.com/GameTechDev/PresentMon/v2.6.1/LICENSE.txt'
+      PRESENTMON_LICENSE_SHA256: '4c949341b1893c8c6ad82f7fb4eedf622cd1fd9c22a9af8f19b2dac19d1947b6'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner identity
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          "session: $env:SESSIONNAME"
+          "user: $env:USERNAME"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: cargo test (workspace)
+        shell: pwsh
+        run: cargo test --workspace 2>&1 | Tee-Object -FilePath test-output.txt; exit $LASTEXITCODE
+      - name: cargo build release
+        shell: pwsh
+        run: cargo build --release -p otm-app 2>&1 | Tee-Object -FilePath build-output.txt; exit $LASTEXITCODE
+      - name: Download PresentMon (pinned version, SHA-256 verified)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force presentmon | Out-Null
+          Invoke-WebRequest -Uri $env:PRESENTMON_URL -OutFile presentmon/PresentMon.exe
+          Invoke-WebRequest -Uri $env:PRESENTMON_LICENSE_URL -OutFile presentmon/PresentMon-LICENSE.txt
+          $exeHash = (Get-FileHash presentmon/PresentMon.exe -Algorithm SHA256).Hash.ToLower()
+          $licHash = (Get-FileHash presentmon/PresentMon-LICENSE.txt -Algorithm SHA256).Hash.ToLower()
+          "PresentMon $env:PRESENTMON_VERSION exe sha256: $exeHash"
+          "PresentMon LICENSE.txt sha256: $licHash"
+          if ($exeHash -ne $env:PRESENTMON_SHA256) { throw "PresentMon.exe SHA-256 mismatch: got $exeHash" }
+          if ($licHash -ne $env:PRESENTMON_LICENSE_SHA256) { throw "PresentMon LICENSE SHA-256 mismatch: got $licHash" }
+          Get-Item presentmon/PresentMon.exe | Select-Object Name, Length
+          # Beside the app exe too, so --self-test and the HUD locate it
+          # exactly the way the shipped package layout does.
+          Copy-Item presentmon/PresentMon.exe target/release/PresentMon.exe
+          Copy-Item presentmon/PresentMon-LICENSE.txt target/release/PresentMon-LICENSE.txt
+      - name: PresentMon runs (--help)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath presentmon/PresentMon.exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput presentmon-help.txt -RedirectStandardError presentmon-help-err.txt
+          "PresentMon --help exit code: $($p.ExitCode)" | Tee-Object -FilePath presentmon-help-exit.txt
+          Get-Content presentmon-help.txt -ErrorAction SilentlyContinue | Select-Object -First 40
+          Get-Content presentmon-help-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20
+          $out = (Get-Content presentmon-help.txt -Raw -ErrorAction SilentlyContinue)
+          $err = (Get-Content presentmon-help-err.txt -Raw -ErrorAction SilentlyContinue)
+          if (-not $out -and -not $err) { throw "PresentMon --help produced no output at all; binary did not run" }
+      - name: Headless self-test (real metrics, strict)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/onyx-task-manager.exe).Path
+          Get-Item $exe | Select-Object Name, Length
+          Get-FileHash $exe -Algorithm SHA256
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru -RedirectStandardOutput self-test-output.json -RedirectStandardError self-test-err.txt
+          "self-test exit code: $($p.ExitCode)"
+          Get-Content self-test-output.json
+          Get-Content self-test-err.txt -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "onyx-task-manager --self-test failed with exit code $($p.ExitCode)" }
+          $json = Get-Content self-test-output.json -Raw | ConvertFrom-Json
+          if ($json.self_test -ne 'pass') { throw "self-test JSON does not report pass" }
+          if ($json.processes.count -le 0) { throw "self-test collected no processes" }
+          if ($json.memory.total_bytes -le 0) { throw "self-test memory total is 0" }
+      - name: Screenshot attempt (honest, non-interactive session may fail)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $summary = @()
+          try {
+            $env:OTM_PAGE = '0'
+            $env:OTM_LANG = 'ar'
+            $app = Start-Process -FilePath (Resolve-Path target/release/onyx-task-manager.exe).Path -PassThru
+            Start-Sleep -Seconds 5
+            $summary += "app pid: $($app.Id) hasExited: $($app.HasExited)"
+            Add-Type -AssemblyName System.Windows.Forms
+            Add-Type -AssemblyName System.Drawing
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $summary += "primary screen bounds: $($bounds.Width)x$($bounds.Height)"
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save((Join-Path (Get-Location) 'screenshot-overview-ar.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $nonBlack = 0; $sampled = 0
+            for ($x = 0; $x -lt $bounds.Width; $x += 40) {
+              for ($y = 0; $y -lt $bounds.Height; $y += 40) {
+                $sampled++
+                $c = $bmp.GetPixel($x, $y)
+                if ($c.R -gt 12 -or $c.G -gt 12 -or $c.B -gt 12) { $nonBlack++ }
+              }
+            }
+            $summary += "sampled pixels: $sampled non-black: $nonBlack"
+            $gfx.Dispose(); $bmp.Dispose()
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            $summary += "screenshot file bytes: $((Get-Item screenshot-overview-ar.png).Length)"
+          } catch {
+            $summary += "screenshot FAILED: $($_.Exception.Message)"
+          }
+          $summary | Tee-Object -FilePath screenshot-summary.txt
+      - name: PresentMon capture attempt + real parser check (honest)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $summary = @()
+          $env:OTM_PAGE = '0'
+          $env:OTM_LANG = 'ar'
+          $app = Start-Process -FilePath (Resolve-Path target/release/onyx-task-manager.exe).Path -PassThru
+          Start-Sleep -Seconds 3
+          $summary += "target app pid: $($app.Id) hasExited: $($app.HasExited)"
+          # Exact flags the product runner uses (otm-hud), ETW only:
+          # no injection, no hooking, nothing loaded into the target.
+          $pmArgs = @('--process_name', 'onyx-task-manager.exe', '--output_stdout', '--no_console_stats', '--session_name', 'ONYXTaskManagerCI', '--stop_existing_session')
+          $pm = Start-Process -FilePath (Resolve-Path presentmon/PresentMon.exe).Path -ArgumentList $pmArgs -PassThru -NoNewWindow -RedirectStandardOutput presentmon-capture.csv -RedirectStandardError presentmon-capture-err.txt
+          Start-Sleep -Seconds 8
+          if (-not $pm.HasExited) { Stop-Process -Id $pm.Id -Force; $summary += "PresentMon stopped by CI after 8s (it was still capturing)" }
+          else { $summary += "PresentMon exited on its own, exit code: $($pm.ExitCode)" }
+          if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          $lines = @(Get-Content presentmon-capture.csv -ErrorAction SilentlyContinue)
+          $summary += "capture lines: $($lines.Count)"
+          $summary += "capture first lines:"
+          $summary += ($lines | Select-Object -First 5)
+          $summary += "capture stderr:"
+          $summary += @(Get-Content presentmon-capture-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20)
+          # Feed whatever was really captured through the real parser.
+          cargo run -p otm-hud --example parse_presentmon_csv -- presentmon-capture.csv 2>&1 | Tee-Object -FilePath presentmon-parser-output.txt
+          $summary += "parser exit code: $LASTEXITCODE"
+          $summary | Tee-Object -FilePath presentmon-capture-summary.txt
+      - name: Package portable zip (app + PresentMon + license)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/onyx-task-manager.exe dist/
+          Copy-Item presentmon/PresentMon.exe dist/
+          Copy-Item presentmon/PresentMon-LICENSE.txt dist/
+          Copy-Item README-AR.md, BUILD-AR.md, CHANGELOG.md dist/ -ErrorAction SilentlyContinue
+          Get-ChildItem dist | Select-Object Name, Length
+          Compress-Archive -Path dist/* -DestinationPath onyx-task-manager-portable.zip -Force
+          Get-FileHash onyx-task-manager-portable.zip -Algorithm SHA256
+          Get-Item onyx-task-manager-portable.zip | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: onyx-task-manager-windows
+          path: |
+            onyx-task-manager/onyx-task-manager-portable.zip
+            onyx-task-manager/test-output.txt
+            onyx-task-manager/build-output.txt
+            onyx-task-manager/self-test-output.json
+            onyx-task-manager/self-test-err.txt
+            onyx-task-manager/presentmon-help.txt
+            onyx-task-manager/presentmon-help-err.txt
+            onyx-task-manager/presentmon-help-exit.txt
+            onyx-task-manager/presentmon-capture.csv
+            onyx-task-manager/presentmon-capture-err.txt
+            onyx-task-manager/presentmon-capture-summary.txt
+            onyx-task-manager/presentmon-parser-output.txt
+            onyx-task-manager/screenshot-overview-ar.png
+            onyx-task-manager/screenshot-summary.txt
+          retention-days: 14
+          if-no-files-found: warn
+      # fmt runs last and strict (verified clean on InstaBox 2026-12-27,
+      # exit 0): a failure fails the run but cannot hide the artifact.
+      - name: fmt check (strict)
+        shell: pwsh
+        run: cargo fmt --check 2>&1 | Tee-Object -FilePath fmt-output.txt; exit $LASTEXITCODE
+      # clippy is NOT warning-clean yet: 3 known warnings in otm-core
+      # (type_complexity diagnosis.rs, neg_cmp_op_on_partial_ord fps.rs,
+      # should_implement_trait rules.rs; verified InstaBox 2026-12-27).
+      # -D warnings makes them visible as a failed step, continue-on-error
+      # keeps them from blocking the run until otm-core is cleaned; then
+      # remove continue-on-error.
+      - name: clippy (warnings denied, non-blocking until otm-core cleaned)
+        shell: pwsh
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Tee-Object -FilePath clippy-output.txt; exit $LASTEXITCODE

@@ -138,7 +138,130 @@ fn row(a: &str, b: &str, c: &str, d: &str, e: &str, f: &str, id: i32) -> Row {
     }
 }
 
+/// Headless `--self-test`: one real metrics collection (no GUI, no DB),
+/// printed as JSON with sources and explicit unavailable reasons.
+/// Exit 0 only when the core readings are sane; non-zero on real failure.
+/// Used by CI on the Windows runner to prove the built exe actually runs
+/// and measures, not merely links.
+fn run_self_test() -> i32 {
+    // Release builds use the Windows GUI subsystem, so there is no console
+    // by default: attach to the parent's (terminal / CI) before printing.
+    #[cfg(windows)]
+    unsafe {
+        extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        // ATTACH_PARENT_PROCESS; failure is fine when stdout is redirected
+        // to a file/pipe, which needs no console.
+        let _ = AttachConsole(0xFFFF_FFFF);
+    }
+    let mut failures: Vec<String> = Vec::new();
+    let mut engine = MetricsEngine::new();
+    // CPU % and rates are deltas: give sysinfo a real interval to measure.
+    std::thread::sleep(Duration::from_millis(400));
+    let (snap, procs) = engine.refresh();
+    if snap.memory_total_bytes == 0 {
+        failures.push("memory_total_bytes is 0".into());
+    }
+    if snap.cpu_threads_logical == 0 {
+        failures.push("cpu_threads_logical is 0".into());
+    }
+    if procs.is_empty() {
+        failures.push("no processes collected".into());
+    }
+    if !procs.iter().any(|p| p.pid == std::process::id()) {
+        failures.push("own process not found in process list".into());
+    }
+    let mut top: Vec<&ProcessInfo> = procs.iter().collect();
+    top.sort_by(|a, b| {
+        b.cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let services = match otm_platform::list_services() {
+        Ok(list) => serde_json::json!({
+            "available": true,
+            "source": "Windows Service Control Manager (otm-platform)",
+            "count": list.len(),
+            "running": list.iter().filter(|s| s.state == "running").count(),
+        }),
+        Err(e) => serde_json::json!({ "available": false, "reason": e.0 }),
+    };
+    let users = match otm_platform::list_user_sessions() {
+        Ok(list) => serde_json::json!({
+            "available": true,
+            "source": "Windows WTS (otm-platform)",
+            "count": list.len(),
+        }),
+        Err(e) => serde_json::json!({ "available": false, "reason": e.0 }),
+    };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let presentmon = match otm_hud::locate_presentmon(&exe_dir) {
+        Some(path) => serde_json::json!({ "found": true, "path": path.display().to_string() }),
+        None => serde_json::json!({
+            "found": false,
+            "reason": otm_hud::PRESENTMON_MISSING_ERROR,
+        }),
+    };
+    let passed = failures.is_empty();
+    let report = serde_json::json!({
+        "self_test": if passed { "pass" } else { "fail" },
+        "failures": failures,
+        "taken_at_unix_ms": snap.taken_at_unix_ms,
+        "source": snap.source,
+        "elevated": otm_platform::is_elevated(),
+        "cpu": {
+            "name": snap.cpu_name,
+            "total_percent": snap.cpu_total_percent,
+            "per_core_percent": snap.cpu_per_core_percent,
+            "cores_physical": snap.cpu_cores_physical,
+            "threads_logical": snap.cpu_threads_logical,
+            "frequency_mhz": snap.cpu_frequency_mhz,
+        },
+        "memory": {
+            "total_bytes": snap.memory_total_bytes,
+            "used_bytes": snap.memory_used_bytes,
+            "available_bytes": snap.memory_available_bytes,
+            "swap_total_bytes": snap.swap_total_bytes,
+            "swap_used_bytes": snap.swap_used_bytes,
+            "committed_bytes": snap.committed_bytes,
+        },
+        "processes": {
+            "count": procs.len(),
+            "own_pid": std::process::id(),
+            "top_by_cpu": top.iter().take(5).map(|p| serde_json::json!({
+                "pid": p.pid, "name": p.name,
+                "cpu_percent": p.cpu_percent, "memory_bytes": p.memory_bytes,
+            })).collect::<Vec<_>>(),
+        },
+        "disks": snap.disks,
+        "networks": snap.networks,
+        "gpus": otm_platform::list_gpus(),
+        "sensors": snap.sensors,
+        "services": services,
+        "user_sessions": users,
+        "presentmon": presentmon,
+        "uptime_secs": snap.uptime_secs,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into())
+    );
+    if passed {
+        0
+    } else {
+        eprintln!("self-test FAILED (see failures in JSON above)");
+        1
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--self-test") {
+        std::process::exit(run_self_test());
+    }
     let store = Store::open(&db_path()).expect("open local database");
     let lang = match store.get_setting("language").ok().flatten().as_deref() {
         Some("en") => Lang::En,
