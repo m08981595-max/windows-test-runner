@@ -1,7 +1,7 @@
 // ONYX Task Manager — Dark Graphite + Electric Cyan.
 // Arabic RTL is mirrored explicitly (Slint has no automatic layout
 // mirroring): sidebar side, text alignment and row order follow `rtl`.
-import { ListView, LineEdit, Button, CheckBox, ScrollView } from "std-widgets.slint";
+import { ListView, LineEdit, Button, CheckBox, ScrollView, Palette, ColorScheme } from "std-widgets.slint";
 import "../assets/NotoKufiArabic-Regular.ttf";
 import "../assets/NotoKufiArabic-Bold.ttf";
 
@@ -188,6 +188,7 @@ export component AppWindow inherits Window {
     callback confirm-no();
 
     property <length> sidebar-w: 216px;
+    init => { Palette.color-scheme = ColorScheme.dark; }
 
     // Sidebar (mirrored by rtl)
     Rectangle {
@@ -240,12 +241,12 @@ export component AppWindow inherits Window {
                     ActionButton { label: "✕"; min-width: 40px; clicked => { root.dismiss-hint(); } }
                 }
             }
-            HorizontalLayout {
+            GridLayout {
                 spacing: 12px;
-                Card { title: root.lbl-cpu; value: root.ov-cpu-value; detail: root.ov-cpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
-                Card { title: root.lbl-ram; value: root.ov-ram-value; detail: root.ov-ram-detail; rtl: root.rtl; horizontal-stretch: 1; }
-                Card { title: root.lbl-gpu; value: root.ov-gpu-value; detail: root.ov-gpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
-                Card { title: root.lbl-network; value: root.ov-net-value; detail: root.ov-net-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Card { row: 0; col: root.rtl ? 3 : 0; title: root.lbl-cpu; value: root.ov-cpu-value; detail: root.ov-cpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Card { row: 0; col: root.rtl ? 2 : 1; title: root.lbl-ram; value: root.ov-ram-value; detail: root.ov-ram-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Card { row: 0; col: root.rtl ? 1 : 2; title: root.lbl-gpu; value: root.ov-gpu-value; detail: root.ov-gpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Card { row: 0; col: root.rtl ? 0 : 3; title: root.lbl-network; value: root.ov-net-value; detail: root.ov-net-detail; rtl: root.rtl; horizontal-stretch: 1; }
             }
             Txt { text: root.ov-disk-detail; rtl: root.rtl; font-size: 13px; color: Theme.muted; }
             Txt { text: root.ov-fps-detail; rtl: root.rtl; font-size: 13px; color: Theme.muted; }

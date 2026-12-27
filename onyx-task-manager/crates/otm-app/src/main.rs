@@ -494,7 +494,7 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     }
     let down: u64 = snap.networks.iter().map(|n| n.received_rate).sum();
     let up: u64 = snap.networks.iter().map(|n| n.transmitted_rate).sum();
-    ui.set_ov_net_value(format!("↓ {}", fmt_rate(down)).into());
+    ui.set_ov_net_value(format!("↓{}", fmt_rate(down).replace(" ", "")).into());
     ui.set_ov_net_detail(format!("↑ {} • {} {}",
         fmt_rate(up), snap.networks.len(),
         if st.ar() { "واجهة" } else { "interfaces" }).into());
