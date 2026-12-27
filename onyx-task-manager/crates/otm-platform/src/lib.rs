@@ -846,6 +846,74 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Parse a hotkey like "Ctrl+Shift+H" into Win32 modifier flags and a
+/// virtual-key code. Pure logic, unit-tested on every platform.
+/// MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4, MOD_WIN=8, MOD_NOREPEAT=0x4000.
+pub fn parse_hotkey(text: &str) -> PResult<(u32, u32)> {
+    let mut modifiers = 0x4000u32; // MOD_NOREPEAT: one event per press
+    let mut vk: Option<u32> = None;
+    for part in text.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= 0x0002,
+            "alt" => modifiers |= 0x0001,
+            "shift" => modifiers |= 0x0004,
+            "win" | "windows" | "meta" => modifiers |= 0x0008,
+            key => {
+                if vk.is_some() {
+                    return err(format!("hotkey {text:?} names more than one key"));
+                }
+                let upper = key.to_ascii_uppercase();
+                vk = Some(match upper.as_str() {
+                    k if k.len() == 1 && k.chars().next().unwrap().is_ascii_alphanumeric() => {
+                        k.chars().next().unwrap() as u32
+                    }
+                    "F1" => 0x70,
+                    "F2" => 0x71,
+                    "F3" => 0x72,
+                    "F4" => 0x73,
+                    "F5" => 0x74,
+                    "F6" => 0x75,
+                    "F7" => 0x76,
+                    "F8" => 0x77,
+                    "F9" => 0x78,
+                    "F10" => 0x79,
+                    "F11" => 0x7A,
+                    "F12" => 0x7B,
+                    "SPACE" => 0x20,
+                    "TAB" => 0x09,
+                    "HOME" => 0x24,
+                    "END" => 0x23,
+                    "INSERT" => 0x2D,
+                    "DELETE" => 0x2E,
+                    _ => return err(format!("unsupported hotkey key {part:?} in {text:?}")),
+                });
+            }
+        }
+    }
+    match vk {
+        Some(vk) => Ok((modifiers, vk)),
+        None => err(format!("hotkey {text:?} has no key, only modifiers")),
+    }
+}
+
+/// Register a system-wide hotkey (RegisterHotKey) on a dedicated
+/// message thread; each press sends one `()` on the returned channel.
+/// This is how the HUD interactive mode is toggled while a game has
+/// focus (TM-10). Registration failure (another app owns the combo)
+/// is returned with its Win32 cause — never silently ignored.
+pub fn spawn_hotkey_listener(hotkey: &str) -> PResult<std::sync::mpsc::Receiver<()>> {
+    let (modifiers, vk) = parse_hotkey(hotkey)?;
+    #[cfg(windows)]
+    {
+        win::spawn_hotkey_listener(modifiers, vk)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (modifiers, vk);
+        requires_windows("global hotkey")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests — pure logic only; Windows calls are proven on the Windows runner /
 // device, not faked here.
@@ -976,6 +1044,18 @@ mod tests {
             ..hklm.clone()
         };
         assert!(set_startup_enabled(&folder, false).is_err());
+    }
+
+    #[test]
+    fn parse_hotkey_ctrl_shift_h() {
+        let (mods, vk) = parse_hotkey("Ctrl+Shift+H").unwrap();
+        assert_eq!(vk, 'H' as u32);
+        assert_eq!(mods & 0x0002, 0x0002); // MOD_CONTROL
+        assert_eq!(mods & 0x0004, 0x0004); // MOD_SHIFT
+        assert_eq!(mods & 0x4000, 0x4000); // MOD_NOREPEAT
+        assert!(parse_hotkey("Ctrl+Shift").is_err());
+        assert!(parse_hotkey("Ctrl+Banana").is_err());
+        assert!(parse_hotkey("Alt+F9").is_ok());
     }
 
     #[cfg(not(windows))]

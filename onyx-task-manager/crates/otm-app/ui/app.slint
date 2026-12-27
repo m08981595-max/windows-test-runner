@@ -141,12 +141,12 @@ component KpiCard inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: Theme.line;
-    height: 128px;
+    height: 146px;
     clip: true;
     min-width: 0px;
     VerticalLayout {
-        padding: 8px;
-        spacing: 1px;
+        padding: 10px;
+        spacing: 2px;
         alignment: start;
         Txt { text: root.title; rtl: root.rtl; color: Theme.muted; font-size: 12px; }
         Txt {
@@ -171,19 +171,22 @@ component KpiCard inherits Rectangle {
             text: root.detail; rtl: root.rtl; color: Theme.muted; font-size: 11px;
             wrap: word-wrap; height: 36px; min-width: 0px;
         }
+        // Mini chart strip with real breathing room: taller strip,
+        // inset from the card edges, never glued to the bottom edge
+        // or clipped by it (ONYX review, final round).
         if root.spark != "": Rectangle {
-            height: 18px;
+            height: 30px;
             Path {
-                x: 0px; y: 0px;
-                width: parent.width; height: parent.height;
+                x: 2px; y: 2px;
+                width: parent.width - 4px; height: parent.height - 4px;
                 viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
                 fit: fill;
                 fill: #22d3ee2e;
                 commands: root.spark;
             }
             Path {
-                x: 0px; y: 0px;
-                width: parent.width; height: parent.height;
+                x: 2px; y: 2px;
+                width: parent.width - 4px; height: parent.height - 4px;
                 viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
                 fit: fill;
                 stroke: Theme.cyan; stroke-width: 1.6px; fill: transparent;
@@ -747,6 +750,30 @@ component SettingRow inherits Rectangle {
 }
 
 
+
+// HUD lower info card: titled real content (live state, shortcut and
+// measurement states, recent sessions). Fills the HUD page instead of
+// an empty black half.
+component HudInfoCard inherits Rectangle {
+    in property <string> title;
+    in property <string> lines;
+    in property <bool> rtl: true;
+    background: Theme.surface; border-radius: 8px;
+    border-width: 1px; border-color: Theme.line;
+    min-width: 0px;
+    VerticalLayout {
+        padding: 12px; spacing: 6px; alignment: start;
+        Txt {
+            text: root.title; rtl: root.rtl;
+            font-size: 13px; font-weight: 700; color: Theme.cyan;
+        }
+        Txt {
+            text: root.lines; rtl: root.rtl;
+            font-size: 11.5px; color: Theme.muted; min-width: 0px;
+        }
+    }
+}
+
 // HUD settings, grouped by job (Rawy P0): measure / appearance /
 // shown elements — not one monotonous button list. Action indices
 // match pages.rs page 7: 0 show, 1 start, 2 stop, 3 click-through,
@@ -859,7 +886,6 @@ component HudSettings inherits VerticalLayout {
             }
         }
     }
-    Rectangle { vertical-stretch: 1; }
 }
 
 export component AppWindow inherits Window {
@@ -888,6 +914,10 @@ export component AppWindow inherits Window {
     in property <string> ov-fps-detail;
     in property <string> spark-cpu;
     in property <string> spark-ram: "";
+    // Honest 0-100 axis series for the big chart (KPI sparklines are
+    // relative-scaled separately and never feed the axis chart).
+    in property <string> chart-cpu: "";
+    in property <string> chart-ram: "";
     in property <string> spark-stats: "";
     in property <string> ov-net-spark: "";
     in property <string> ov-disk-spark: "";
@@ -965,6 +995,12 @@ export component AppWindow inherits Window {
     // HUD page preview
     in property <string> hud-preview-line: "";
     in property <string> hud-preview-sub: "";
+    // HUD page lower cards (live state / shortcut & states / recent
+    // sessions from SQLite) — real content filling the page, no
+    // empty black half (ONYX review, final round).
+    in property <string> hud-live-lines: "";
+    in property <string> hud-guide-lines: "";
+    in property <string> hud-sessions-lines: "";
 
     // Settings
     in property <string> settings-body;
@@ -1207,8 +1243,8 @@ export component AppWindow inherits Window {
                     : (root.rtl ? "المعالج — آخر 60 ثانية" : "CPU — last 60 seconds");
                 stats: root.spark-stats != "" ? root.spark-stats
                     : (root.rtl ? "الآن " : "now ") + "\u{2066}" + root.ov-cpu-value + "\u{2069}";
-                commands: root.spark-cpu;
-                commands2: root.spark-ram;
+                commands: root.chart-cpu;
+                commands2: root.chart-ram;
                 empty-text: root.rtl ? "جارٍ جمع أول قراءات…" : "Collecting the first readings…";
                 rtl: root.rtl;
             }
@@ -1865,7 +1901,6 @@ export component AppWindow inherits Window {
             Txt { text: root.page-intro; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
             HorizontalLayout {
                 spacing: 14px;
-                vertical-stretch: 1;
                 if root.rtl: HudSettings {
                     actions: root.page-actions;
                     rtl: true;
@@ -1884,7 +1919,7 @@ export component AppWindow inherits Window {
                     // real 340x132 overlay — never a huge empty box
                     // (Rawy P0).
                     Rectangle {
-                        height: 196px; border-radius: 10px;
+                        height: 168px; border-radius: 10px;
                         background: #0d131c;
                         border-width: 1px; border-color: Theme.line;
                         Rectangle {
@@ -1916,7 +1951,6 @@ export component AppWindow inherits Window {
                             Txt { text: root.page-body; rtl: root.rtl; font-size: 13px; }
                         }
                     }
-                    Rectangle { vertical-stretch: 1; }
                 }
                 if !root.rtl: HudSettings {
                     actions: root.page-actions;
@@ -1925,6 +1959,42 @@ export component AppWindow inherits Window {
                     input-text <=> root.page-input;
                     action(i) => { root.page-action(i); }
                     input-changed(t) => { root.page-input-changed(t, root.page-input2); }
+                }
+            }
+            // Lower row: live measurement state, shortcut + what each
+            // measurement state means, recent HUD sessions from the
+            // local log. Real content, mirrored for RTL.
+            HorizontalLayout {
+                spacing: 12px; height: 188px;
+                if root.rtl: HudInfoCard {
+                    title: "جلسات HUD الأخيرة";
+                    lines: root.hud-sessions-lines; rtl: true;
+                    width: (parent.width - 24px) * 0.31;
+                }
+                if root.rtl: HudInfoCard {
+                    title: "الاختصار والحالات";
+                    lines: root.hud-guide-lines; rtl: true;
+                    width: (parent.width - 24px) * 0.36;
+                }
+                if root.rtl: HudInfoCard {
+                    title: "حالة القياس الآن";
+                    lines: root.hud-live-lines; rtl: true;
+                    width: (parent.width - 24px) * 0.33;
+                }
+                if !root.rtl: HudInfoCard {
+                    title: "Measurement state now";
+                    lines: root.hud-live-lines; rtl: false;
+                    width: (parent.width - 24px) * 0.33;
+                }
+                if !root.rtl: HudInfoCard {
+                    title: "Shortcut & states";
+                    lines: root.hud-guide-lines; rtl: false;
+                    width: (parent.width - 24px) * 0.36;
+                }
+                if !root.rtl: HudInfoCard {
+                    title: "Recent HUD sessions";
+                    lines: root.hud-sessions-lines; rtl: false;
+                    width: (parent.width - 24px) * 0.31;
                 }
             }
         }

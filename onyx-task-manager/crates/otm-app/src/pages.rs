@@ -685,6 +685,82 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                 )
                 .into(),
             );
+            // Lower HUD cards: live state, shortcut + state meanings,
+            // recent sessions from the local action log (SQLite).
+            ui.set_hud_live_lines(
+                format!(
+                    "{}\n{}: {}\n{}: {}\n{}: {}",
+                    fps_line(st),
+                    if ar { "نافذة HUD" } else { "Overlay" },
+                    match (ar, st.hud_visible) {
+                        (true, true) => "ظاهرة فوق النوافذ",
+                        (true, false) => "مخفية — أظهرها بزر «إظهار HUD»",
+                        (false, true) => "shown above windows",
+                        (false, false) => "hidden — use the Show HUD button",
+                    },
+                    if ar { "النقرات" } else { "Mouse clicks" },
+                    match (ar, cfg.click_through) {
+                        (true, true) => "تمر إلى اللعبة (وضع اللعب)",
+                        (true, false) => "تصل إلى HUD (وضع تفاعلي)",
+                        (false, true) => "pass through to the game (play mode)",
+                        (false, false) => "reach the HUD (interactive mode)",
+                    },
+                    if ar { "الهدف" } else { "Target" },
+                    st.fps_tracker.target_process().unwrap_or("—"),
+                )
+                .into(),
+            );
+            ui.set_hud_guide_lines(
+                if ar {
+                    format!(
+                        "{}: وضع اللعب/التفاعلي.\nيعمل: إطارات تصل. لا لعبة: لا إطارات.\nصلاحيات: مسؤول أو Performance Log Users.\nغير مدعوم: العرض يمنع القياس.",
+                        cfg.toggle_hotkey
+                    )
+                } else {
+                    format!(
+                        "{}: play/interactive mode.\nActive: frames arriving. No game: none.\nPermission: admin or Performance Log Users.\nUnsupported: display blocks measurement.",
+                        cfg.toggle_hotkey
+                    )
+                }
+                .into(),
+            );
+            let sessions: Vec<String> = st
+                .store
+                .list_actions(60)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.field.starts_with("hud"))
+                .take(5)
+                .map(|a| {
+                    format!(
+                        "{} • {} • {}",
+                        fmt_ago(ar, (now_ms() - a.at_unix_ms) / 1000),
+                        a.exe_name,
+                        match (ar, a.field.as_str(), a.result.as_str()) {
+                            (true, "hud_measure", "ok") => "بدأ القياس",
+                            (true, "hud_measure", _) => "محاولة قياس",
+                            (true, _, _) => "إجراء HUD",
+                            (false, "hud_measure", "ok") => "measure started",
+                            (false, "hud_measure", _) => "measure attempt",
+                            (false, _, _) => "HUD action",
+                        }
+                    )
+                })
+                .collect();
+            ui.set_hud_sessions_lines(
+                if sessions.is_empty() {
+                    if ar {
+                        "لا جلسات بعد. اكتب اسم ملف اللعبة واضغط «بدء قياس FPS» وستظهر جلستك هنا من السجل المحلي."
+                            .to_string()
+                    } else {
+                        "No sessions yet. Type the game exe name and press Start FPS measure; your session will appear here from the local log."
+                            .to_string()
+                    }
+                } else {
+                    sessions.join("\n")
+                }
+                .into(),
+            );
             set_page(
                 ui,
                 t.nav[7],
@@ -810,7 +886,7 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                         },
                         &e.component,
                         e.related_name.as_deref().unwrap_or("—"),
-                        &e.summary,
+                        &localized_event_summary(e, ar),
                         &e.source,
                         i as i32,
                         st.page_selected == i as i32,
@@ -819,7 +895,13 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                 })
                 .collect();
             let detail = events.get(st.page_selected.max(0) as usize)
-                .map(|e| format!("{}\n{}", e.summary, pretty_diagnosis(&e.evidence_json, ar)))
+                .map(|e| {
+                    format!(
+                        "{}\n{}",
+                        localized_event_summary(e, ar),
+                        pretty_diagnosis(&e.evidence_json, ar)
+                    )
+                })
                 .unwrap_or_else(|| if ar {
                     "نراقب المعالج والذاكرة والقرص والبطاقة. عند تجاوز حد لفترة، يُحفظ ما قبل المشكلة (٥ دقائق) وما بعدها (دقيقتان) مع تشخيص بالأدلة."
                 } else {
@@ -894,6 +976,51 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
     }
 }
 
+/// Localized one-line summary of a stored problem event, rebuilt from
+/// its structured fields (kind/component/related process and the
+/// diagnosis confidence inside evidence_json) — never the raw stored
+/// English summary, which read as a log dump in the Arabic UI
+/// (ONYX review, final round).
+pub fn localized_event_summary(e: &ProblemEvent, ar: bool) -> String {
+    let what = match (ar, e.component.as_str(), e.kind.as_str()) {
+        (true, "cpu", _) | (true, _, "cpu_sustained") => "المعالج تحت ضغط مستمر",
+        (true, "memory", _) | (true, _, "memory_pressure") => "ضغط على الذاكرة",
+        (true, "disk", _) | (true, _, "disk_saturated") => "ضغط على القرص",
+        (true, "gpu", _) | (true, _, "gpu_saturated") => "ضغط على بطاقة الرسوميات",
+        (true, _, _) => "مشكلة أداء مسجلة",
+        (false, "cpu", _) | (false, _, "cpu_sustained") => "CPU under sustained load",
+        (false, "memory", _) | (false, _, "memory_pressure") => "Memory pressure",
+        (false, "disk", _) | (false, _, "disk_saturated") => "Disk under heavy load",
+        (false, "gpu", _) | (false, _, "gpu_saturated") => "GPU under heavy load",
+        (false, _, _) => "Recorded performance problem",
+    };
+    let confidence = serde_json::from_str::<serde_json::Value>(&e.evidence_json)
+        .ok()
+        .and_then(|v| v["confidence"].as_f64());
+    let mut out = what.to_string();
+    if let Some(c) = confidence {
+        out.push_str(&if ar {
+            format!(
+                " — ثقة التشخيص {:.0}% (ارتباط زمني، ليس سببًا مثبتًا)",
+                c * 100.0
+            )
+        } else {
+            format!(
+                " — diagnosis confidence {:.0}% (time correlation, not a proven cause)",
+                c * 100.0
+            )
+        });
+    }
+    if let Some(name) = e.related_name.as_deref().filter(|n| !n.is_empty()) {
+        out.push_str(&if ar {
+            format!(" • الأقرب زمنيًا: {name}")
+        } else {
+            format!(" • closest in time: {name}")
+        });
+    }
+    out
+}
+
 fn pretty_diagnosis(json: &str, ar: bool) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return json.to_string();
@@ -947,8 +1074,8 @@ fn chart_commands(values: &[f32], max: f32) -> String {
             y
         ));
     }
-    let first_x = 100.0 - (n - 1) as f32 * (100.0 / 59.0);
-    out.push_str(&format!("L 100 40 L {:.1} 40 Z", first_x.max(0.0)));
+    // Open polyline: the fill closes itself; stroking a closed path
+    // drew a rectangle border around flat series.
     out
 }
 
@@ -2896,6 +3023,30 @@ pub fn page_action(ui: &AppWindow, hud: Option<&HudWindow>, st: &mut AppState, i
     refresh_page(ui, st);
 }
 
+/// Global-hotkey press (TM-10): while the HUD is shown it switches
+/// between play mode (clicks pass to the game) and interactive mode
+/// (clicks reach the HUD); while hidden it shows the HUD.
+pub fn hud_hotkey_toggle(hud: Option<&HudWindow>, st: &mut AppState) {
+    let ar = st.ar();
+    if !st.hud_visible {
+        hud_action(hud, st, 0);
+        return;
+    }
+    st.hud_config.click_through = !st.hud_config.click_through;
+    apply_click_through(st);
+    if st.status.is_empty() || !st.status.contains("Windows") {
+        st.status = match (ar, st.hud_config.click_through) {
+            (true, true) => "وضع اللعب: النقرات تمر إلى اللعبة.".into(),
+            (true, false) => "الوضع التفاعلي: النقرات تصل إلى HUD.".into(),
+            (false, true) => "Play mode: clicks pass through to the game.".into(),
+            (false, false) => "Interactive mode: clicks reach the HUD.".into(),
+        };
+    }
+    if let Ok(json) = serde_json::to_string(&st.hud_config) {
+        let _ = st.store.set_setting("hud_config", &json);
+    }
+}
+
 fn hud_action(hud: Option<&HudWindow>, st: &mut AppState, idx: i32) {
     let ar = st.ar();
     match idx {
@@ -3103,7 +3254,7 @@ fn hud_action(hud: Option<&HudWindow>, st: &mut AppState, idx: i32) {
 /// Click-through needs the HUD window handle. On Windows we find it by its
 /// title and set WS_EX_TRANSPARENT through the platform layer; elsewhere
 /// the state is reported honestly instead of pretending.
-fn apply_click_through(st: &mut AppState) {
+pub fn apply_click_through(st: &mut AppState) {
     let ar = st.ar();
     #[cfg(windows)]
     {

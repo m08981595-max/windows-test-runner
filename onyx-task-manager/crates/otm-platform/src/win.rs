@@ -51,12 +51,15 @@ use windows::Win32::System::Threading::{
     PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
     STARTUPINFOW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_CLOSE, WS_EX_LAYERED,
-    WS_EX_TRANSPARENT,
+    EnumWindows, FindWindowW, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId,
+    IsWindowVisible, PostMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST,
+    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_CLOSE, WM_HOTKEY,
+    WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 use crate::{
@@ -1356,5 +1359,44 @@ pub fn find_window_by_title(title: &str) -> PResult<isize> {
         _ => err(format!(
             "window titled {title:?} not found (is the HUD shown?)"
         )),
+    }
+}
+
+/// RegisterHotKey on a dedicated thread with its own message queue
+/// (NULL hwnd => WM_HOTKEY lands in this thread's queue). Registration
+/// is confirmed back to the caller before returning, so a combo owned
+/// by another app fails loudly here, not silently in game.
+pub fn spawn_hotkey_listener(modifiers: u32, vk: u32) -> PResult<std::sync::mpsc::Receiver<()>> {
+    let (press_tx, press_rx) = std::sync::mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<PResult<()>>();
+    std::thread::spawn(move || {
+        let registered = unsafe { RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(modifiers), vk) };
+        match registered {
+            Ok(()) => {
+                let _ = ready_tx.send(Ok(()));
+            }
+            Err(e) => {
+                let _ = ready_tx.send(err(format!(
+                    "cannot register the HUD hotkey (another app may own it): {e}"
+                )));
+                return;
+            }
+        }
+        let mut msg = MSG::default();
+        loop {
+            let r = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            if r.0 <= 0 {
+                break; // WM_QUIT or error: unregister and exit
+            }
+            if msg.message == WM_HOTKEY && press_tx.send(()).is_err() {
+                break; // app gone
+            }
+        }
+        let _ = unsafe { UnregisterHotKey(None, 1) };
+    });
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(press_rx),
+        Ok(Err(e)) => Err(e),
+        Err(_) => err("hotkey thread died before registering"),
     }
 }

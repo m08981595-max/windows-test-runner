@@ -260,6 +260,18 @@ fn run_self_test() -> i32 {
         "services": services,
         "user_sessions": users,
         "presentmon": presentmon,
+        "hud_hotkey": match otm_platform::spawn_hotkey_listener("Ctrl+Shift+H") {
+            Ok(_rx) => serde_json::json!({
+                "registered": true,
+                "hotkey": "Ctrl+Shift+H",
+                "source": "RegisterHotKey (otm-platform)",
+            }),
+            Err(e) => serde_json::json!({
+                "registered": false,
+                "hotkey": "Ctrl+Shift+H",
+                "reason": e.0,
+            }),
+        },
         "uptime_secs": snap.uptime_secs,
     });
     println!(
@@ -519,6 +531,39 @@ fn main() {
         });
     }
 
+    // Global HUD hotkey (RegisterHotKey on Windows): toggles play /
+    // interactive mode in game. Failure is surfaced in the status
+    // line, never silent; off Windows it reports requires-Windows.
+    let hotkey_rx = {
+        let hotkey = state.borrow().hud_config.toggle_hotkey.clone();
+        match otm_platform::spawn_hotkey_listener(&hotkey) {
+            Ok(rx) => Some(rx),
+            Err(e) => {
+                let mut st = state.borrow_mut();
+                // Human line first; the raw Win32 cause only where it
+                // can actually happen (Windows combo already owned).
+                #[cfg(windows)]
+                {
+                    st.status = if st.ar() {
+                        format!("اختصار HUD ({hotkey}) غير مفعّل: {}", e.0)
+                    } else {
+                        format!("HUD hotkey ({hotkey}) not active: {}", e.0)
+                    };
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = &e;
+                    st.status = if st.ar() {
+                        format!("اختصار HUD ({hotkey}) يعمل على Windows.")
+                    } else {
+                        format!("HUD hotkey ({hotkey}) works on Windows.")
+                    };
+                }
+                None
+            }
+        }
+    };
+
     // ---- 500 ms UI tick: drain latest snapshot, update visible page.
     let timer = Timer::default();
     {
@@ -530,6 +575,16 @@ fn main() {
             }
             let Some(ui) = u.upgrade() else { return };
             let mut st = s.borrow_mut();
+            if let Some(rx) = &hotkey_rx {
+                let mut pressed = false;
+                while rx.try_recv().is_ok() {
+                    pressed = true;
+                }
+                if pressed {
+                    let hud_ref = h.upgrade();
+                    pages::hud_hotkey_toggle(hud_ref.as_ref(), &mut st);
+                }
+            }
             if let Some((snap, procs)) = latest {
                 on_snapshot(&mut st, snap, procs);
             }
@@ -704,7 +759,9 @@ fn refresh_visible(ui: &AppWindow, st: &mut AppState) {
 /// 60-second window commands (100x40 viewbox), newest point pinned to
 /// the right edge so a short history occupies only its real share of
 /// the axis instead of stretching to look like a full minute.
-fn spark_commands(history: &[f32]) -> String {
+/// Honest 0-100 series for the axis chart: 100% at the top gridline,
+/// 0% on the bottom gridline, no relative rescaling.
+fn axis_commands(history: &[f32]) -> String {
     if history.len() < 2 {
         return String::new();
     }
@@ -721,8 +778,30 @@ fn spark_commands(history: &[f32]) -> String {
             y
         ));
     }
-    let first_x = (100.0 - (n - 1) as f32 * (100.0 / 59.0)).max(0.0);
-    out.push_str(&format!("L 100 40 L {first_x:.1} 40 Z"));
+    // Open polyline (fill auto-closes); no rectangle border on flat data.
+    out
+}
+
+fn spark_commands(history: &[f32]) -> String {
+    if history.len() < 2 {
+        return String::new();
+    }
+    let n = history.len().min(60);
+    let values = &history[history.len() - n..];
+    let mut out = String::new();
+    for (i, v) in values.iter().enumerate() {
+        let x = 100.0 - (n - 1 - i) as f32 * (100.0 / 59.0);
+        // Padded plot area (y 6..34 of 40): line and fill stay clear
+        // of the strip edges instead of gluing to the bottom.
+        let y = 34.0 - v.clamp(0.0, 100.0) * 0.28;
+        out.push_str(&format!(
+            "{} {:.1} {:.1} ",
+            if i == 0 { "M" } else { "L" },
+            x,
+            y
+        ));
+    }
+    // Open polyline (fill auto-closes); no rectangle border on flat data.
     out
 }
 
@@ -890,11 +969,29 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     let last60: Vec<_> = samples.iter().rev().take(60).rev().collect();
     let cpu_series: Vec<f32> = last60.iter().map(|s| s.cpu_percent).collect();
     let ram_series: Vec<f32> = last60.iter().map(|s| s.memory_used_percent).collect();
-    ui.set_spark_cpu(spark_commands(&cpu_series).into());
-    ui.set_spark_ram(spark_commands(&ram_series).into());
+    let scaled_pct = |vals: &[f32]| -> String {
+        // Relative mini-chart: scale to the window peak with a 10%
+        // floor, baseline lifted so the shape reads at a glance.
+        let peak = vals.iter().cloned().fold(10.0f32, f32::max);
+        spark_commands(
+            &vals
+                .iter()
+                .map(|v| 18.0 + v / peak * 74.0)
+                .collect::<Vec<_>>(),
+        )
+    };
+    ui.set_spark_cpu(scaled_pct(&cpu_series).into());
+    ui.set_spark_ram(scaled_pct(&ram_series).into());
+    ui.set_chart_cpu(axis_commands(&cpu_series).into());
+    ui.set_chart_ram(axis_commands(&ram_series).into());
     let scaled = |vals: Vec<f32>| -> String {
         let max = vals.iter().cloned().fold(1.0f32, f32::max);
-        spark_commands(&vals.iter().map(|v| v / max * 100.0).collect::<Vec<_>>())
+        spark_commands(
+            &vals
+                .iter()
+                .map(|v| 18.0 + v / max * 74.0)
+                .collect::<Vec<_>>(),
+        )
     };
     ui.set_ov_net_spark(
         scaled(
@@ -917,7 +1014,7 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     // No GPU reading -> no chart at all, never a flat fake line.
     ui.set_ov_gpu_spark(
         if last60.iter().any(|s| s.gpu_percent.is_some()) {
-            spark_commands(
+            scaled_pct(
                 &last60
                     .iter()
                     .map(|s| s.gpu_percent.unwrap_or(0.0))
@@ -968,14 +1065,14 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
         .collect();
     ui.set_ov_top_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
 
-    let events = st.store.list_events(3).unwrap_or_default();
+    let events = st.store.list_events(1).unwrap_or_default();
     ui.set_ov_alerts(
         if events.is_empty() {
             t.no_alerts.to_string()
         } else {
             events
                 .iter()
-                .map(|e| e.summary.clone())
+                .map(|e| pages::localized_event_summary(e, st.ar()))
                 .collect::<Vec<_>>()
                 .join("  •  ")
         }
