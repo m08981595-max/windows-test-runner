@@ -1,7 +1,7 @@
 // ONYX Task Manager — Dark Graphite + Electric Cyan.
 // Arabic RTL is mirrored explicitly (Slint has no automatic layout
 // mirroring): sidebar side, text alignment and row order follow `rtl`.
-import { ListView, LineEdit, Button, CheckBox, ScrollView, Palette, ColorScheme } from "std-widgets.slint";
+import { ListView, Button, CheckBox, ScrollView } from "std-widgets.slint";
 import "../assets/NotoKufiArabic-Regular.ttf";
 import "../assets/NotoKufiArabic-Bold.ttf";
 
@@ -48,6 +48,36 @@ component Card inherits Rectangle {
         Txt { text: root.title; rtl: root.rtl; color: Theme.muted; font-size: 13px; }
         Txt { text: root.value; rtl: root.rtl; color: Theme.cyan; font-size: 28px; font-weight: 700; }
         Txt { text: root.detail; rtl: root.rtl; color: Theme.muted; font-size: 12px; }
+    }
+}
+
+
+component DarkInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback edited(string);
+    height: 38px;
+    background: #10131a;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.cyan : Theme.line;
+    if root.text == "": Text {
+        text: root.placeholder;
+        color: Theme.muted;
+        font-family: "Noto Kufi Arabic";
+        font-size: 13px;
+        x: 10px;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        text <=> root.text;
+        color: Theme.text;
+        font-family: "Noto Kufi Arabic";
+        font-size: 14px;
+        x: 10px;
+        width: parent.width - 20px;
+        vertical-alignment: center;
+        edited => { root.edited(self.text); }
     }
 }
 
@@ -188,7 +218,6 @@ export component AppWindow inherits Window {
     callback confirm-no();
 
     property <length> sidebar-w: 216px;
-    init => { Palette.color-scheme = ColorScheme.dark; }
 
     // Sidebar (mirrored by rtl)
     Rectangle {
@@ -272,8 +301,8 @@ export component AppWindow inherits Window {
             Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
             HorizontalLayout {
                 spacing: 10px;
-                LineEdit {
-                    placeholder-text: root.lbl-search;
+                DarkInput {
+                    placeholder: root.lbl-search;
                     text <=> root.proc-search;
                     horizontal-stretch: 1;
                     edited(t) => { root.proc-search-changed(t); }
@@ -315,7 +344,7 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        LineEdit { placeholder-text: root.lbl-launch; text <=> root.launch-path; horizontal-stretch: 1; }
+                        DarkInput { placeholder: root.lbl-launch; text <=> root.launch-path; horizontal-stretch: 1; }
                         ActionButton { label: root.lbl-launch; clicked => { root.proc-action("launch"); } }
                     }
                 }
@@ -333,7 +362,7 @@ export component AppWindow inherits Window {
             if root.page-input-label != "": HorizontalLayout {
                 spacing: 10px;
                 Txt { text: root.page-input-label; rtl: root.rtl; font-size: 13px; vertical-alignment: center; width: 220px; }
-                LineEdit {
+                DarkInput {
                     text <=> root.page-input;
                     horizontal-stretch: 1;
                     edited(t) => { root.page-input-changed(t, root.page-input2); }
@@ -342,7 +371,7 @@ export component AppWindow inherits Window {
             if root.page-input2-label != "": HorizontalLayout {
                 spacing: 10px;
                 Txt { text: root.page-input2-label; rtl: root.rtl; font-size: 13px; vertical-alignment: center; width: 220px; }
-                LineEdit {
+                DarkInput {
                     text <=> root.page-input2;
                     horizontal-stretch: 1;
                     edited(t) => { root.page-input-changed(root.page-input, t); }
