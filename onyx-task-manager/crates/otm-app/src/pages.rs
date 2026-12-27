@@ -51,14 +51,14 @@ fn set_page(
     // Detail card: full untruncated fields of the selected row, or a
     // real count summary prompting selection. Fills few-row pages.
     let detail = match rows.iter().find(|r| r.selected) {
-        Some(r) => format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
-            r.a, r.b, r.c, r.d, r.e, r.f
-        ),
+        Some(r) => format!("{}\n{}\n{}\n{}\n{}\n{}", r.a, r.b, r.c, r.d, r.e, r.f),
         None if !rows.is_empty() => format!(
             "{} {} — {}",
             rows.len(),
-            if title.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) {
+            if title
+                .chars()
+                .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c))
+            {
                 "صفًا. اختر صفًا لعرض حقوله كاملة هنا من غير قص."
             } else {
                 "rows. Select a row to see its full untruncated fields here."

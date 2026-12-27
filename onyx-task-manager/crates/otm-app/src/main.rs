@@ -128,12 +128,7 @@ pub fn lifecycle_log(event: &str) {
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
     let _ = std::fs::create_dir_all(&dir);
-    let line = format!(
-        "{} pid={} {}\n",
-        now_ms(),
-        std::process::id(),
-        event
-    );
+    let line = format!("{} pid={} {}\n", now_ms(), std::process::id(), event);
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)

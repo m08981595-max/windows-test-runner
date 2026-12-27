@@ -871,10 +871,7 @@ fn read_approved(root: HKEY, subkey: &str) -> HashMap<String, (Option<bool>, u8)
             let name =
                 String::from_utf16_lossy(&name_buf[..name_len as usize]).to_ascii_lowercase();
             if data_len >= 1 {
-                map.insert(
-                    name,
-                    (crate::approved_byte_state(data[0]), data[0]),
-                );
+                map.insert(name, (crate::approved_byte_state(data[0]), data[0]));
             }
         }
     }
@@ -1207,7 +1204,6 @@ pub fn verify_signature(path: &str) -> Availability<String> {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // GPU utilization via PDH "GPU Engine" counters (raw pdh.dll FFI, the
 // same source Task Manager uses). Persistent query: PDH rate counters
@@ -1255,7 +1251,7 @@ struct PdhGpuQuery {
 // Handles are only touched under the Mutex below.
 unsafe impl Send for PdhGpuQuery {}
 
-fn gpu_engine_utilization() -> Availability<f64> {
+fn gpu_engine_utilization() -> Availability<f32> {
     use std::sync::{Mutex, OnceLock};
     static QUERY: OnceLock<Mutex<Option<Result<PdhGpuQuery, String>>>> = OnceLock::new();
     let cell = QUERY.get_or_init(|| Mutex::new(None));
@@ -1272,9 +1268,7 @@ fn gpu_engine_utilization() -> Availability<f64> {
             }
             let path = wide("\\GPU Engine(*)\\Utilization Percentage");
             let mut counter: isize = 0;
-            let r = unsafe {
-                PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter)
-            };
+            let r = unsafe { PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) };
             if r != 0 {
                 return Err(format!(
                     "GPU Engine performance counters are not available on this Windows/driver (PdhAddEnglishCounterW 0x{r:08x})"
@@ -1358,9 +1352,8 @@ fn gpu_engine_utilization() -> Availability<f64> {
         while unsafe { *item.sz_name.add(len) } != 0 && len < 512 {
             len += 1;
         }
-        let name = String::from_utf16_lossy(unsafe {
-            std::slice::from_raw_parts(item.sz_name, len)
-        });
+        let name =
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(item.sz_name, len) });
         let engine = name
             .rsplit("engtype_")
             .next()
@@ -1369,10 +1362,8 @@ fn gpu_engine_utilization() -> Availability<f64> {
         *per_engine.entry(engine).or_insert(0.0) += item.fmt_value.double_value;
     }
     match per_engine.values().copied().reduce(f64::max) {
-        Some(v) => Availability::Available(v.clamp(0.0, 100.0)),
-        None => Availability::Unavailable(
-            "GPU Engine counters returned no valid instances".into(),
-        ),
+        Some(v) => Availability::Available(v.clamp(0.0, 100.0) as f32),
+        None => Availability::Unavailable("GPU Engine counters returned no valid instances".into()),
     }
 }
 
