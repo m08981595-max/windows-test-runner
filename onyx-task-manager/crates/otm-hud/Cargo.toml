@@ -1,0 +1,9 @@
+[package]
+name = "otm-hud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+otm-core = { workspace = true }
+serde = { workspace = true }

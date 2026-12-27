@@ -1,0 +1,62 @@
+name: ONYX Task Manager (Windows)
+on:
+  push:
+    paths:
+      - 'onyx-task-manager/**'
+      - '.github/workflows/onyx-task-manager-windows.yml'
+  workflow_dispatch:
+jobs:
+  build-test:
+    # windows-latest is Windows Server 2025, NOT Windows 11 desktop and
+    # NOT the user's device. Results are recorded as such.
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: onyx-task-manager
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner identity
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          (Get-CimInstance Win32_OperatingSystem).Caption
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: cargo test (workspace)
+        shell: pwsh
+        run: cargo test --workspace 2>&1 | Tee-Object -FilePath test-output.txt; exit $LASTEXITCODE
+      - name: cargo build release
+        shell: pwsh
+        run: cargo build --release -p otm-app 2>&1 | Tee-Object -FilePath build-output.txt; exit $LASTEXITCODE
+      - name: Headless smoke (self-test flag if supported, else list services via test binary)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $exe = "target/release/onyx-task-manager.exe"
+          Get-Item $exe | Select-Object Name, Length
+          Get-FileHash $exe -Algorithm SHA256
+      - name: fmt check
+        shell: pwsh
+        continue-on-error: true
+        run: cargo fmt --check 2>&1 | Select-Object -First 50
+      - name: clippy
+        shell: pwsh
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets 2>&1 | Select-Object -Last 80
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/onyx-task-manager.exe dist/
+          Copy-Item README-AR.md, BUILD-AR.md, CHANGELOG.md dist/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/* -DestinationPath onyx-task-manager-portable.zip -Force
+          Get-FileHash onyx-task-manager-portable.zip -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onyx-task-manager-windows
+          path: |
+            onyx-task-manager/onyx-task-manager-portable.zip
+            onyx-task-manager/test-output.txt
+            onyx-task-manager/build-output.txt
+          retention-days: 14

@@ -1,0 +1,434 @@
+// ONYX Task Manager — Dark Graphite + Electric Cyan.
+// Arabic RTL is mirrored explicitly (Slint has no automatic layout
+// mirroring): sidebar side, text alignment and row order follow `rtl`.
+import { ListView, LineEdit, Button, CheckBox, ScrollView } from "std-widgets.slint";
+import "../assets/NotoKufiArabic-Regular.ttf";
+import "../assets/NotoKufiArabic-Bold.ttf";
+
+export struct Row {
+    a: string, b: string, c: string, d: string, e: string, f: string,
+    id: int, warn: bool, selected: bool,
+}
+export struct NavItem { label: string, page: int }
+
+global Theme {
+    out property <color> bg: #14171c;
+    out property <color> panel: #1c2129;
+    out property <color> panel2: #232a34;
+    out property <color> line: #2e3742;
+    out property <color> text: #e9f4f7;
+    out property <color> muted: #93a7b2;
+    out property <color> cyan: #2fd4f2;
+    out property <color> warn: #ffb020;
+    out property <color> err: #ff5a5a;
+    out property <color> ok: #4ade80;
+}
+
+component Txt inherits Text {
+    in property <bool> rtl: true;
+    color: Theme.text;
+    font-family: "Noto Kufi Arabic";
+    horizontal-alignment: rtl ? right : left;
+    wrap: word-wrap;
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> detail;
+    in property <bool> rtl: true;
+    background: Theme.panel;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+    min-height: 104px;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 4px;
+        Txt { text: root.title; rtl: root.rtl; color: Theme.muted; font-size: 13px; }
+        Txt { text: root.value; rtl: root.rtl; color: Theme.cyan; font-size: 28px; font-weight: 700; }
+        Txt { text: root.detail; rtl: root.rtl; color: Theme.muted; font-size: 12px; }
+    }
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger: false;
+    in property <bool> enabled-btn: true;
+    callback clicked();
+    height: 36px;
+    min-width: 110px;
+    border-radius: 8px;
+    background: !root.enabled-btn ? #262c35 : (touch.has-hover ? (root.danger ? #5a2323 : #274b57) : Theme.panel2);
+    border-width: 1px;
+    border-color: root.danger ? Theme.err : Theme.line;
+    opacity: root.enabled-btn ? 1.0 : 0.55;
+    Text {
+        text: root.label;
+        color: root.danger ? #ffb3b3 : Theme.text;
+        font-family: "Noto Kufi Arabic";
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled-btn;
+        clicked => { root.clicked(); }
+    }
+}
+
+component DataRow inherits Rectangle {
+    in property <Row> row;
+    in property <bool> rtl: true;
+    callback picked(int);
+    height: 34px;
+    background: row.selected ? #274b57 : (touch.has-hover ? Theme.panel2 : Theme.panel);
+    border-radius: 6px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        Txt { text: root.rtl ? row.f : row.a; rtl: root.rtl; width: 300px; font-size: 13px; vertical-alignment: center; overflow: elide; color: row.warn ? Theme.warn : Theme.text; }
+        Txt { text: root.rtl ? row.e : row.b; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.muted; }
+        Txt { text: root.rtl ? row.d : row.c; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.cyan; }
+        Txt { text: root.rtl ? row.c : row.d; rtl: root.rtl; width: 130px; font-size: 13px; vertical-alignment: center; }
+        Txt { text: root.rtl ? row.b : row.e; rtl: root.rtl; width: 150px; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; }
+        Txt { text: root.rtl ? row.a : row.f; rtl: root.rtl; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; horizontal-stretch: 1; }
+    }
+    touch := TouchArea { clicked => { root.picked(root.row.id); } }
+}
+
+component RowList inherits ListView {
+    in property <[Row]> rows;
+    in property <bool> rtl: true;
+    callback picked(int);
+    for row in root.rows: DataRow {
+        row: row;
+        rtl: root.rtl;
+        picked(id) => { root.picked(id); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "ONYX Task Manager";
+    width: 1280px;
+    height: 820px;
+    min-width: 980px;
+    min-height: 640px;
+    background: Theme.bg;
+    default-font-family: "Noto Kufi Arabic";
+
+    in-out property <bool> rtl: true;
+    in-out property <int> page: 0;
+    in property <[NavItem]> nav;
+    in property <string> status-line: "";
+    in property <string> first-run-hint: "";
+    callback nav-picked(int);
+    callback dismiss-hint();
+
+    // Overview
+    in property <string> ov-cpu-value; in property <string> ov-cpu-detail;
+    in property <string> ov-ram-value; in property <string> ov-ram-detail;
+    in property <string> ov-gpu-value; in property <string> ov-gpu-detail;
+    in property <string> ov-net-value; in property <string> ov-net-detail;
+    in property <string> ov-disk-detail; in property <string> ov-fps-detail;
+    in property <string> spark-cpu;
+    in property <[Row]> ov-top-rows;
+    in property <string> ov-alerts;
+    in property <string> lbl-overview; in property <string> lbl-cpu; in property <string> lbl-ram;
+    in property <string> lbl-gpu; in property <string> lbl-network; in property <string> lbl-top;
+    in property <string> lbl-alerts; in property <string> lbl-source;
+
+    // Processes
+    in-out property <string> proc-search: "";
+    in property <[Row]> proc-rows;
+    in property <string> proc-header;
+    in property <string> proc-count;
+    in property <string> proc-empty;
+    in property <string> proc-details;
+    in property <bool> has-selection: false;
+    in property <bool> selection-protected: false;
+    callback proc-search-changed(string);
+    callback proc-picked(int);
+    callback proc-sort(int);
+    callback proc-action(string);
+    in property <string> lbl-search; in property <string> lbl-end-task; in property <string> lbl-end-tree;
+    in property <string> lbl-priority; in property <string> lbl-affinity; in property <string> lbl-suspend;
+    in property <string> lbl-resume; in property <string> lbl-open-location; in property <string> lbl-properties;
+    in property <string> lbl-copy-pid; in property <string> lbl-copy-path; in property <string> lbl-search-web;
+    in property <string> lbl-launch; in-out property <string> launch-path: "";
+    in property <string> lbl-tree; in-out property <bool> tree-mode: false;
+    callback tree-toggled(bool);
+
+    // Generic list pages (performance/applications/startup/users/services/rules/problems)
+    in property <string> page-title;
+    in property <string> page-intro;
+    in property <string> page-body;
+    in property <[Row]> page-rows;
+    in property <string> page-empty;
+    callback page-picked(int);
+    in property <[string]> page-actions;
+    callback page-action(int);
+    in-out property <string> page-input: "";
+    in property <string> page-input-label;
+    in-out property <string> page-input2: "";
+    in property <string> page-input2-label;
+    callback page-input-changed(string, string);
+
+    // Settings
+    in property <string> settings-body;
+    callback settings-action(string);
+
+    // Confirm dialog
+    in-out property <bool> confirm-visible: false;
+    in property <string> confirm-title;
+    in property <string> confirm-body;
+    in property <string> lbl-confirm; in property <string> lbl-cancel;
+    callback confirm-yes();
+    callback confirm-no();
+
+    property <length> sidebar-w: 216px;
+
+    // Sidebar (mirrored by rtl)
+    Rectangle {
+        x: root.rtl ? parent.width - root.sidebar-w : 0px;
+        width: root.sidebar-w;
+        height: parent.height;
+        background: Theme.panel;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            Txt { text: "ONYX"; rtl: root.rtl; font-size: 26px; font-weight: 700; color: Theme.cyan; }
+            Txt { text: root.lbl-overview; rtl: root.rtl; font-size: 12px; color: Theme.muted; }
+            Rectangle { height: 10px; }
+            for item in root.nav: Rectangle {
+                height: 40px;
+                border-radius: 9px;
+                background: root.page == item.page ? #274b57 : (nav-touch.has-hover ? Theme.panel2 : transparent);
+                Txt {
+                    text: item.label;
+                    rtl: root.rtl;
+                    font-size: 15px;
+                    x: 12px;
+                    width: parent.width - 24px;
+                    vertical-alignment: center;
+                    color: root.page == item.page ? Theme.text : Theme.muted;
+                }
+                nav-touch := TouchArea { clicked => { root.nav-picked(item.page); } }
+            }
+            Rectangle { vertical-stretch: 1; }
+            Txt { text: root.status-line; rtl: root.rtl; font-size: 11px; color: Theme.muted; }
+        }
+    }
+
+    // Content
+    Rectangle {
+        x: root.rtl ? 0px : root.sidebar-w;
+        width: parent.width - root.sidebar-w;
+        height: parent.height;
+
+        // ---- Overview (page 0)
+        if root.page == 0: VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
+            if root.first-run-hint != "": Rectangle {
+                background: #1d3540; border-radius: 10px; height: 46px;
+                HorizontalLayout {
+                    padding: 10px; spacing: 10px;
+                    Txt { text: root.first-run-hint; rtl: root.rtl; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                    ActionButton { label: "✕"; min-width: 40px; clicked => { root.dismiss-hint(); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Card { title: root.lbl-cpu; value: root.ov-cpu-value; detail: root.ov-cpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Card { title: root.lbl-ram; value: root.ov-ram-value; detail: root.ov-ram-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Card { title: root.lbl-gpu; value: root.ov-gpu-value; detail: root.ov-gpu-detail; rtl: root.rtl; horizontal-stretch: 1; }
+                Card { title: root.lbl-network; value: root.ov-net-value; detail: root.ov-net-detail; rtl: root.rtl; horizontal-stretch: 1; }
+            }
+            Txt { text: root.ov-disk-detail; rtl: root.rtl; font-size: 13px; color: Theme.muted; }
+            Txt { text: root.ov-fps-detail; rtl: root.rtl; font-size: 13px; color: Theme.muted; }
+            Rectangle {
+                height: 90px; background: Theme.panel; border-radius: 12px;
+                border-width: 1px; border-color: Theme.line;
+                Path {
+                    x: 12px; y: 10px; width: parent.width - 24px; height: 70px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                    stroke: Theme.cyan; stroke-width: 2px;
+                    commands: root.spark-cpu;
+                }
+            }
+            Txt { text: root.lbl-top; rtl: root.rtl; font-size: 16px; font-weight: 700; }
+            RowList { rows: root.ov-top-rows; rtl: root.rtl; vertical-stretch: 1; picked(id) => { root.proc-picked(id); } }
+            Txt { text: root.lbl-alerts + ": " + root.ov-alerts; rtl: root.rtl; font-size: 13px; color: Theme.warn; }
+        }
+
+        // ---- Processes (page 1)
+        if root.page == 1: VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
+            HorizontalLayout {
+                spacing: 10px;
+                LineEdit {
+                    placeholder-text: root.lbl-search;
+                    text <=> root.proc-search;
+                    horizontal-stretch: 1;
+                    edited(t) => { root.proc-search-changed(t); }
+                }
+                CheckBox {
+                    text: root.lbl-tree;
+                    checked <=> root.tree-mode;
+                    toggled => { root.tree-toggled(self.checked); }
+                }
+                ActionButton { label: "CPU ↓"; min-width: 80px; clicked => { root.proc-sort(2); } }
+                ActionButton { label: "RAM ↓"; min-width: 80px; clicked => { root.proc-sort(3); } }
+                ActionButton { label: "Name"; min-width: 80px; clicked => { root.proc-sort(0); } }
+            }
+            Txt { text: root.proc-header; rtl: root.rtl; font-size: 12px; color: Theme.muted; }
+            Txt { text: root.proc-count; rtl: root.rtl; font-size: 12px; color: Theme.muted; }
+            if root.proc-empty != "": Txt { text: root.proc-empty; rtl: root.rtl; font-size: 15px; color: Theme.warn; }
+            RowList { rows: root.proc-rows; rtl: root.rtl; vertical-stretch: 1; picked(id) => { root.proc-picked(id); } }
+            Rectangle {
+                background: Theme.panel; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+                VerticalLayout {
+                    padding: 12px; spacing: 8px;
+                    Txt { text: root.proc-details; rtl: root.rtl; font-size: 13px; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ActionButton { label: root.lbl-end-task; danger: true; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("end"); } }
+                        ActionButton { label: root.lbl-end-tree; danger: true; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("end-tree"); } }
+                        ActionButton { label: root.lbl-priority; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("priority"); } }
+                        ActionButton { label: root.lbl-affinity; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("affinity"); } }
+                        ActionButton { label: root.lbl-suspend; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("suspend"); } }
+                        ActionButton { label: root.lbl-resume; enabled-btn: root.has-selection && !root.selection-protected; clicked => { root.proc-action("resume"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ActionButton { label: root.lbl-open-location; enabled-btn: root.has-selection; clicked => { root.proc-action("location"); } }
+                        ActionButton { label: root.lbl-properties; enabled-btn: root.has-selection; clicked => { root.proc-action("properties"); } }
+                        ActionButton { label: root.lbl-copy-pid; enabled-btn: root.has-selection; clicked => { root.proc-action("copy-pid"); } }
+                        ActionButton { label: root.lbl-copy-path; enabled-btn: root.has-selection; clicked => { root.proc-action("copy-path"); } }
+                        ActionButton { label: root.lbl-search-web; enabled-btn: root.has-selection; clicked => { root.proc-action("search-web"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { placeholder-text: root.lbl-launch; text <=> root.launch-path; horizontal-stretch: 1; }
+                        ActionButton { label: root.lbl-launch; clicked => { root.proc-action("launch"); } }
+                    }
+                }
+            }
+        }
+
+        // ---- Generic pages 2..9 (performance, applications, startup, users,
+        //      services, HUD, rules, problem log)
+        if root.page >= 2 && root.page <= 9: VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
+            Txt { text: root.page-intro; rtl: root.rtl; font-size: 13px; color: Theme.muted; }
+            if root.page-body != "": Txt { text: root.page-body; rtl: root.rtl; font-size: 14px; }
+            if root.page-input-label != "": HorizontalLayout {
+                spacing: 10px;
+                Txt { text: root.page-input-label; rtl: root.rtl; font-size: 13px; vertical-alignment: center; width: 220px; }
+                LineEdit {
+                    text <=> root.page-input;
+                    horizontal-stretch: 1;
+                    edited(t) => { root.page-input-changed(t, root.page-input2); }
+                }
+            }
+            if root.page-input2-label != "": HorizontalLayout {
+                spacing: 10px;
+                Txt { text: root.page-input2-label; rtl: root.rtl; font-size: 13px; vertical-alignment: center; width: 220px; }
+                LineEdit {
+                    text <=> root.page-input2;
+                    horizontal-stretch: 1;
+                    edited(t) => { root.page-input-changed(root.page-input, t); }
+                }
+            }
+            if root.page-empty != "": Txt { text: root.page-empty; rtl: root.rtl; font-size: 15px; color: Theme.warn; }
+            RowList { rows: root.page-rows; rtl: root.rtl; vertical-stretch: 1; picked(id) => { root.page-picked(id); } }
+            HorizontalLayout {
+                spacing: 8px;
+                for label[i] in root.page-actions: ActionButton {
+                    label: label;
+                    clicked => { root.page-action(i); }
+                }
+            }
+        }
+
+        // ---- Settings (page 10)
+        if root.page == 10: VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Txt { text: root.page-title; rtl: root.rtl; font-size: 24px; font-weight: 700; }
+            Txt { text: root.settings-body; rtl: root.rtl; font-size: 14px; }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton { label: "العربية / English"; clicked => { root.settings-action("language"); } }
+                ActionButton { label: "1s / 2s / 5s"; clicked => { root.settings-action("refresh"); } }
+                ActionButton { label: root.lbl-confirm; clicked => { root.settings-action("export"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton { label: "HUD"; clicked => { root.settings-action("hud"); } }
+                ActionButton { label: "✕"; danger: true; clicked => { root.settings-action("clear-history"); } }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+
+    // Confirm overlay
+    if root.confirm-visible: Rectangle {
+        width: parent.width; height: parent.height;
+        background: #000000aa;
+        Rectangle {
+            width: 520px; height: 230px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel2;
+            border-radius: 14px;
+            border-width: 1px; border-color: Theme.warn;
+            VerticalLayout {
+                padding: 18px; spacing: 12px;
+                Txt { text: root.confirm-title; rtl: root.rtl; font-size: 19px; font-weight: 700; }
+                Txt { text: root.confirm-body; rtl: root.rtl; font-size: 14px; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    ActionButton { label: root.lbl-cancel; clicked => { root.confirm-no(); } }
+                    ActionButton { label: root.lbl-confirm; danger: true; clicked => { root.confirm-yes(); } }
+                }
+            }
+        }
+    }
+}
+
+export component HudWindow inherits Window {
+    title: "ONYX HUD";
+    width: 340px;
+    height: 168px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: "Noto Kufi Arabic";
+    in property <string> line1: "";
+    in property <string> line2: "";
+    in property <string> line3: "";
+    in property <float> opacity-frac: 0.82;
+    in property <length> font-px: 15px;
+    Rectangle {
+        background: rgba(16, 20, 24, root.opacity-frac);
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #2fd4f2;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 4px;
+            Text { text: root.line1; color: #2fd4f2; font-size: root.font-px + 7px; font-weight: 700; font-family: "Noto Kufi Arabic"; }
+            Text { text: root.line2; color: #e9f4f7; font-size: root.font-px; font-family: "Noto Kufi Arabic"; wrap: word-wrap; }
+            Text { text: root.line3; color: #93a7b2; font-size: root.font-px - 2px; font-family: "Noto Kufi Arabic"; wrap: word-wrap; }
+        }
+    }
+}

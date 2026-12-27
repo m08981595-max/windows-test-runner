@@ -1,0 +1,2 @@
+Noto Kufi Arabic font, Copyright Google, licensed under SIL Open Font License 1.1.
+Full license: https://openfontlicense.org — bundled unmodified for Arabic UI text.

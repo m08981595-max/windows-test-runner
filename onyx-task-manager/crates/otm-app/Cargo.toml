@@ -1,0 +1,22 @@
+[package]
+name = "otm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "onyx-task-manager"
+path = "src/main.rs"
+
+[dependencies]
+otm-core = { workspace = true }
+otm-store = { workspace = true }
+otm-metrics = { workspace = true }
+otm-platform = { workspace = true }
+otm-hud = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+
+[build-dependencies]
+slint-build = "1"
