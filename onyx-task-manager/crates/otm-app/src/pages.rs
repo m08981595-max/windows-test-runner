@@ -48,6 +48,26 @@ fn set_page(
     input_label: &str,
     input2_label: &str,
 ) {
+    // Detail card: full untruncated fields of the selected row, or a
+    // real count summary prompting selection. Fills few-row pages.
+    let detail = match rows.iter().find(|r| r.selected) {
+        Some(r) => format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            r.a, r.b, r.c, r.d, r.e, r.f
+        ),
+        None if !rows.is_empty() => format!(
+            "{} {} — {}",
+            rows.len(),
+            if title.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) {
+                "صفًا. اختر صفًا لعرض حقوله كاملة هنا من غير قص."
+            } else {
+                "rows. Select a row to see its full untruncated fields here."
+            },
+            title
+        ),
+        None => String::new(),
+    };
+    ui.set_page_detail(detail.into());
     ui.set_page_title(title.into());
     ui.set_page_intro(intro.into());
     ui.set_page_body(body.into());
@@ -351,16 +371,16 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                 .map(|(i, e)| {
                     row(
                         &e.name,
-                        if e.enabled {
-                            if ar {
-                                "مفعّل"
-                            } else {
-                                "Enabled"
-                            }
-                        } else if ar {
-                            "معطّل"
-                        } else {
-                            "Disabled"
+                        // ●/○/？ prefix: مفعّل and معطّل differ by one
+                        // letter and were misread as all-disabled on the
+                        // device screenshot (Rawy review).
+                        match (e.enabled, ar) {
+                            (Some(true), true) => "● مفعّل",
+                            (Some(true), false) => "● Enabled",
+                            (Some(false), true) => "○ معطّل",
+                            (Some(false), false) => "○ Disabled",
+                            (None, true) => "؟ غير مؤكد",
+                            (None, false) => "? Unknown",
                         },
                         &e.source,
                         e.publisher.as_deref().unwrap_or(if ar {
@@ -369,14 +389,14 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                             "unknown"
                         }),
                         &e.command,
-                        if ar {
+                        e.state_detail.as_deref().unwrap_or(if ar {
                             "غير مقاس"
                         } else {
                             "not measured"
-                        },
+                        }),
                         i as i32,
                         st.page_selected == i as i32,
-                        !e.enabled,
+                        e.enabled == Some(false),
                     )
                 })
                 .collect();
@@ -2881,7 +2901,7 @@ pub fn page_action(ui: &AppWindow, hud: Option<&HudWindow>, st: &mut AppState, i
             if (idx == 0 || idx == 1) && st.page_selected >= 0 {
                 if let Some(entry) = st.startup_cache.get(st.page_selected as usize).cloned() {
                     let enable = idx == 0;
-                    if !enable && entry.enabled {
+                    if !enable && entry.enabled == Some(true) {
                         let pending = STARTUP_PENDING_DISABLE.with(|v| v.borrow().clone());
                         if pending.as_deref() != Some(entry.name.as_str()) {
                             STARTUP_PENDING_DISABLE

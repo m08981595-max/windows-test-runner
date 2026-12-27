@@ -84,9 +84,13 @@ pub struct StartupEntry {
     /// Where the entry was found: "HKCU Run", "HKLM Run",
     /// "Startup folder (user)" or "Startup folder (all users)".
     pub source: String,
-    /// From `StartupApproved\Run` for registry entries; folder entries are
-    /// reported enabled (this layer does not track approval state for them).
-    pub enabled: bool,
+    /// From `StartupApproved\Run` / `StartupApproved\StartupFolder`
+    /// (the switch Task Manager flips). `None` = the approved blob held
+    /// an unrecognized switch byte, so the state is honestly unknown —
+    /// never reported as a false enabled/disabled.
+    pub enabled: Option<bool>,
+    /// Why `enabled` is unknown, when it is.
+    pub state_detail: Option<String>,
     /// Not read by this layer (no version-info parsing); always `None` for
     /// now, never guessed.
     pub publisher: Option<String>,
@@ -662,9 +666,20 @@ pub fn stop_service(name: &str) -> PResult<()> {
 // Startup entries
 // ---------------------------------------------------------------------------
 
+/// StartupApproved switch byte → state. 0x02/0x06 = enabled,
+/// 0x03/0x07 = disabled (folder entries use the 0x06/0x07 pair);
+/// anything else is unknown, not a guess.
+pub fn approved_byte_state(byte: u8) -> Option<bool> {
+    match byte {
+        0x02 | 0x06 => Some(true),
+        0x03 | 0x07 => Some(false),
+        _ => None,
+    }
+}
+
 /// List startup entries from HKCU/HKLM `Run` keys and the user/all-users
-/// Startup folders. `enabled` reflects `StartupApproved\Run` for registry
-/// entries (the same switch Task Manager flips).
+/// Startup folders. `enabled` reflects the StartupApproved switch Task
+/// Manager flips; no approved value = enabled (Windows default).
 pub fn list_startup_entries() -> PResult<Vec<StartupEntry>> {
     #[cfg(windows)]
     {
@@ -1035,7 +1050,8 @@ mod tests {
             name: "X".into(),
             command: "x.exe".into(),
             source: "HKLM Run".into(),
-            enabled: true,
+            enabled: Some(true),
+            state_detail: None,
             publisher: None,
         };
         assert!(set_startup_enabled(&hklm, false).is_err());
@@ -1044,6 +1060,16 @@ mod tests {
             ..hklm.clone()
         };
         assert!(set_startup_enabled(&folder, false).is_err());
+    }
+
+    #[test]
+    fn approved_byte_state_known_and_unknown() {
+        assert_eq!(approved_byte_state(0x02), Some(true));
+        assert_eq!(approved_byte_state(0x06), Some(true));
+        assert_eq!(approved_byte_state(0x03), Some(false));
+        assert_eq!(approved_byte_state(0x07), Some(false));
+        assert_eq!(approved_byte_state(0x00), None);
+        assert_eq!(approved_byte_state(0xFF), None);
     }
 
     #[test]

@@ -763,6 +763,8 @@ pub fn stop_service(name: &str) -> PResult<()> {
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const APPROVED_RUN_KEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+const APPROVED_FOLDER_KEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
 
 struct OwnedKey(HKEY);
 impl Drop for OwnedKey {
@@ -838,12 +840,12 @@ fn read_string_values(key: HKEY) -> Vec<(String, String)> {
     out
 }
 
-/// StartupApproved state per entry name. The approved value is a 12-byte
-/// blob whose first byte is the switch Task Manager flips: 0x02 = enabled,
-/// 0x03 = disabled (0x06/0x07 appear for some entry kinds; odd = disabled).
-fn read_approved(root: HKEY) -> HashMap<String, bool> {
+/// StartupApproved state per entry name (lowercased): (state, raw byte).
+/// The approved value is a 12-byte blob whose first byte is the switch
+/// Task Manager flips; unrecognized bytes stay unknown (None).
+fn read_approved(root: HKEY, subkey: &str) -> HashMap<String, (Option<bool>, u8)> {
     let mut map = HashMap::new();
-    if let Some(key) = open_key(root, APPROVED_RUN_KEY, KEY_READ) {
+    if let Some(key) = open_key(root, subkey, KEY_READ) {
         let mut index: u32 = 0;
         loop {
             let mut name_buf: Vec<u16> = vec![0; 512];
@@ -869,27 +871,50 @@ fn read_approved(root: HKEY) -> HashMap<String, bool> {
             let name =
                 String::from_utf16_lossy(&name_buf[..name_len as usize]).to_ascii_lowercase();
             if data_len >= 1 {
-                map.insert(name, data[0] & 1 == 0);
+                map.insert(
+                    name,
+                    (crate::approved_byte_state(data[0]), data[0]),
+                );
             }
         }
     }
     map
 }
 
+fn approved_state(
+    approved: &HashMap<String, (Option<bool>, u8)>,
+    names: &[String],
+) -> (Option<bool>, Option<String>) {
+    for n in names {
+        if let Some((state, byte)) = approved.get(&n.to_ascii_lowercase()) {
+            return match state {
+                Some(b) => (Some(*b), None),
+                None => (
+                    None,
+                    Some(format!(
+                        "StartupApproved switch byte 0x{byte:02x} is not a known enabled/disabled value"
+                    )),
+                ),
+            };
+        }
+    }
+    // No approved value: Windows runs the entry (Task Manager shows it
+    // enabled). This is the documented default, not a guess.
+    (Some(true), None)
+}
+
 fn read_run_entries(root: HKEY, source: &str) -> Vec<StartupEntry> {
-    let approved = read_approved(root);
+    let approved = read_approved(root, APPROVED_RUN_KEY);
     let mut out = Vec::new();
     if let Some(key) = open_key(root, RUN_KEY, KEY_READ) {
         for (name, command) in read_string_values(key.0) {
-            let enabled = approved
-                .get(&name.to_ascii_lowercase())
-                .copied()
-                .unwrap_or(true);
+            let (enabled, state_detail) = approved_state(&approved, &[name.clone()]);
             out.push(StartupEntry {
                 name,
                 command,
                 source: source.to_string(),
                 enabled,
+                state_detail,
                 publisher: None,
             });
         }
@@ -897,7 +922,11 @@ fn read_run_entries(root: HKEY, source: &str) -> Vec<StartupEntry> {
     out
 }
 
-fn read_startup_folder(env_var: &str, source: &str) -> Vec<StartupEntry> {
+fn read_startup_folder(root: HKEY, env_var: &str, source: &str) -> Vec<StartupEntry> {
+    // Folder entries have their own StartupApproved switch; ignoring it
+    // (the old code reported every folder entry enabled) hid real
+    // disabled state, e.g. a disabled Tailscale shortcut.
+    let approved = read_approved(root, APPROVED_FOLDER_KEY);
     let mut out = Vec::new();
     let base = match std::env::var(env_var) {
         Ok(v) if !v.is_empty() => v,
@@ -915,11 +944,16 @@ fn read_startup_folder(env_var: &str, source: &str) -> Vec<StartupEntry> {
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| file_name.clone());
+            // Task Manager keys the approved value by file name
+            // (with .lnk); some builds use the stem. Check both.
+            let (enabled, state_detail) =
+                approved_state(&approved, &[file_name.clone(), name.clone()]);
             out.push(StartupEntry {
                 name,
                 command: path.to_string_lossy().to_string(),
                 source: source.to_string(),
-                enabled: true,
+                enabled,
+                state_detail,
                 publisher: None,
             });
         }
@@ -931,8 +965,13 @@ pub fn list_startup_entries() -> PResult<Vec<StartupEntry>> {
     let mut out = Vec::new();
     out.extend(read_run_entries(HKEY_CURRENT_USER, "HKCU Run"));
     out.extend(read_run_entries(HKEY_LOCAL_MACHINE, "HKLM Run"));
-    out.extend(read_startup_folder("APPDATA", "Startup folder (user)"));
     out.extend(read_startup_folder(
+        HKEY_CURRENT_USER,
+        "APPDATA",
+        "Startup folder (user)",
+    ));
+    out.extend(read_startup_folder(
+        HKEY_LOCAL_MACHINE,
         "ProgramData",
         "Startup folder (all users)",
     ));
@@ -989,7 +1028,7 @@ pub fn set_startup_enabled(entry: &StartupEntry, enabled: bool) -> PResult<bool>
         )
     };
     if qr.0 == 0 && data_len >= 1 {
-        previous = data[0] & 1 == 0;
+        previous = crate::approved_byte_state(data[0]).unwrap_or(true);
     }
 
     // 12-byte blob: switch byte + zeros (Task Manager stores a timestamp in
@@ -1168,8 +1207,177 @@ pub fn verify_signature(path: &str) -> Availability<String> {
     }
 }
 
+
 // ---------------------------------------------------------------------------
-// GPUs (DXGI enumeration only — utilization is honestly Unavailable)
+// GPU utilization via PDH "GPU Engine" counters (raw pdh.dll FFI, the
+// same source Task Manager uses). Persistent query: PDH rate counters
+// need two collections, so the first call warms up and honestly
+// reports unavailable; later calls (every ~2.5 s from the UI tick)
+// format against the previous collection without sleeping.
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+struct PdhFmtCounterValue {
+    c_status: u32,
+    _pad: u32,
+    double_value: f64,
+}
+#[repr(C)]
+struct PdhFmtCounterValueItemW {
+    sz_name: *mut u16,
+    fmt_value: PdhFmtCounterValue,
+}
+
+#[link(name = "pdh")]
+extern "system" {
+    fn PdhOpenQueryW(source: *const u16, user_data: usize, query: *mut isize) -> u32;
+    fn PdhAddEnglishCounterW(
+        query: isize,
+        path: *const u16,
+        user_data: usize,
+        counter: *mut isize,
+    ) -> u32;
+    fn PdhCollectQueryData(query: isize) -> u32;
+    fn PdhGetFormattedCounterArrayW(
+        counter: isize,
+        format: u32,
+        buffer_size: *mut u32,
+        item_count: *mut u32,
+        items: *mut PdhFmtCounterValueItemW,
+    ) -> u32;
+}
+
+struct PdhGpuQuery {
+    query: isize,
+    counter: isize,
+    warmed: bool,
+}
+// Handles are only touched under the Mutex below.
+unsafe impl Send for PdhGpuQuery {}
+
+fn gpu_engine_utilization() -> Availability<f64> {
+    use std::sync::{Mutex, OnceLock};
+    static QUERY: OnceLock<Mutex<Option<Result<PdhGpuQuery, String>>>> = OnceLock::new();
+    let cell = QUERY.get_or_init(|| Mutex::new(None));
+    let mut guard = match cell.lock() {
+        Ok(g) => g,
+        Err(_) => return Availability::Unavailable("GPU counter lock poisoned".into()),
+    };
+    if guard.is_none() {
+        *guard = Some((|| {
+            let mut query: isize = 0;
+            let r = unsafe { PdhOpenQueryW(ptr::null(), 0, &mut query) };
+            if r != 0 {
+                return Err(format!("PdhOpenQueryW failed (0x{r:08x})"));
+            }
+            let path = wide("\\GPU Engine(*)\\Utilization Percentage");
+            let mut counter: isize = 0;
+            let r = unsafe {
+                PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter)
+            };
+            if r != 0 {
+                return Err(format!(
+                    "GPU Engine performance counters are not available on this Windows/driver (PdhAddEnglishCounterW 0x{r:08x})"
+                ));
+            }
+            let r = unsafe { PdhCollectQueryData(query) };
+            if r != 0 {
+                return Err(format!("PdhCollectQueryData failed (0x{r:08x})"));
+            }
+            Ok(PdhGpuQuery {
+                query,
+                counter,
+                warmed: false,
+            })
+        })());
+    }
+    let q = match guard.as_mut() {
+        Some(Ok(q)) => q,
+        Some(Err(e)) => return Availability::Unavailable(e.clone()),
+        None => return Availability::Unavailable("GPU counter query not initialized".into()),
+    };
+    if !q.warmed {
+        q.warmed = true;
+        return Availability::Unavailable(
+            "GPU Engine counters warming up (first PDH sample)".into(),
+        );
+    }
+    let r = unsafe { PdhCollectQueryData(q.query) };
+    if r != 0 {
+        return Availability::Unavailable(format!("PdhCollectQueryData failed (0x{r:08x})"));
+    }
+    // PDH_FMT_DOUBLE = 0x00000200. Two-pass sizing.
+    let mut buf_size: u32 = 0;
+    let mut item_count: u32 = 0;
+    let r = unsafe {
+        PdhGetFormattedCounterArrayW(
+            q.counter,
+            0x0000_0200,
+            &mut buf_size,
+            &mut item_count,
+            ptr::null_mut(),
+        )
+    };
+    // PDH_MORE_DATA = 0x800007D2 is the expected sizing answer.
+    if r != 0x8000_07D2 && r != 0 {
+        return Availability::Unavailable(format!(
+            "PdhGetFormattedCounterArrayW sizing failed (0x{r:08x})"
+        ));
+    }
+    if buf_size == 0 {
+        return Availability::Unavailable(
+            "GPU Engine counters returned no instances (driver may not expose them)".into(),
+        );
+    }
+    let mut buf: Vec<u8> = vec![0; buf_size as usize];
+    let r = unsafe {
+        PdhGetFormattedCounterArrayW(
+            q.counter,
+            0x0000_0200,
+            &mut buf_size,
+            &mut item_count,
+            buf.as_mut_ptr() as *mut PdhFmtCounterValueItemW,
+        )
+    };
+    if r != 0 {
+        return Availability::Unavailable(format!(
+            "PdhGetFormattedCounterArrayW failed (0x{r:08x})"
+        ));
+    }
+    // Instances are per process per engine type
+    // (pid_123_luid_..._engtype_3D). Task Manager's GPU % is the
+    // busiest engine type: sum instances per engtype, take the max.
+    let mut per_engine: HashMap<String, f64> = HashMap::new();
+    let items = buf.as_ptr() as *const PdhFmtCounterValueItemW;
+    for i in 0..item_count as usize {
+        let item = unsafe { &*items.add(i) };
+        if item.fmt_value.c_status != 0 || item.sz_name.is_null() {
+            continue;
+        }
+        let mut len = 0usize;
+        while unsafe { *item.sz_name.add(len) } != 0 && len < 512 {
+            len += 1;
+        }
+        let name = String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(item.sz_name, len)
+        });
+        let engine = name
+            .rsplit("engtype_")
+            .next()
+            .unwrap_or("unknown")
+            .to_string();
+        *per_engine.entry(engine).or_insert(0.0) += item.fmt_value.double_value;
+    }
+    match per_engine.values().copied().reduce(f64::max) {
+        Some(v) => Availability::Available(v.clamp(0.0, 100.0)),
+        None => Availability::Unavailable(
+            "GPU Engine counters returned no valid instances".into(),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPUs (DXGI enumeration + PDH GPU Engine utilization)
 // ---------------------------------------------------------------------------
 
 pub fn list_gpus() -> Availability<Vec<GpuInfo>> {
@@ -1205,14 +1413,22 @@ pub fn list_gpus() -> Availability<Vec<GpuInfo>> {
             .position(|c| *c == 0)
             .unwrap_or(desc.Description.len());
         let name = String::from_utf16_lossy(&desc.Description[..name_len]);
+        // PDH GPU Engine total is system-wide, not per-adapter: it is
+        // attributed to the first hardware adapter only; extra
+        // adapters say so instead of repeating the same number.
+        let utilization_percent = if gpus.is_empty() {
+            gpu_engine_utilization()
+        } else {
+            Availability::Unavailable(
+                "PDH GPU Engine total is shown on the first adapter; per-adapter split is not exposed".into(),
+            )
+        };
         gpus.push(GpuInfo {
             name,
             driver: Availability::Unavailable(
                 "DXGI adapter enumeration does not expose the driver version in this layer".into(),
             ),
-            utilization_percent: Availability::Unavailable(
-                "PDH GPU Engine counters not sampled in this layer".into(),
-            ),
+            utilization_percent,
             dedicated_memory_bytes: Availability::Available(desc.DedicatedVideoMemory as u64),
             dedicated_used_bytes: Availability::Unavailable(
                 "per-adapter used VRAM needs DXGI QueryVideoMemoryInfo, not sampled in this layer"

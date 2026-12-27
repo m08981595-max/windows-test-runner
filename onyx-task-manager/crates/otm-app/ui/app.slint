@@ -402,7 +402,7 @@ component DataRow inherits Rectangle {
         Cell {
             text: root.rtl ? root.data.f : root.data.a; rtl: root.rtl;
             horizontal-stretch: root.rtl ? 0 : 1;
-            min-width: root.rtl ? 122px : 240px;
+            min-width: root.rtl ? 172px : 200px;
             tint: root.data.warn && !root.rtl ? Theme.warn : Theme.text;
         }
         Cell {
@@ -426,7 +426,7 @@ component DataRow inherits Rectangle {
         Cell {
             text: root.rtl ? root.data.a : root.data.f; rtl: root.rtl;
             horizontal-stretch: root.rtl ? 1 : 0;
-            min-width: root.rtl ? 240px : 122px;
+            min-width: root.rtl ? 200px : 172px;
             tint: root.data.warn && root.rtl ? Theme.warn : Theme.text;
         }
     }
@@ -499,7 +499,7 @@ component HeaderRow inherits Rectangle {
             label: root.labels.length > (root.rtl ? 5 : 0) ? root.labels[root.rtl ? 5 : 0] : "";
             rtl: root.rtl; sortable: !root.rtl; sorted: root.sort-field == 0;
             horizontal-stretch: root.rtl ? 0 : 1;
-            min-width: root.rtl ? 122px : 240px;
+            min-width: root.rtl ? 172px : 200px;
             sort => { root.sort(0); }
         }
         HeaderCell {
@@ -530,7 +530,7 @@ component HeaderRow inherits Rectangle {
             label: root.labels.length > (root.rtl ? 0 : 5) ? root.labels[root.rtl ? 0 : 5] : "";
             rtl: root.rtl; sortable: root.rtl; sorted: root.sort-field == 0;
             horizontal-stretch: root.rtl ? 1 : 0;
-            min-width: root.rtl ? 240px : 122px;
+            min-width: root.rtl ? 200px : 172px;
             sort => { root.sort(0); }
         }
     }
@@ -970,6 +970,11 @@ export component AppWindow inherits Window {
     in property <[Row]> page-rows;
     in property <[string]> page-headers;
     in property <string> page-empty;
+    // Full-field detail of the selected row (or a real summary):
+    // fills the lower half on few-row pages (startup/users/history
+    // were mostly black void on the device) and shows elided values
+    // — full username, full command — without truncation.
+    in property <string> page-detail;
     callback page-picked(int);
     in property <[string]> page-actions;
     callback page-action(int);
@@ -2083,8 +2088,28 @@ export component AppWindow inherits Window {
             }
             if root.page-rows.length > 0: RowList {
                 rows: root.page-rows; rtl: root.rtl;
-                vertical-stretch: 1;
+                // Few rows: list takes only its rows' height and the
+                // detail card below fills the rest with real content.
+                height: min(root.page-rows.length * 28px, root.height - 360px);
                 picked(id) => { root.page-picked(id); }
+            }
+            if root.page-rows.length > 0 && root.page-detail != "": Rectangle {
+                background: Theme.surface; border-radius: 8px;
+                border-width: 1px; border-color: Theme.line;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 14px; spacing: 6px;
+                    Txt {
+                        text: root.rtl ? "التفاصيل الكاملة" : "Full details";
+                        rtl: root.rtl; font-size: 13px; font-weight: 700;
+                        color: Theme.cyan;
+                    }
+                    Txt {
+                        text: root.page-detail; rtl: root.rtl;
+                        font-size: 12.5px; color: Theme.muted;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
             }
             if root.page-rows.length == 0 && root.page-empty == "": EmptyCard {
                 text: root.rtl ? "لا بيانات لعرضها هنا الآن — السبب فوق، وزر إعادة المحاولة يعيد القراءة."

@@ -116,6 +116,34 @@ impl AppState {
     }
 }
 
+/// Append one lifecycle line next to the database. The 2026-12-27
+/// device trial lost the process after 9 minutes with no crash event
+/// and no way to tell manual close from a silent exit — every start,
+/// clean exit and panic now leaves a dated line here, and a session
+/// marker in SQLite makes an unclean previous exit visible at the
+/// next launch instead of a mystery.
+pub fn lifecycle_log(event: &str) {
+    let dir = db_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let _ = std::fs::create_dir_all(&dir);
+    let line = format!(
+        "{} pid={} {}\n",
+        now_ms(),
+        std::process::id(),
+        event
+    );
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("otm-lifecycle.log"))
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 fn db_path() -> PathBuf {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(local).join("ONYXTaskManager").join("otm.db");
@@ -290,7 +318,41 @@ fn main() {
     if std::env::args().any(|a| a == "--self-test") {
         std::process::exit(run_self_test());
     }
+    // Panic hook first: a panic anywhere (including ui.run().expect)
+    // records its message/location before unwinding.
+    {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            lifecycle_log(&format!("panic: {info}"));
+            prev(info);
+        }));
+    }
     let store = Store::open(&db_path()).expect("open local database");
+    // Previous session marker: present = last run never reached the
+    // clean-exit path (killed, crashed, or power loss). Say so in the
+    // action log instead of leaving the disappearance unexplained.
+    if let Ok(Some(prev)) = store.get_setting("session_running") {
+        if !prev.is_empty() {
+            lifecycle_log(&format!("previous session unclean exit: {prev}"));
+            let _ = store.log_action(&AppliedChange {
+                at_unix_ms: now_ms(),
+                pid: 0,
+                exe_name: "onyx-task-manager".into(),
+                field: "lifecycle".into(),
+                before: prev,
+                after: "unclean exit (killed/crashed/power)".into(),
+                requested: String::new(),
+                applied: String::new(),
+                reason: "session marker survived previous run".into(),
+                result: "detected at startup".into(),
+            });
+        }
+    }
+    let _ = store.set_setting(
+        "session_running",
+        &format!("pid={} started_ms={}", std::process::id(), now_ms()),
+    );
+    lifecycle_log("start");
     let lang = match store.get_setting("language").ok().flatten().as_deref() {
         Some("en") => Lang::En,
         _ => Lang::Ar,
@@ -607,8 +669,19 @@ fn main() {
         });
     }
 
-    ui.run().expect("run UI");
+    let run_result = ui.run();
+    // Clean-exit path: record why we are leaving and clear the
+    // session marker so the next launch does not report this run
+    // as an unclean exit.
+    match &run_result {
+        Ok(()) => lifecycle_log("exit: window closed (clean)"),
+        Err(e) => lifecycle_log(&format!("exit: UI run error: {e}")),
+    }
     // Persist HUD config on exit.
+    let st = state.borrow();
+    let _ = st.store.set_setting("session_running", "");
+    drop(st);
+    run_result.expect("run UI");
     let st = state.borrow();
     if let Ok(json) = serde_json::to_string(&st.hud_config) {
         let _ = st.store.set_setting("hud_config", &json);
