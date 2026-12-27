@@ -7,7 +7,7 @@ use crate::{copy_to_clipboard, descendants_of, fps_state_text, now_ms, open_url,
 use otm_core::rules::{PriorityClass, ProfileKind, Rule};
 use otm_core::*;
 use otm_hud::{FpsState, PresentMonRunner};
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
