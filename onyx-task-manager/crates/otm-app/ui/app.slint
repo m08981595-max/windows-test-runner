@@ -78,32 +78,32 @@ component ActionButton inherits Rectangle {
 }
 
 component DataRow inherits Rectangle {
-    in property <Row> row;
+    in property <Row> data;
     in property <bool> rtl: true;
     callback picked(int);
     height: 34px;
-    background: row.selected ? #274b57 : (touch.has-hover ? Theme.panel2 : Theme.panel);
+    background: root.data.selected ? #274b57 : (touch.has-hover ? Theme.panel2 : Theme.panel);
     border-radius: 6px;
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 12px;
-        Txt { text: root.rtl ? row.f : row.a; rtl: root.rtl; width: 300px; font-size: 13px; vertical-alignment: center; overflow: elide; color: row.warn ? Theme.warn : Theme.text; }
-        Txt { text: root.rtl ? row.e : row.b; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.muted; }
-        Txt { text: root.rtl ? row.d : row.c; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.cyan; }
-        Txt { text: root.rtl ? row.c : row.d; rtl: root.rtl; width: 130px; font-size: 13px; vertical-alignment: center; }
-        Txt { text: root.rtl ? row.b : row.e; rtl: root.rtl; width: 150px; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; }
-        Txt { text: root.rtl ? row.a : row.f; rtl: root.rtl; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; horizontal-stretch: 1; }
+        Txt { text: root.rtl ? root.data.f : root.data.a; rtl: root.rtl; width: 300px; font-size: 13px; vertical-alignment: center; overflow: elide; color: root.data.warn ? Theme.warn : Theme.text; }
+        Txt { text: root.rtl ? root.data.e : root.data.b; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.muted; }
+        Txt { text: root.rtl ? root.data.d : root.data.c; rtl: root.rtl; width: 110px; font-size: 13px; vertical-alignment: center; color: Theme.cyan; }
+        Txt { text: root.rtl ? root.data.c : root.data.d; rtl: root.rtl; width: 130px; font-size: 13px; vertical-alignment: center; }
+        Txt { text: root.rtl ? root.data.b : root.data.e; rtl: root.rtl; width: 150px; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; }
+        Txt { text: root.rtl ? root.data.a : root.data.f; rtl: root.rtl; font-size: 13px; vertical-alignment: center; color: Theme.muted; overflow: elide; horizontal-stretch: 1; }
     }
-    touch := TouchArea { clicked => { root.picked(root.row.id); } }
+    touch := TouchArea { clicked => { root.picked(root.data.id); } }
 }
 
 component RowList inherits ListView {
     in property <[Row]> rows;
     in property <bool> rtl: true;
     callback picked(int);
-    for row in root.rows: DataRow {
-        row: row;
+    for item in root.rows: DataRow {
+        data: item;
         rtl: root.rtl;
         picked(id) => { root.picked(id); }
     }
