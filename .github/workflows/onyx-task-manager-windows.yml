@@ -140,10 +140,9 @@ jobs:
           $summary += "target app pid: $($app.Id) hasExited: $($app.HasExited)"
           # Exact flags the product runner uses (otm-hud), ETW only:
           # no injection, no hooking, nothing loaded into the target.
-          $pmArgs = @('--process_name', 'onyx-task-manager.exe', '--output_stdout', '--no_console_stats', '--session_name', 'ONYXTaskManagerCI', '--stop_existing_session')
+          $pmArgs = @('--process_name', 'onyx-task-manager.exe', '--output_stdout', '--no_console_stats', '--session_name', 'ONYXTaskManagerCI', '--stop_existing_session', '--timed', '6', '--terminate_after_timed')
           $pm = Start-Process -FilePath (Resolve-Path presentmon/PresentMon.exe).Path -ArgumentList $pmArgs -PassThru -NoNewWindow -RedirectStandardOutput presentmon-capture.csv -RedirectStandardError presentmon-capture-err.txt
-          Start-Sleep -Seconds 8
-          if (-not $pm.HasExited) { Stop-Process -Id $pm.Id -Force; $summary += "PresentMon stopped by CI after 8s (it was still capturing)" }
+          if (-not $pm.WaitForExit(20000)) { Stop-Process -Id $pm.Id -Force; $summary += "PresentMon did not exit after timed capture; stopped by CI" }
           else { $summary += "PresentMon exited on its own, exit code: $($pm.ExitCode)" }
           if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
           $lines = @(Get-Content presentmon-capture.csv -ErrorAction SilentlyContinue)
@@ -161,10 +160,9 @@ jobs:
           # diagnostic attempt: untargeted capture, which should see the
           # desktop compositor (dwm.exe) presenting if ETW works here.
           # Labelled diagnostic only; the product path is the targeted one.
-          $pm2Args = @('--output_stdout', '--no_console_stats', '--session_name', 'ONYXTaskManagerCI', '--stop_existing_session')
+          $pm2Args = @('--output_stdout', '--no_console_stats', '--session_name', 'ONYXTaskManagerCI', '--stop_existing_session', '--timed', '6', '--terminate_after_timed')
           $pm2 = Start-Process -FilePath (Resolve-Path presentmon/PresentMon.exe).Path -ArgumentList $pm2Args -PassThru -NoNewWindow -RedirectStandardOutput presentmon-capture-all.csv -RedirectStandardError presentmon-capture-all-err.txt
-          Start-Sleep -Seconds 8
-          if (-not $pm2.HasExited) { Stop-Process -Id $pm2.Id -Force; $summary += "untargeted PresentMon stopped by CI after 8s (still capturing)" }
+          if (-not $pm2.WaitForExit(20000)) { Stop-Process -Id $pm2.Id -Force; $summary += "untargeted PresentMon did not exit after timed capture; stopped by CI" }
           else { $summary += "untargeted PresentMon exited on its own, exit code: $($pm2.ExitCode)" }
           $summary += "untargeted capture file bytes: $((Get-Item presentmon-capture-all.csv -ErrorAction SilentlyContinue).Length)"
           $summary += "untargeted stderr:"
