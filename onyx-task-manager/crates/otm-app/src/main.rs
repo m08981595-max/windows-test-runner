@@ -158,6 +158,17 @@ fn main() {
     }
 
     apply_language(&ui, &state.borrow());
+    // Screenshot/testing hooks (also useful for support): OTM_PAGE=0..10, OTM_LANG=ar|en
+    if let Ok(p) = std::env::var("OTM_PAGE") {
+        if let Ok(page) = p.parse::<i32>() {
+            state.borrow_mut().page = page.clamp(0, 10);
+            ui.set_page(state.borrow().page);
+        }
+    }
+    if let Ok(l) = std::env::var("OTM_LANG") {
+        state.borrow_mut().lang = if l == "en" { Lang::En } else { Lang::Ar };
+        apply_language(&ui, &state.borrow());
+    }
     if first_run {
         ui.set_first_run_hint(state.borrow().t().first_run.into());
     }
