@@ -1345,7 +1345,9 @@ fn gpu_engine_utilization() -> Availability<f32> {
     let items = buf.as_ptr() as *const PdhFmtCounterValueItemW;
     for i in 0..item_count as usize {
         let item = unsafe { &*items.add(i) };
-        if item.fmt_value.c_status != 0 || item.sz_name.is_null() {
+        // PDH_CSTATUS_VALID_DATA=0, PDH_CSTATUS_NEW_DATA=1: both are
+        // usable values; filtering !=0 dropped every GPU instance.
+        if item.fmt_value.c_status > 1 || item.sz_name.is_null() {
             continue;
         }
         let mut len = 0usize;
