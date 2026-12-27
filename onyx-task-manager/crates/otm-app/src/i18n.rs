@@ -96,7 +96,11 @@ pub fn fmt_bytes(b: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{} {}", b, UNITS[0]) } else { format!("{:.1} {}", v, UNITS[i]) }
+    if i == 0 {
+        format!("{} {}", b, UNITS[0])
+    } else {
+        format!("{:.1} {}", v, UNITS[i])
+    }
 }
 
 pub fn fmt_rate(b: u64) -> String {

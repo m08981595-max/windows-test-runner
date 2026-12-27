@@ -15,8 +15,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
-    TOKEN_QUERY,
+    GetTokenInformation, TokenElevation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -34,8 +33,8 @@ use windows::Win32::System::Registry::{
     REG_BINARY, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::RemoteDesktop::{
-    ProcessIdToSessionId, WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
-    WTS_SESSION_INFOW,
+    ProcessIdToSessionId, WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW,
+    WTSUserName, WTS_SESSION_INFOW,
 };
 use windows::Win32::System::Services::{
     CloseServiceHandle, ControlService, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW,
@@ -46,23 +45,24 @@ use windows::Win32::System::Services::{
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetPriorityClass,
-    GetProcessAffinityMask, GetProcessHandleCount, OpenProcess, OpenProcessToken,
-    ResumeThread, SetPriorityClass, SetProcessAffinityMask, TerminateProcess, CREATE_SUSPENDED,
+    GetProcessAffinityMask, GetProcessHandleCount, OpenProcess, OpenProcessToken, ResumeThread,
+    SetPriorityClass, SetProcessAffinityMask, TerminateProcess, CREATE_SUSPENDED,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
     STARTUPINFOW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_CLOSE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    EnumWindows, FindWindowW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
+    PostMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_CLOSE, WS_EX_LAYERED,
+    WS_EX_TRANSPARENT,
 };
 
 use crate::{
     describe_win32_error, err, priority_to_windows_value, service_start_type_str,
-    service_state_str, session_state_str, windows_value_to_priority, JobHandle, JobLimits,
-    PResult, PlatformError, ServiceInfo, StartupEntry, UserSession,
+    service_state_str, session_state_str, windows_value_to_priority, JobHandle, JobLimits, PResult,
+    PlatformError, ServiceInfo, StartupEntry, UserSession,
 };
 
 // ---------------------------------------------------------------------------
@@ -116,7 +116,7 @@ impl Drop for OwnedHandle {
 struct OwnedScHandle(SC_HANDLE);
 impl Drop for OwnedScHandle {
     fn drop(&mut self) {
-        if !self.0.0.is_null() {
+        if !self.0 .0.is_null() {
             unsafe {
                 let _ = CloseServiceHandle(self.0);
             }
@@ -178,9 +178,7 @@ pub fn request_graceful_close(pid: u32) -> PResult<usize> {
             LPARAM(&mut ctx as *mut EnumCtx as isize),
         );
         if r.is_err() && ctx.windows.is_empty() {
-            return Err(last_err(&format!(
-                "cannot enumerate windows for PID {pid}"
-            )));
+            return Err(last_err(&format!("cannot enumerate windows for PID {pid}")));
         }
     }
     let mut posted = 0usize;
@@ -225,7 +223,10 @@ pub fn set_priority(pid: u32, name: &str, class: PriorityClass) -> PResult<Strin
     }
     .map_err(|e| {
         win_err(
-            &format!("cannot set priority of '{name}' (PID {pid}) to {}", class.as_str()),
+            &format!(
+                "cannot set priority of '{name}' (PID {pid}) to {}",
+                class.as_str()
+            ),
             &e,
         )
     })?;
@@ -613,12 +614,7 @@ fn service_start_type(scm: SC_HANDLE, name: &str) -> String {
     let wname = wide(name);
     let svc = match unsafe { OpenServiceW(scm, PCWSTR(wname.as_ptr()), SERVICE_QUERY_CONFIG) } {
         Ok(h) => OwnedScHandle(h),
-        Err(e) => {
-            return format!(
-                "unknown ({})",
-                win_err("config query refused", &e).0
-            )
-        }
+        Err(e) => return format!("unknown ({})", win_err("config query refused", &e).0),
     };
     // Two-call pattern: first ask how much buffer is needed.
     let mut needed: u32 = 0;
@@ -661,7 +657,9 @@ pub fn list_services() -> PResult<Vec<ServiceInfo>> {
                 SERVICE_WIN32,
                 SERVICE_STATE_ALL,
                 Some(std::slice::from_raw_parts_mut(
-                    buf.as_mut_ptr() as *mut u8, buf.len() * 8)),
+                    buf.as_mut_ptr() as *mut u8,
+                    buf.len() * 8,
+                )),
                 &mut needed,
                 &mut returned,
                 None,
@@ -672,7 +670,11 @@ pub fn list_services() -> PResult<Vec<ServiceInfo>> {
             Ok(()) => break (returned as usize, buf.as_ptr()),
             Err(e) => {
                 let hr = e.code().0 as u32;
-                let code = if (hr >> 16) & 0x7ff == 7 { hr & 0xffff } else { hr };
+                let code = if (hr >> 16) & 0x7ff == 7 {
+                    hr & 0xffff
+                } else {
+                    hr
+                };
                 if code == 234 && needed > 0 {
                     // ERROR_MORE_DATA: resize to what Windows asked for.
                     buf = vec![0; (needed as usize).div_ceil(8)];
@@ -684,10 +686,7 @@ pub fn list_services() -> PResult<Vec<ServiceInfo>> {
     };
 
     let entries = unsafe {
-        std::slice::from_raw_parts(
-            entries_ptr as *const ENUM_SERVICE_STATUS_PROCESSW,
-            count,
-        )
+        std::slice::from_raw_parts(entries_ptr as *const ENUM_SERVICE_STATUS_PROCESSW, count)
     };
     let mut out = Vec::with_capacity(count);
     for entry in entries {
@@ -708,7 +707,11 @@ pub fn list_services() -> PResult<Vec<ServiceInfo>> {
             pid,
         });
     }
-    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    out.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
     Ok(out)
 }
 
@@ -761,7 +764,7 @@ const APPROVED_RUN_KEY: &str =
 struct OwnedKey(HKEY);
 impl Drop for OwnedKey {
     fn drop(&mut self) {
-        if !self.0.0.is_null() {
+        if !self.0 .0.is_null() {
             unsafe {
                 let _ = RegCloseKey(self.0);
             }
@@ -860,8 +863,8 @@ fn read_approved(root: HKEY) -> HashMap<String, bool> {
                 break;
             }
             index += 1;
-            let name = String::from_utf16_lossy(&name_buf[..name_len as usize])
-                .to_ascii_lowercase();
+            let name =
+                String::from_utf16_lossy(&name_buf[..name_len as usize]).to_ascii_lowercase();
             if data_len >= 1 {
                 map.insert(name, data[0] & 1 == 0);
             }
@@ -931,9 +934,11 @@ pub fn list_startup_entries() -> PResult<Vec<StartupEntry>> {
         "Startup folder (all users)",
     ));
     out.sort_by(|a, b| {
-        a.source
-            .cmp(&b.source)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        a.source.cmp(&b.source).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
     Ok(out)
 }
@@ -1030,13 +1035,7 @@ pub fn list_user_sessions() -> PResult<Vec<UserSession>> {
             let mut buffer = PWSTR(ptr::null_mut());
             let mut bytes: u32 = 0;
             let user_name = match unsafe {
-                WTSQuerySessionInformationW(
-                    None,
-                    s.SessionId,
-                    WTSUserName,
-                    &mut buffer,
-                    &mut bytes,
-                )
+                WTSQuerySessionInformationW(None, s.SessionId, WTSUserName, &mut buffer, &mut bytes)
             } {
                 Ok(()) => {
                     let name = unsafe { pwstr_to_string(buffer) };
@@ -1140,8 +1139,7 @@ pub fn verify_signature(path: &str) -> Availability<String> {
         ui_context: 0,
         signature_settings: ptr::null_mut(),
     };
-    let status =
-        unsafe { WinVerifyTrust(HWND(ptr::null_mut()), &action, &mut data) } as u32;
+    let status = unsafe { WinVerifyTrust(HWND(ptr::null_mut()), &action, &mut data) } as u32;
     match status {
         0 => Availability::Available(
             "signed: WinVerifyTrust verified the Authenticode signature chain".into(),
@@ -1207,15 +1205,12 @@ pub fn list_gpus() -> Availability<Vec<GpuInfo>> {
         gpus.push(GpuInfo {
             name,
             driver: Availability::Unavailable(
-                "DXGI adapter enumeration does not expose the driver version in this layer"
-                    .into(),
+                "DXGI adapter enumeration does not expose the driver version in this layer".into(),
             ),
             utilization_percent: Availability::Unavailable(
                 "PDH GPU Engine counters not sampled in this layer".into(),
             ),
-            dedicated_memory_bytes: Availability::Available(
-                desc.DedicatedVideoMemory as u64,
-            ),
+            dedicated_memory_bytes: Availability::Available(desc.DedicatedVideoMemory as u64),
             dedicated_used_bytes: Availability::Unavailable(
                 "per-adapter used VRAM needs DXGI QueryVideoMemoryInfo, not sampled in this layer"
                     .into(),
@@ -1306,7 +1301,11 @@ pub fn set_hud_click_through(hwnd_isize: isize, enabled: bool) -> PResult<()> {
 
 pub fn set_always_on_top(hwnd_isize: isize, enabled: bool) -> PResult<()> {
     let hwnd = HWND(hwnd_isize as *mut c_void);
-    let insert_after = if enabled { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let insert_after = if enabled {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd,

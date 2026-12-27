@@ -39,11 +39,7 @@ impl PresentMonParser {
     /// banner lines such as `**RECORDING**` are safely rejected).
     pub fn from_header(line: &str) -> Option<Self> {
         let columns: Vec<String> = line.split(',').map(normalize_header).collect();
-        let find = |names: &[&str]| {
-            columns
-                .iter()
-                .position(|c| names.contains(&c.as_str()))
-        };
+        let find = |names: &[&str]| columns.iter().position(|c| names.contains(&c.as_str()));
         // `MsBetweenPresents` is the documented name in both the 1.x and
         // 2.x console metric sets. `FrameTime` is accepted defensively
         // for layouts that rename it; it is not relied upon.
@@ -79,7 +75,8 @@ impl PresentMonParser {
             return None;
         }
         let field = |idx: Option<usize>| -> Option<&str> {
-            idx.and_then(|i| fields.get(i)).map(|s| s.trim().trim_matches('"').trim())
+            idx.and_then(|i| fields.get(i))
+                .map(|s| s.trim().trim_matches('"').trim())
         };
 
         if let Some(dropped) = field(self.dropped_idx) {
@@ -180,16 +177,14 @@ mod tests {
         let parser = PresentMonParser::from_header(HEADER_V1).unwrap();
         // NA frame time.
         assert!(parser
-            .parse_line(
-                "game.exe,4242,0x1,DXGI,0,0,1,Composed: Flip,0,1.5,NA,NA,0,0,0"
-            )
+            .parse_line("game.exe,4242,0x1,DXGI,0,0,1,Composed: Flip,0,1.5,NA,NA,0,0,0")
             .is_none());
         // Empty / garbage / zero / negative frame time.
         for bad in ["", "not,a,csv,line", "game.exe,4242", "x"] {
             assert!(parser.parse_line(bad).is_none(), "line: {bad:?}");
         }
-        let minimal = PresentMonParser::from_header("Application,ProcessID,MsBetweenPresents")
-            .unwrap();
+        let minimal =
+            PresentMonParser::from_header("Application,ProcessID,MsBetweenPresents").unwrap();
         assert!(minimal.parse_line("game.exe,1,0").is_none());
         assert!(minimal.parse_line("game.exe,1,-4.2").is_none());
         assert!(minimal.parse_line("game.exe,1,abc").is_none());
@@ -200,9 +195,7 @@ mod tests {
     fn ignores_dropped_and_undisplayed_frames() {
         let v1 = PresentMonParser::from_header(HEADER_V1).unwrap();
         assert!(v1
-            .parse_line(
-                "game.exe,4242,0x1,DXGI,0,0,1,Composed: Flip,1,1.5,16.667,0,0.1,8,0"
-            )
+            .parse_line("game.exe,4242,0x1,DXGI,0,0,1,Composed: Flip,1,1.5,16.667,0,0.1,8,0")
             .is_none());
         let v2 = PresentMonParser::from_header(HEADER_V2).unwrap();
         assert!(v2

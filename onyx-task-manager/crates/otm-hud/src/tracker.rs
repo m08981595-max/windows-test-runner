@@ -2,7 +2,7 @@
 //! reports an explicit [`FpsState`] instead of a number when there is
 //! nothing real to report.
 
-use otm_core::fps::{FrameStats, FpsSummary};
+use otm_core::fps::{FpsSummary, FrameStats};
 
 use crate::parser::{FrameEvent, PresentMonParser};
 use crate::FpsState;

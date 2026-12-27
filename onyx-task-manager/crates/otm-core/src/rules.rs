@@ -102,8 +102,12 @@ impl Rule {
         if self.cpu_rate_percent.is_some() || self.memory_limit_bytes.is_some() {
             v.push(LimitKind::Hard);
         }
-        if self.priority.is_some() { v.push(LimitKind::Priority); }
-        if self.affinity_mask.is_some() { v.push(LimitKind::Affinity); }
+        if self.priority.is_some() {
+            v.push(LimitKind::Priority);
+        }
+        if self.affinity_mask.is_some() {
+            v.push(LimitKind::Affinity);
+        }
         v
     }
 }
@@ -141,10 +145,34 @@ pub struct Profile {
 /// kills processes or touches services/Defender/updates for "gaming".
 pub fn builtin_profiles() -> Vec<Profile> {
     vec![
-        Profile { id: 1, name: "Balanced".into(), kind: ProfileKind::Balanced, trigger_exe: None, active: true },
-        Profile { id: 2, name: "Gaming".into(), kind: ProfileKind::Gaming, trigger_exe: None, active: false },
-        Profile { id: 3, name: "Quiet".into(), kind: ProfileKind::Quiet, trigger_exe: None, active: false },
-        Profile { id: 4, name: "Custom".into(), kind: ProfileKind::Custom, trigger_exe: None, active: false },
+        Profile {
+            id: 1,
+            name: "Balanced".into(),
+            kind: ProfileKind::Balanced,
+            trigger_exe: None,
+            active: true,
+        },
+        Profile {
+            id: 2,
+            name: "Gaming".into(),
+            kind: ProfileKind::Gaming,
+            trigger_exe: None,
+            active: false,
+        },
+        Profile {
+            id: 3,
+            name: "Quiet".into(),
+            kind: ProfileKind::Quiet,
+            trigger_exe: None,
+            active: false,
+        },
+        Profile {
+            id: 4,
+            name: "Custom".into(),
+            kind: ProfileKind::Custom,
+            trigger_exe: None,
+            active: false,
+        },
     ]
 }
 
@@ -167,26 +195,39 @@ pub struct AppliedChange {
 mod tests {
     use super::*;
     fn rule() -> Rule {
-        Rule { id: 1, exe_name: "game.exe".into(), enabled: true,
-            priority: Some(PriorityClass::High), affinity_mask: None,
-            cpu_rate_percent: Some(50), memory_limit_bytes: None, profile_id: Some(2) }
+        Rule {
+            id: 1,
+            exe_name: "game.exe".into(),
+            enabled: true,
+            priority: Some(PriorityClass::High),
+            affinity_mask: None,
+            cpu_rate_percent: Some(50),
+            memory_limit_bytes: None,
+            profile_id: Some(2),
+        }
     }
     #[test]
     fn validate_rejects_bad_limits() {
-        let mut r = rule(); r.cpu_rate_percent = Some(0);
+        let mut r = rule();
+        r.cpu_rate_percent = Some(0);
         assert!(r.validate().is_err());
-        let mut r = rule(); r.affinity_mask = Some(0);
+        let mut r = rule();
+        r.affinity_mask = Some(0);
         assert!(r.validate().is_err());
         assert!(rule().validate().is_ok());
     }
     #[test]
     fn matching_is_case_insensitive_and_respects_enabled() {
         assert!(rule().matches("GAME.EXE"));
-        let mut r = rule(); r.enabled = false;
+        let mut r = rule();
+        r.enabled = false;
         assert!(!r.matches("game.exe"));
     }
     #[test]
     fn limit_kinds_labelled() {
-        assert_eq!(rule().limit_kinds(), vec![LimitKind::Hard, LimitKind::Priority]);
+        assert_eq!(
+            rule().limit_kinds(),
+            vec![LimitKind::Hard, LimitKind::Priority]
+        );
     }
 }

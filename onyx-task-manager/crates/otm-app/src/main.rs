@@ -29,7 +29,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 slint::include_modules!();
 
 pub fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[derive(Clone)]
@@ -84,13 +87,29 @@ impl AppState {
     pub fn ar(&self) -> bool {
         self.lang == Lang::Ar
     }
-    pub fn log_action(&self, pid: u32, exe: &str, field: &str, before: &str, after: &str,
-                      requested: &str, applied: &str, reason: &str, result: &str) {
+    pub fn log_action(
+        &self,
+        pid: u32,
+        exe: &str,
+        field: &str,
+        before: &str,
+        after: &str,
+        requested: &str,
+        applied: &str,
+        reason: &str,
+        result: &str,
+    ) {
         let _ = self.store.log_action(&AppliedChange {
-            at_unix_ms: now_ms(), pid, exe_name: exe.to_string(), field: field.to_string(),
-            before: before.to_string(), after: after.to_string(),
-            requested: requested.to_string(), applied: applied.to_string(),
-            reason: reason.to_string(), result: result.to_string(),
+            at_unix_ms: now_ms(),
+            pid,
+            exe_name: exe.to_string(),
+            field: field.to_string(),
+            before: before.to_string(),
+            after: after.to_string(),
+            requested: requested.to_string(),
+            applied: applied.to_string(),
+            reason: reason.to_string(),
+            result: result.to_string(),
         });
     }
 }
@@ -106,8 +125,17 @@ fn db_path() -> PathBuf {
 }
 
 fn row(a: &str, b: &str, c: &str, d: &str, e: &str, f: &str, id: i32) -> Row {
-    Row { a: a.into(), b: b.into(), c: c.into(), d: d.into(), e: e.into(), f: f.into(),
-          id, warn: false, selected: false }
+    Row {
+        a: a.into(),
+        b: b.into(),
+        c: c.into(),
+        d: d.into(),
+        e: e.into(),
+        f: f.into(),
+        id,
+        warn: false,
+        selected: false,
+    }
 }
 
 fn main() {
@@ -116,31 +144,60 @@ fn main() {
         Some("en") => Lang::En,
         _ => Lang::Ar,
     };
-    let refresh_ms: u64 = store.get_setting("refresh_ms").ok().flatten()
-        .and_then(|v| v.parse().ok()).unwrap_or(1000);
+    let refresh_ms: u64 = store
+        .get_setting("refresh_ms")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1000);
     let first_run = store.get_setting("first_run_done").ok().flatten().is_none();
-    let hud_config: HudConfig = store.get_setting("hud_config").ok().flatten()
-        .and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let hud_config: HudConfig = store
+        .get_setting("hud_config")
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
 
     let state = Rc::new(RefCell::new(AppState {
-        lang, store, snapshot: None, processes: Vec::new(), selected_pid: None,
-        search: String::new(), tree_mode: false, sort_key: SortKey::Cpu, page: 0,
-        page_selected: -1, page_input: String::new(), page_input2: String::new(),
-        perf_tab: 0, status: String::new(), ring: RingBuffer::five_minutes(),
-        cpu_history: Vec::new(), thresholds: Thresholds::default(),
-        last_event_at: HashMap::new(), pending_post: Vec::new(),
-        prev_cpu_time: HashMap::new(), tick_count: 0,
-        applied_rules: HashSet::new(), restore: Vec::new(),
-        hud_config, hud_visible: false,
-        fps_tracker: FpsTracker::new(None), presentmon: None, confirm: None,
-        services_cache: Vec::new(), startup_cache: Vec::new(), users_cache: Vec::new(),
+        lang,
+        store,
+        snapshot: None,
+        processes: Vec::new(),
+        selected_pid: None,
+        search: String::new(),
+        tree_mode: false,
+        sort_key: SortKey::Cpu,
+        page: 0,
+        page_selected: -1,
+        page_input: String::new(),
+        page_input2: String::new(),
+        perf_tab: 0,
+        status: String::new(),
+        ring: RingBuffer::five_minutes(),
+        cpu_history: Vec::new(),
+        thresholds: Thresholds::default(),
+        last_event_at: HashMap::new(),
+        pending_post: Vec::new(),
+        prev_cpu_time: HashMap::new(),
+        tick_count: 0,
+        applied_rules: HashSet::new(),
+        restore: Vec::new(),
+        hud_config,
+        hud_visible: false,
+        fps_tracker: FpsTracker::new(None),
+        presentmon: None,
+        confirm: None,
+        services_cache: Vec::new(),
+        startup_cache: Vec::new(),
+        users_cache: Vec::new(),
         gpu_cache: Availability::Unavailable("not sampled yet".into()),
         export_preview: String::new(),
     }));
 
     let ui = AppWindow::new().expect("create window");
     let hud = HudWindow::new().expect("create HUD window");
-    hud.window().set_position(slint::PhysicalPosition::new(60, 60));
+    hud.window()
+        .set_position(slint::PhysicalPosition::new(60, 60));
 
     // Metrics worker thread — UI never blocks on collection.
     let interval = Arc::new(AtomicU64::new(refresh_ms.max(250)));
@@ -151,7 +208,9 @@ fn main() {
             let mut engine = MetricsEngine::new();
             loop {
                 let (snap, procs) = engine.refresh();
-                if tx.send((snap, procs)).is_err() { break; }
+                if tx.send((snap, procs)).is_err() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(interval.load(Ordering::Relaxed)));
             }
         });
@@ -191,31 +250,41 @@ fn main() {
         ui.on_dismiss_hint(move || {
             let st = s.borrow();
             let _ = st.store.set_setting("first_run_done", "1");
-            if let Some(ui) = u.upgrade() { ui.set_first_run_hint("".into()); }
+            if let Some(ui) = u.upgrade() {
+                ui.set_first_run_hint("".into());
+            }
         });
     }
     {
         let (s, u) = (state.clone(), ui.as_weak());
         ui.on_proc_search_changed(move |q| {
             s.borrow_mut().search = q.to_string();
-            if let Some(ui) = u.upgrade() { refresh_processes(&ui, &s.borrow()); }
+            if let Some(ui) = u.upgrade() {
+                refresh_processes(&ui, &s.borrow());
+            }
         });
     }
     {
         let (s, u) = (state.clone(), ui.as_weak());
         ui.on_tree_toggled(move |on| {
             s.borrow_mut().tree_mode = on;
-            if let Some(ui) = u.upgrade() { refresh_processes(&ui, &s.borrow()); }
+            if let Some(ui) = u.upgrade() {
+                refresh_processes(&ui, &s.borrow());
+            }
         });
     }
     {
         let (s, u) = (state.clone(), ui.as_weak());
         ui.on_proc_sort(move |k| {
             s.borrow_mut().sort_key = match k {
-                0 => SortKey::Name, 3 => SortKey::Memory, 4 => SortKey::DiskRate,
+                0 => SortKey::Name,
+                3 => SortKey::Memory,
+                4 => SortKey::DiskRate,
                 _ => SortKey::Cpu,
             };
-            if let Some(ui) = u.upgrade() { refresh_processes(&ui, &s.borrow()); }
+            if let Some(ui) = u.upgrade() {
+                refresh_processes(&ui, &s.borrow());
+            }
         });
     }
     {
@@ -223,7 +292,9 @@ fn main() {
         ui.on_proc_picked(move |id| {
             let mut st = s.borrow_mut();
             st.selected_pid = Some(id as u32);
-            if st.page == 0 { st.page = 1; }
+            if st.page == 0 {
+                st.page = 1;
+            }
             if let Some(ui) = u.upgrade() {
                 ui.set_page(st.page);
                 refresh_processes(&ui, &st);
@@ -243,7 +314,9 @@ fn main() {
         ui.on_page_picked(move |id| {
             let mut st = s.borrow_mut();
             st.page_selected = id;
-            if let Some(ui) = u.upgrade() { pages::refresh_page(&ui, &mut st); }
+            if let Some(ui) = u.upgrade() {
+                pages::refresh_page(&ui, &mut st);
+            }
         });
     }
     {
@@ -266,8 +339,13 @@ fn main() {
         let (s, u, h, iv) = (state.clone(), ui.as_weak(), hud.as_weak(), interval.clone());
         ui.on_settings_action(move |action| {
             if let Some(ui) = u.upgrade() {
-                pages::settings_action(&ui, h.upgrade().as_ref(), &mut s.borrow_mut(),
-                                       action.as_str(), &iv);
+                pages::settings_action(
+                    &ui,
+                    h.upgrade().as_ref(),
+                    &mut s.borrow_mut(),
+                    action.as_str(),
+                    &iv,
+                );
             }
         });
     }
@@ -284,7 +362,9 @@ fn main() {
         let (s, u) = (state.clone(), ui.as_weak());
         ui.on_confirm_no(move || {
             s.borrow_mut().confirm = None;
-            if let Some(ui) = u.upgrade() { ui.set_confirm_visible(false); }
+            if let Some(ui) = u.upgrade() {
+                ui.set_confirm_visible(false);
+            }
         });
     }
 
@@ -294,7 +374,9 @@ fn main() {
         let (s, u, h) = (state.clone(), ui.as_weak(), hud.as_weak());
         timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
             let mut latest = None;
-            while let Ok(item) = rx.try_recv() { latest = Some(item); }
+            while let Ok(item) = rx.try_recv() {
+                latest = Some(item);
+            }
             let Some(ui) = u.upgrade() else { return };
             let mut st = s.borrow_mut();
             if let Some((snap, procs)) = latest {
@@ -303,12 +385,18 @@ fn main() {
             // PresentMon frames
             if let Some(runner) = st.presentmon.as_mut() {
                 let mut events = Vec::new();
-                while let Ok(ev) = runner.events.try_recv() { events.push(ev); }
-                for ev in &events { st.fps_tracker.ingest_event(ev); }
+                while let Ok(ev) = runner.events.try_recv() {
+                    events.push(ev);
+                }
+                for ev in &events {
+                    st.fps_tracker.ingest_event(ev);
+                }
             }
             refresh_visible(&ui, &mut st);
             if st.hud_visible {
-                if let Some(hud) = h.upgrade() { refresh_hud(&hud, &st); }
+                if let Some(hud) = h.upgrade() {
+                    refresh_hud(&hud, &st);
+                }
             }
         });
     }
@@ -324,8 +412,15 @@ fn main() {
 pub fn apply_language(ui: &AppWindow, st: &AppState) {
     let t = st.t();
     ui.set_rtl(st.ar());
-    let nav: Vec<NavItem> = t.nav.iter().enumerate()
-        .map(|(i, label)| NavItem { label: (*label).into(), page: i as i32 }).collect();
+    let nav: Vec<NavItem> = t
+        .nav
+        .iter()
+        .enumerate()
+        .map(|(i, label)| NavItem {
+            label: (*label).into(),
+            page: i as i32,
+        })
+        .collect();
     ui.set_nav(ModelRc::from(Rc::new(VecModel::from(nav))));
     ui.set_lbl_overview(t.overview_sub.into());
     ui.set_lbl_cpu(t.cpu.into());
@@ -361,7 +456,9 @@ fn on_snapshot(st: &mut AppState, mut snap: SystemSnapshot, procs: Vec<ProcessIn
     snap.gpus = st.gpu_cache.clone();
     let sample = MetricsEngine::sample_from(&snap, &procs);
     st.cpu_history.push(snap.cpu_total_percent);
-    if st.cpu_history.len() > 60 { st.cpu_history.remove(0); }
+    if st.cpu_history.len() > 60 {
+        st.cpu_history.remove(0);
+    }
     st.ring.push(sample);
 
     // Problem detection with 5-minute cooldown per kind.
@@ -375,12 +472,18 @@ fn on_snapshot(st: &mut AppState, mut snap: SystemSnapshot, procs: Vec<ProcessIn
             let diag = diagnose(&kind, &recent[..split], &recent[split..]);
             let top = diag.likely_contributors.first();
             let event = ProblemEvent {
-                id: 0, at_unix_ms: now_ms(), kind: key.clone(), severity: diag.severity,
+                id: 0,
+                at_unix_ms: now_ms(),
+                kind: key.clone(),
+                severity: diag.severity,
                 component: diag.abnormal_metric.clone(),
                 related_pid: top.map(|c| c.pid),
                 related_name: top.map(|c| c.name.clone()),
-                summary: format!("{} — confidence {:.0}% (correlation, not proven cause)",
-                                 diag.abnormal_metric, diag.confidence * 100.0),
+                summary: format!(
+                    "{} — confidence {:.0}% (correlation, not proven cause)",
+                    diag.abnormal_metric,
+                    diag.confidence * 100.0
+                ),
                 evidence_json: serde_json::to_string(&diag).unwrap_or_default(),
                 source: snap.source.clone(),
             };
@@ -394,14 +497,19 @@ fn on_snapshot(st: &mut AppState, mut snap: SystemSnapshot, procs: Vec<ProcessIn
         }
     }
     // Post-event windows (2 minutes after).
-    let due: Vec<i64> = st.pending_post.iter()
-        .filter(|(_, at)| now_ms() >= *at).map(|(id, _)| *id).collect();
+    let due: Vec<i64> = st
+        .pending_post
+        .iter()
+        .filter(|(_, at)| now_ms() >= *at)
+        .map(|(id, _)| *id)
+        .collect();
     if !due.is_empty() {
         st.pending_post.retain(|(_, at)| now_ms() < *at);
         let post: Vec<MetricSample> = st.ring.iter().cloned().collect();
         for id in due {
-            let _ = st.store.insert_sample_summary(id,
-                &serde_json::json!({ "post": post }).to_string());
+            let _ = st
+                .store
+                .insert_sample_summary(id, &serde_json::json!({ "post": post }).to_string());
         }
     }
 
@@ -413,7 +521,9 @@ fn on_snapshot(st: &mut AppState, mut snap: SystemSnapshot, procs: Vec<ProcessIn
             if let Some((_, prev)) = st.prev_cpu_time.get(&p.pid) {
                 let delta = p.cpu_time_secs.saturating_sub(*prev);
                 if delta > 0 {
-                    let _ = st.store.record_app_usage(&p.name, delta, 0, now_ms() / 1000);
+                    let _ = st
+                        .store
+                        .record_app_usage(&p.name, delta, 0, now_ms() / 1000);
                 }
             }
             new_prev.insert(p.pid, (p.name.clone(), p.cpu_time_secs));
@@ -437,12 +547,19 @@ fn refresh_visible(ui: &AppWindow, st: &mut AppState) {
 }
 
 fn spark_commands(history: &[f32]) -> String {
-    if history.len() < 2 { return String::new(); }
+    if history.len() < 2 {
+        return String::new();
+    }
     let mut out = String::new();
     for (i, v) in history.iter().enumerate() {
         let x = i as f32 / (history.len() - 1) as f32 * 100.0;
         let y = 40.0 - (v.clamp(0.0, 100.0) * 0.38);
-        out.push_str(&format!("{} {:.1} {:.1} ", if i == 0 { "M" } else { "L" }, x, y));
+        out.push_str(&format!(
+            "{} {:.1} {:.1} ",
+            if i == 0 { "M" } else { "L" },
+            x,
+            y
+        ));
     }
     out
 }
@@ -455,37 +572,69 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
         return;
     };
     ui.set_ov_cpu_value(format!("{:.0}%", snap.cpu_total_percent).into());
-    ui.set_ov_cpu_detail(format!("{} • {} {} / {} {} • {}: {}",
-        snap.cpu_name,
-        snap.cpu_cores_physical.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
-        if st.ar() { "نواة" } else { "cores" },
-        snap.cpu_threads_logical,
-        if st.ar() { "خيط" } else { "threads" },
-        t.source, snap.source).into());
+    ui.set_ov_cpu_detail(
+        format!(
+            "{} • {} {} / {} {} • {}: {}",
+            snap.cpu_name,
+            snap.cpu_cores_physical
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
+            if st.ar() { "نواة" } else { "cores" },
+            snap.cpu_threads_logical,
+            if st.ar() { "خيط" } else { "threads" },
+            t.source,
+            snap.source
+        )
+        .into(),
+    );
     let ram_pct = if snap.memory_total_bytes > 0 {
         snap.memory_used_bytes as f64 / snap.memory_total_bytes as f64 * 100.0
-    } else { 0.0 };
+    } else {
+        0.0
+    };
     ui.set_ov_ram_value(format!("{:.0}%", ram_pct).into());
-    ui.set_ov_ram_detail(format!("{} / {} • {} {}",
-        fmt_bytes(snap.memory_used_bytes), fmt_bytes(snap.memory_total_bytes),
-        if st.ar() { "متاح" } else { "available" }, fmt_bytes(snap.memory_available_bytes)).into());
+    ui.set_ov_ram_detail(
+        format!(
+            "{} / {} • {} {}",
+            fmt_bytes(snap.memory_used_bytes),
+            fmt_bytes(snap.memory_total_bytes),
+            if st.ar() { "متاح" } else { "available" },
+            fmt_bytes(snap.memory_available_bytes)
+        )
+        .into(),
+    );
     match &snap.gpus {
         Availability::Available(gs) if !gs.is_empty() => {
             let g = &gs[0];
-            ui.set_ov_gpu_value(match &g.utilization_percent {
-                Availability::Available(v) => format!("{:.0}%", v),
-                Availability::Unavailable(_) => t.unavailable.into(),
-            }.into());
-            ui.set_ov_gpu_detail(format!("{} • VRAM {}",
-                g.name,
-                match &g.dedicated_memory_bytes {
-                    Availability::Available(v) => fmt_bytes(*v),
-                    Availability::Unavailable(r) => format!("{} ({})", t.unavailable, r),
-                }).into());
+            ui.set_ov_gpu_value(
+                match &g.utilization_percent {
+                    Availability::Available(v) => format!("{:.0}%", v),
+                    Availability::Unavailable(_) => t.unavailable.into(),
+                }
+                .into(),
+            );
+            ui.set_ov_gpu_detail(
+                format!(
+                    "{} • VRAM {}",
+                    g.name,
+                    match &g.dedicated_memory_bytes {
+                        Availability::Available(v) => fmt_bytes(*v),
+                        Availability::Unavailable(r) => format!("{} ({})", t.unavailable, r),
+                    }
+                )
+                .into(),
+            );
         }
         Availability::Available(_) => {
             ui.set_ov_gpu_value(t.unavailable.into());
-            ui.set_ov_gpu_detail(if st.ar() { "لا بطاقة رسوميات مكتشفة" } else { "no GPU adapter found" }.into());
+            ui.set_ov_gpu_detail(
+                if st.ar() {
+                    "لا بطاقة رسوميات مكتشفة"
+                } else {
+                    "no GPU adapter found"
+                }
+                .into(),
+            );
         }
         Availability::Unavailable(reason) => {
             ui.set_ov_gpu_value(t.unavailable.into());
@@ -495,55 +644,122 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     let down: u64 = snap.networks.iter().map(|n| n.received_rate).sum();
     let up: u64 = snap.networks.iter().map(|n| n.transmitted_rate).sum();
     ui.set_ov_net_value(format!("↓{}", fmt_rate(down).replace(" ", "")).into());
-    ui.set_ov_net_detail(format!("↑ {} • {} {}",
-        fmt_rate(up), snap.networks.len(),
-        if st.ar() { "واجهة" } else { "interfaces" }).into());
-    let disk_line = snap.disks.iter().take(3).map(|d| format!("{} {} / {}",
-        d.mount, fmt_bytes(d.total_bytes.saturating_sub(d.available_bytes)),
-        fmt_bytes(d.total_bytes))).collect::<Vec<_>>().join("   •   ");
-    ui.set_ov_disk_detail(format!("{}: {}", if st.ar() { "الأقراص" } else { "Disks" }, disk_line).into());
+    ui.set_ov_net_detail(
+        format!(
+            "↑ {} • {} {}",
+            fmt_rate(up),
+            snap.networks.len(),
+            if st.ar() { "واجهة" } else { "interfaces" }
+        )
+        .into(),
+    );
+    let disk_line = snap
+        .disks
+        .iter()
+        .take(3)
+        .map(|d| {
+            format!(
+                "{} {} / {}",
+                d.mount,
+                fmt_bytes(d.total_bytes.saturating_sub(d.available_bytes)),
+                fmt_bytes(d.total_bytes)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("   •   ");
+    ui.set_ov_disk_detail(
+        format!(
+            "{}: {}",
+            if st.ar() { "الأقراص" } else { "Disks" },
+            disk_line
+        )
+        .into(),
+    );
     ui.set_ov_fps_detail(pages::fps_line(st).into());
     ui.set_spark_cpu(spark_commands(&st.cpu_history).into());
 
     let mut sorted: Vec<&ProcessInfo> = st.processes.iter().collect();
-    sorted.sort_by(|a, b| b.cpu_percent.partial_cmp(&a.cpu_percent).unwrap_or(std::cmp::Ordering::Equal));
-    let rows: Vec<Row> = sorted.iter().take(8).map(|p| row(
-        &p.name, &p.pid.to_string(), &format!("{:.1}%", p.cpu_percent),
-        &fmt_bytes(p.memory_bytes), &fmt_rate(p.disk_read_rate + p.disk_write_rate),
-        p.user.as_deref().unwrap_or("—"), p.pid as i32)).collect();
+    sorted.sort_by(|a, b| {
+        b.cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let rows: Vec<Row> = sorted
+        .iter()
+        .take(8)
+        .map(|p| {
+            row(
+                &p.name,
+                &p.pid.to_string(),
+                &format!("{:.1}%", p.cpu_percent),
+                &fmt_bytes(p.memory_bytes),
+                &fmt_rate(p.disk_read_rate + p.disk_write_rate),
+                p.user.as_deref().unwrap_or("—"),
+                p.pid as i32,
+            )
+        })
+        .collect();
     ui.set_ov_top_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
 
     let events = st.store.list_events(3).unwrap_or_default();
-    ui.set_ov_alerts(if events.is_empty() {
-        t.no_alerts.to_string()
-    } else {
-        events.iter().map(|e| e.summary.clone()).collect::<Vec<_>>().join("  •  ")
-    }.into());
+    ui.set_ov_alerts(
+        if events.is_empty() {
+            t.no_alerts.to_string()
+        } else {
+            events
+                .iter()
+                .map(|e| e.summary.clone())
+                .collect::<Vec<_>>()
+                .join("  •  ")
+        }
+        .into(),
+    );
 }
 
 pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
     let t = st.t();
     ui.set_page_title(t.nav[1].into());
-    ui.set_proc_header(if st.ar() {
-        "الاسم | PID | المعالج | الذاكرة | القرص | المستخدم"
-    } else {
-        "Name | PID | CPU | Memory | Disk | User"
-    }.into());
+    ui.set_proc_header(
+        if st.ar() {
+            "الاسم | PID | المعالج | الذاكرة | القرص | المستخدم"
+        } else {
+            "Name | PID | CPU | Memory | Disk | User"
+        }
+        .into(),
+    );
     let filtered = filter_processes(&st.processes, &st.search);
-    ui.set_proc_count(format!("{} / {} {}",
-        filtered.len(), st.processes.len(),
-        if st.ar() { "عملية" } else { "processes" }).into());
-    ui.set_proc_empty(if filtered.is_empty() { t.no_results.to_string() } else { String::new() }.into());
+    ui.set_proc_count(
+        format!(
+            "{} / {} {}",
+            filtered.len(),
+            st.processes.len(),
+            if st.ar() { "عملية" } else { "processes" }
+        )
+        .into(),
+    );
+    ui.set_proc_empty(
+        if filtered.is_empty() {
+            t.no_results.to_string()
+        } else {
+            String::new()
+        }
+        .into(),
+    );
 
     let mut rows: Vec<Row> = Vec::new();
     if st.tree_mode {
         let all: Vec<ProcessInfo> = filtered.iter().map(|p| (*p).clone()).collect();
         for (p, depth) in tree_rows(&all) {
             let indent = "    ".repeat(depth);
-            let mut r = row(&format!("{}{}", indent, p.name), &p.pid.to_string(),
-                &format!("{:.1}%", p.cpu_percent), &fmt_bytes(p.memory_bytes),
+            let mut r = row(
+                &format!("{}{}", indent, p.name),
+                &p.pid.to_string(),
+                &format!("{:.1}%", p.cpu_percent),
+                &fmt_bytes(p.memory_bytes),
                 &fmt_rate(p.disk_read_rate + p.disk_write_rate),
-                p.user.as_deref().unwrap_or("—"), p.pid as i32);
+                p.user.as_deref().unwrap_or("—"),
+                p.pid as i32,
+            );
             r.selected = st.selected_pid == Some(p.pid);
             r.warn = p.protected;
             rows.push(r);
@@ -552,10 +768,15 @@ pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
         let mut list = filtered;
         sort_processes(&mut list, st.sort_key, false);
         for p in list.iter().take(800) {
-            let mut r = row(&p.name, &p.pid.to_string(),
-                &format!("{:.1}%", p.cpu_percent), &fmt_bytes(p.memory_bytes),
+            let mut r = row(
+                &p.name,
+                &p.pid.to_string(),
+                &format!("{:.1}%", p.cpu_percent),
+                &fmt_bytes(p.memory_bytes),
                 &fmt_rate(p.disk_read_rate + p.disk_write_rate),
-                p.user.as_deref().unwrap_or("—"), p.pid as i32);
+                p.user.as_deref().unwrap_or("—"),
+                p.pid as i32,
+            );
             r.selected = st.selected_pid == Some(p.pid);
             r.warn = p.protected;
             rows.push(r);
@@ -563,12 +784,17 @@ pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
     }
     ui.set_proc_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
 
-    match st.selected_pid.and_then(|pid| st.processes.iter().find(|p| p.pid == pid)) {
+    match st
+        .selected_pid
+        .and_then(|pid| st.processes.iter().find(|p| p.pid == pid))
+    {
         Some(p) => {
             ui.set_has_selection(true);
             ui.set_selection_protected(p.protected);
             let (handles, threads) = otm_platform::process_handles_threads(p.pid);
-            let sig = p.exe_path.as_deref()
+            let sig = p
+                .exe_path
+                .as_deref()
                 .map(|path| match otm_platform::verify_signature(path) {
                     Availability::Available(s) => s,
                     Availability::Unavailable(r) => format!("{} ({})", t.unavailable, r),
@@ -600,17 +826,24 @@ fn refresh_hud(hud: &HudWindow, st: &AppState) {
     hud.set_opacity_frac(cfg.opacity_percent as f32 / 100.0);
     hud.set_font_px(cfg.font_size_px as f32);
     let fps = match st.fps_tracker.summary() {
-        Some(s) if cfg.show_fps => format!("FPS {:.0}  •  {:.1} ms  •  1% low {:.0}",
-            s.fps_average, s.frame_time_ms, s.fps_one_percent_low),
+        Some(s) if cfg.show_fps => format!(
+            "FPS {:.0}  •  {:.1} ms  •  1% low {:.0}",
+            s.fps_average, s.frame_time_ms, s.fps_one_percent_low
+        ),
         _ => pages::fps_line(st),
     };
     hud.set_line1(fps.into());
     let mut parts = Vec::new();
     if let Some(snap) = &st.snapshot {
-        if cfg.show_cpu { parts.push(format!("CPU {:.0}%", snap.cpu_total_percent)); }
+        if cfg.show_cpu {
+            parts.push(format!("CPU {:.0}%", snap.cpu_total_percent));
+        }
         if cfg.show_ram {
-            parts.push(format!("RAM {} / {}", fmt_bytes(snap.memory_used_bytes),
-                               fmt_bytes(snap.memory_total_bytes)));
+            parts.push(format!(
+                "RAM {} / {}",
+                fmt_bytes(snap.memory_used_bytes),
+                fmt_bytes(snap.memory_total_bytes)
+            ));
         }
         if cfg.show_network {
             let down: u64 = snap.networks.iter().map(|n| n.received_rate).sum();
@@ -623,9 +856,14 @@ fn refresh_hud(hud: &HudWindow, st: &AppState) {
         }
     }
     hud.set_line2(parts.join("  •  ").into());
-    hud.set_line3(format!("{} • {}",
-        st.fps_tracker.target_process().unwrap_or("—"),
-        st.fps_tracker.state().as_str()).into());
+    hud.set_line3(
+        format!(
+            "{} • {}",
+            st.fps_tracker.target_process().unwrap_or("—"),
+            st.fps_tracker.state().as_str()
+        )
+        .into(),
+    );
 }
 
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
@@ -636,9 +874,15 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     let mut cmd = std::process::Command::new("xclip");
     #[cfg(not(windows))]
     cmd.args(["-selection", "clipboard"]);
-    let mut child = cmd.stdin(std::process::Stdio::piped()).spawn()
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("clipboard tool unavailable: {e}"))?;
-    child.stdin.take().unwrap().write_all(text.as_bytes())
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
         .map_err(|e| e.to_string())?;
     child.wait().map_err(|e| e.to_string())?;
     Ok(())
@@ -668,9 +912,14 @@ pub fn priority_cycle(current: PriorityClass) -> PriorityClass {
 }
 
 pub fn descendants_of(st: &AppState, pid: u32) -> Vec<(u32, String)> {
-    descendants(&st.processes, pid).into_iter()
-        .filter_map(|id| st.processes.iter().find(|p| p.pid == id)
-            .map(|p| (p.pid, p.name.clone())))
+    descendants(&st.processes, pid)
+        .into_iter()
+        .filter_map(|id| {
+            st.processes
+                .iter()
+                .find(|p| p.pid == id)
+                .map(|p| (p.pid, p.name.clone()))
+        })
         .collect()
 }
 

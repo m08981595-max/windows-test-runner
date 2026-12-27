@@ -195,7 +195,13 @@ impl Store {
                 tx.execute(
                     "INSERT INTO profiles (id, name, kind, trigger_exe, active)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![p.id, p.name, p.kind.as_str(), p.trigger_exe, p.active as i64],
+                    params![
+                        p.id,
+                        p.name,
+                        p.kind.as_str(),
+                        p.trigger_exe,
+                        p.active as i64
+                    ],
                 )?;
             }
             tx.commit()?;
@@ -529,10 +535,7 @@ impl Store {
     /// cascade away with them).
     pub fn delete_events_before(&self, unix_ms: i64) -> Result<(), StoreError> {
         let conn = self.lock()?;
-        conn.execute(
-            "DELETE FROM events WHERE at_unix_ms < ?1",
-            params![unix_ms],
-        )?;
+        conn.execute("DELETE FROM events WHERE at_unix_ms < ?1", params![unix_ms])?;
         Ok(())
     }
 
@@ -747,9 +750,8 @@ impl Store {
         let settings = {
             let conn = self.lock()?;
             let mut stmt = conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut map = serde_json::Map::new();
             for row in rows {
                 let (key, value) = row?;
@@ -840,9 +842,18 @@ fn parse_severity(s: &str) -> Result<Severity, StoreError> {
 /// Settings keys that must never leave the machine in a report.
 fn is_sensitive_setting_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
-    ["password", "passwd", "token", "secret", "credential", "api_key", "apikey", "auth"]
-        .iter()
-        .any(|needle| k.contains(needle))
+    [
+        "password",
+        "passwd",
+        "token",
+        "secret",
+        "credential",
+        "api_key",
+        "apikey",
+        "auth",
+    ]
+    .iter()
+    .any(|needle| k.contains(needle))
 }
 
 /// Return evidence JSON with command-line fields removed unless the user
@@ -1060,10 +1071,13 @@ mod tests {
         let s = store();
         let now = now_unix_ms();
         let day = 86_400_000_i64;
-        s.insert_event(&sample_event(now - 40 * day, "ancient")).unwrap();
-        s.insert_event(&sample_event(now - 10 * day, "old")).unwrap();
+        s.insert_event(&sample_event(now - 40 * day, "ancient"))
+            .unwrap();
+        s.insert_event(&sample_event(now - 10 * day, "old"))
+            .unwrap();
         for i in 0..5 {
-            s.insert_event(&sample_event(now - i * 1_000, "recent")).unwrap();
+            s.insert_event(&sample_event(now - i * 1_000, "recent"))
+                .unwrap();
         }
         // Age limit alone: 30 days removes only the 40-day-old event.
         s.enforce_retention(100, 30).unwrap();
@@ -1084,15 +1098,19 @@ mod tests {
     #[test]
     fn sample_summary_roundtrip_and_cascade() {
         let s = store();
-        let id = s.insert_event(&sample_event(now_unix_ms(), "spike")).unwrap();
+        let id = s
+            .insert_event(&sample_event(now_unix_ms(), "spike"))
+            .unwrap();
         assert_eq!(s.get_sample_summary(id).unwrap(), None);
-        s.insert_sample_summary(id, "{\"window_secs\": 420}").unwrap();
+        s.insert_sample_summary(id, "{\"window_secs\": 420}")
+            .unwrap();
         assert_eq!(
             s.get_sample_summary(id).unwrap().as_deref(),
             Some("{\"window_secs\": 420}")
         );
         // Replace, not duplicate.
-        s.insert_sample_summary(id, "{\"window_secs\": 60}").unwrap();
+        s.insert_sample_summary(id, "{\"window_secs\": 60}")
+            .unwrap();
         assert_eq!(
             s.get_sample_summary(id).unwrap().as_deref(),
             Some("{\"window_secs\": 60}")
@@ -1160,7 +1178,9 @@ mod tests {
         let s = store();
         s.set_setting("theme", "dark").unwrap();
         let rule_id = s.upsert_rule(&sample_rule()).unwrap();
-        let event_id = s.insert_event(&sample_event(now_unix_ms(), "spike")).unwrap();
+        let event_id = s
+            .insert_event(&sample_event(now_unix_ms(), "spike"))
+            .unwrap();
         s.insert_sample_summary(event_id, "{}").unwrap();
         s.log_action(&AppliedChange {
             at_unix_ms: now_unix_ms(),
@@ -1175,7 +1195,8 @@ mod tests {
             result: "ok".into(),
         })
         .unwrap();
-        s.record_app_usage("game.exe", 10, 10, 1_700_000_000).unwrap();
+        s.record_app_usage("game.exe", 10, 10, 1_700_000_000)
+            .unwrap();
 
         s.clear_history().unwrap();
 

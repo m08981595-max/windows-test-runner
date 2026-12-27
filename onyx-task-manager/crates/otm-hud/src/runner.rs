@@ -102,8 +102,8 @@ impl PresentMonRunner {
                 .ok()
                 .and_then(|p| p.parent().map(Path::to_path_buf))
                 .unwrap_or_else(|| PathBuf::from("."));
-            let exe = locate_presentmon(&exe_dir)
-                .ok_or_else(|| PRESENTMON_MISSING_ERROR.to_string())?;
+            let exe =
+                locate_presentmon(&exe_dir).ok_or_else(|| PRESENTMON_MISSING_ERROR.to_string())?;
             Self::spawn_at(&exe, target_process_name)
         }
     }
@@ -235,11 +235,7 @@ mod tests {
     use super::*;
 
     fn empty_temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "otm-hud-test-{}-{}",
-            std::process::id(),
-            tag
-        ));
+        let dir = std::env::temp_dir().join(format!("otm-hud-test-{}-{}", std::process::id(), tag));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

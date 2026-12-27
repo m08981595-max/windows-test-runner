@@ -80,7 +80,10 @@ mod tests {
         assert_eq!(FpsState::PresentMonMissing.as_str(), "presentmon_missing");
         assert!(FpsState::Active.is_active());
         assert!(!FpsState::PresentMonMissing.is_active());
-        assert_eq!(FpsState::PermissionRequired("denied".into()).detail(), Some("denied"));
+        assert_eq!(
+            FpsState::PermissionRequired("denied".into()).detail(),
+            Some("denied")
+        );
         assert_eq!(FpsState::Active.detail(), None);
     }
 }

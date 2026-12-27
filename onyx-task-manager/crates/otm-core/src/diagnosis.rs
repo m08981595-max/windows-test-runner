@@ -56,13 +56,19 @@ impl DetectedKind {
 
 /// Detect a threshold breach that is sustained, not a single spike.
 pub fn detect(samples: &[MetricSample], t: &Thresholds) -> Option<DetectedKind> {
-    if samples.len() < 3 { return None; }
+    if samples.len() < 3 {
+        return None;
+    }
     let last = samples.last().unwrap();
     let span_secs = ((last.at_unix_ms - samples.first().unwrap().at_unix_ms) / 1000).max(1) as u32;
-    let cpu_hot = samples.iter().filter(|s| s.cpu_percent >= t.cpu_percent).count();
+    let cpu_hot = samples
+        .iter()
+        .filter(|s| s.cpu_percent >= t.cpu_percent)
+        .count();
     if span_secs >= t.cpu_sustain_secs
         && cpu_hot as f32 / samples.len() as f32 >= 0.8
-        && last.cpu_percent >= t.cpu_percent {
+        && last.cpu_percent >= t.cpu_percent
+    {
         return Some(DetectedKind::CpuSustained);
     }
     if last.memory_used_percent >= t.memory_percent {
@@ -72,13 +78,19 @@ pub fn detect(samples: &[MetricSample], t: &Thresholds) -> Option<DetectedKind> 
         return Some(DetectedKind::DiskSaturated);
     }
     if let Some(g) = last.gpu_percent {
-        if g >= t.gpu_percent { return Some(DetectedKind::GpuSaturated); }
+        if g >= t.gpu_percent {
+            return Some(DetectedKind::GpuSaturated);
+        }
     }
     None
 }
 
 /// Diagnose `kind` from baseline (before) vs problem (during) samples.
-pub fn diagnose(kind: &DetectedKind, before: &[MetricSample], during: &[MetricSample]) -> Diagnosis {
+pub fn diagnose(
+    kind: &DetectedKind,
+    before: &[MetricSample],
+    during: &[MetricSample],
+) -> Diagnosis {
     let (metric, severity) = match kind {
         DetectedKind::CpuSustained => ("cpu", Severity::Warning),
         DetectedKind::MemoryPressure => ("memory", Severity::Critical),
@@ -90,16 +102,20 @@ pub fn diagnose(kind: &DetectedKind, before: &[MetricSample], during: &[MetricSa
     for s in before {
         for p in &s.top {
             let e = agg.entry((p.pid, p.name.clone())).or_default();
-            e.0 += p.cpu_percent; e.1 += 1;
+            e.0 += p.cpu_percent;
+            e.1 += 1;
         }
     }
     for s in during {
         for p in &s.top {
             let e = agg.entry((p.pid, p.name.clone())).or_default();
-            e.2 += p.cpu_percent; e.3 += 1; e.4 = e.4.max(p.memory_bytes);
+            e.2 += p.cpu_percent;
+            e.3 += 1;
+            e.4 = e.4.max(p.memory_bytes);
         }
     }
-    let mut contributors: Vec<Contributor> = agg.into_iter()
+    let mut contributors: Vec<Contributor> = agg
+        .into_iter()
         .filter(|(_, v)| v.3 > 0)
         .map(|((pid, name), v)| {
             let before_avg = if v.1 > 0 { v.0 / v.1 as f32 } else { 0.0 };
@@ -111,16 +127,28 @@ pub fn diagnose(kind: &DetectedKind, before: &[MetricSample], during: &[MetricSa
             } else {
                 "present_during"
             };
-            Contributor { pid, name, cpu_before_percent: before_avg,
-                cpu_during_percent: during_avg, memory_bytes: v.4,
-                temporal_link: link.to_string() }
+            Contributor {
+                pid,
+                name,
+                cpu_before_percent: before_avg,
+                cpu_during_percent: during_avg,
+                memory_bytes: v.4,
+                temporal_link: link.to_string(),
+            }
         })
         .filter(|c| c.cpu_during_percent >= 5.0)
         .collect();
-    contributors.sort_by(|a, b| b.cpu_during_percent.partial_cmp(&a.cpu_during_percent).unwrap());
+    contributors.sort_by(|a, b| {
+        b.cpu_during_percent
+            .partial_cmp(&a.cpu_during_percent)
+            .unwrap()
+    });
     contributors.truncate(5);
 
-    let rose = contributors.iter().filter(|c| c.temporal_link == "rose_with_problem").count();
+    let rose = contributors
+        .iter()
+        .filter(|c| c.temporal_link == "rose_with_problem")
+        .count();
     let evidence_sufficient = before.len() >= 5 && during.len() >= 3;
     let confidence = if !evidence_sufficient {
         0.3
@@ -135,7 +163,10 @@ pub fn diagnose(kind: &DetectedKind, before: &[MetricSample], during: &[MetricSa
         "baseline_samples={} problem_samples={} contributors_rising_with_problem={}; \
          confidence is high only when a process rose with the window vs its own baseline. \
          This shows correlation in time, not proven causation.",
-        before.len(), during.len(), rose);
+        before.len(),
+        during.len(),
+        rose
+    );
 
     let mut alternatives = vec![
         "driver_or_system_activity_not_attributed_to_a_process".to_string(),
@@ -145,17 +176,28 @@ pub fn diagnose(kind: &DetectedKind, before: &[MetricSample], during: &[MetricSa
         alternatives.push("memory_leak_in_a_long_running_process".to_string());
     }
     let suggested_actions = vec![
-        SuggestedAction { action: "watch_the_named_process_in_processes_page".into(),
-            risk: "none".into() },
-        SuggestedAction { action: "lower_priority_or_apply_a_rule_instead_of_ending_it".into(),
-            risk: "the app may become slower; reversible".into() },
-        SuggestedAction { action: "end_task_only_if_you_recognise_it_and_saved_your_work".into(),
-            risk: "unsaved work in that app is lost".into() },
+        SuggestedAction {
+            action: "watch_the_named_process_in_processes_page".into(),
+            risk: "none".into(),
+        },
+        SuggestedAction {
+            action: "lower_priority_or_apply_a_rule_instead_of_ending_it".into(),
+            risk: "the app may become slower; reversible".into(),
+        },
+        SuggestedAction {
+            action: "end_task_only_if_you_recognise_it_and_saved_your_work".into(),
+            risk: "unsaved work in that app is lost".into(),
+        },
     ];
     Diagnosis {
-        abnormal_metric: metric.to_string(), severity,
-        likely_contributors: contributors, alternatives, suggested_actions,
-        confidence, confidence_reason, evidence_sufficient,
+        abnormal_metric: metric.to_string(),
+        severity,
+        likely_contributors: contributors,
+        alternatives,
+        suggested_actions,
+        confidence,
+        confidence_reason,
+        evidence_sufficient,
     }
 }
 
@@ -164,17 +206,34 @@ mod tests {
     use super::*;
     use crate::TopProcess;
     fn s(at: i64, cpu: f32, top: Vec<TopProcess>) -> MetricSample {
-        MetricSample { at_unix_ms: at, cpu_percent: cpu, memory_used_percent: 50.0,
-            disk_read_rate: 0, disk_write_rate: 0, network_down_rate: 0,
-            network_up_rate: 0, gpu_percent: None, top }
+        MetricSample {
+            at_unix_ms: at,
+            cpu_percent: cpu,
+            memory_used_percent: 50.0,
+            disk_read_rate: 0,
+            disk_write_rate: 0,
+            network_down_rate: 0,
+            network_up_rate: 0,
+            gpu_percent: None,
+            top,
+        }
     }
     fn p(pid: u32, name: &str, cpu: f32) -> TopProcess {
-        TopProcess { pid, name: name.into(), cpu_percent: cpu, memory_bytes: 1000 }
+        TopProcess {
+            pid,
+            name: name.into(),
+            cpu_percent: cpu,
+            memory_bytes: 1000,
+        }
     }
     #[test]
     fn spike_is_not_sustained() {
         let t = Thresholds::default();
-        let samples = vec![s(0, 99.0, vec![]), s(1000, 99.0, vec![]), s(2000, 99.0, vec![])];
+        let samples = vec![
+            s(0, 99.0, vec![]),
+            s(1000, 99.0, vec![]),
+            s(2000, 99.0, vec![]),
+        ];
         assert_eq!(detect(&samples, &t), None);
     }
     #[test]
@@ -185,8 +244,24 @@ mod tests {
     }
     #[test]
     fn contributor_must_rise_with_problem() {
-        let before: Vec<_> = (0..10).map(|i| s(i * 1000, 30.0, vec![p(7, "game.exe", 10.0), p(9, "bg.exe", 25.0)])).collect();
-        let during: Vec<_> = (0..5).map(|i| s(20_000 + i * 1000, 95.0, vec![p(7, "game.exe", 80.0), p(9, "bg.exe", 26.0)])).collect();
+        let before: Vec<_> = (0..10)
+            .map(|i| {
+                s(
+                    i * 1000,
+                    30.0,
+                    vec![p(7, "game.exe", 10.0), p(9, "bg.exe", 25.0)],
+                )
+            })
+            .collect();
+        let during: Vec<_> = (0..5)
+            .map(|i| {
+                s(
+                    20_000 + i * 1000,
+                    95.0,
+                    vec![p(7, "game.exe", 80.0), p(9, "bg.exe", 26.0)],
+                )
+            })
+            .collect();
         let d = diagnose(&DetectedKind::CpuSustained, &before, &during);
         let game = d.likely_contributors.iter().find(|c| c.pid == 7).unwrap();
         assert_eq!(game.temporal_link, "rose_with_problem");

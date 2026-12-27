@@ -165,35 +165,35 @@ pub fn guard_process(pid: u32, name: &str) -> PResult<()> {
 /// and other services whose stoppage breaks Windows or its protection.
 /// Compared case-insensitively against the service key name.
 pub const PROTECTED_SERVICES: &[&str] = &[
-    "WinDefend",               // Microsoft Defender Antivirus
-    "WdNisSvc",                // Defender network inspection
-    "Sense",                   // Defender for Endpoint sensor
-    "MpsSvc",                  // Windows Defender Firewall
-    "BFE",                     // Base Filtering Engine (firewall core)
-    "SecurityHealthService",   // Windows Security centre
-    "wuauserv",                // Windows Update
-    "UsoSvc",                  // Update Orchestrator
-    "RpcSs",                   // Remote Procedure Call
-    "RpcEptMapper",            // RPC endpoint mapper
-    "DcomLaunch",              // DCOM server process launcher
-    "LSM",                     // Local Session Manager
-    "PlugPlay",                // Plug and Play
-    "Power",                   // Power service
-    "ProfSvc",                 // User Profile Service
-    "Schedule",                // Task Scheduler
-    "EventLog",                // Windows Event Log
-    "SamSs",                   // Security Accounts Manager
-    "CryptSvc",                // Cryptographic Services (signature checks)
-    "TrustedInstaller",        // Windows Modules Installer
-    "sppsvc",                  // Software Protection
-    "Winmgmt",                 // Windows Management Instrumentation
-    "Dhcp",                    // DHCP client (network identity)
-    "Dnscache",                // DNS client
-    "nsi",                     // Network Store Interface
-    "TermService",             // Remote Desktop Services
-    "SessionEnv",              // Remote Desktop configuration
-    "AudioEndpointBuilder",    // audio plumbing
-    "Audiosrv",                // Windows Audio
+    "WinDefend",             // Microsoft Defender Antivirus
+    "WdNisSvc",              // Defender network inspection
+    "Sense",                 // Defender for Endpoint sensor
+    "MpsSvc",                // Windows Defender Firewall
+    "BFE",                   // Base Filtering Engine (firewall core)
+    "SecurityHealthService", // Windows Security centre
+    "wuauserv",              // Windows Update
+    "UsoSvc",                // Update Orchestrator
+    "RpcSs",                 // Remote Procedure Call
+    "RpcEptMapper",          // RPC endpoint mapper
+    "DcomLaunch",            // DCOM server process launcher
+    "LSM",                   // Local Session Manager
+    "PlugPlay",              // Plug and Play
+    "Power",                 // Power service
+    "ProfSvc",               // User Profile Service
+    "Schedule",              // Task Scheduler
+    "EventLog",              // Windows Event Log
+    "SamSs",                 // Security Accounts Manager
+    "CryptSvc",              // Cryptographic Services (signature checks)
+    "TrustedInstaller",      // Windows Modules Installer
+    "sppsvc",                // Software Protection
+    "Winmgmt",               // Windows Management Instrumentation
+    "Dhcp",                  // DHCP client (network identity)
+    "Dnscache",              // DNS client
+    "nsi",                   // Network Store Interface
+    "TermService",           // Remote Desktop Services
+    "SessionEnv",            // Remote Desktop configuration
+    "AudioEndpointBuilder",  // audio plumbing
+    "Audiosrv",              // Windows Audio
 ];
 
 pub fn is_protected_service(name: &str) -> bool {
@@ -863,7 +863,13 @@ mod tests {
 
     #[test]
     fn guard_refuses_critical_names_case_insensitively() {
-        for name in ["lsass.exe", "LSASS.EXE", "csrss.exe", "System", "svchost.exe"] {
+        for name in [
+            "lsass.exe",
+            "LSASS.EXE",
+            "csrss.exe",
+            "System",
+            "svchost.exe",
+        ] {
             assert!(guard_process(1234, name).is_err(), "{name} must be refused");
         }
     }
