@@ -245,6 +245,12 @@ fn run_self_test() -> i32 {
             "reason": otm_hud::PRESENTMON_MISSING_ERROR,
         }),
     };
+    // Two samples 1.1 s apart: PDH GPU Engine is a rate counter, the
+    // first call only warms it up; the second is the reading (or its
+    // exact unavailable reason) this report stands on.
+    let _warm = otm_platform::list_gpus();
+    std::thread::sleep(Duration::from_millis(1100));
+    let gpus = otm_platform::list_gpus();
     let passed = failures.is_empty();
     let report = serde_json::json!({
         "self_test": if passed { "pass" } else { "fail" },
@@ -278,14 +284,7 @@ fn run_self_test() -> i32 {
         },
         "disks": snap.disks,
         "networks": snap.networks,
-        // Two samples 1.1 s apart: PDH GPU Engine is a rate counter,
-        // the first call only warms it up; the second is the reading
-        // (or its exact unavailable reason) this report stands on.
-        "gpus": {
-            let _warm = otm_platform::list_gpus();
-            std::thread::sleep(Duration::from_millis(1100));
-            otm_platform::list_gpus()
-        },
+        "gpus": gpus,
         "sensors": snap.sensors,
         "services": services,
         "user_sessions": users,
