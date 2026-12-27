@@ -1632,13 +1632,26 @@ mod tests {
     }
 
     #[test]
-    fn spark_window_is_right_aligned_and_closed() {
+    fn spark_window_is_right_aligned_open_and_padded() {
         let few = spark_commands(&[10.0, 20.0]);
         assert!(
             few.starts_with("M 98.3"),
             "short history must not stretch: {few}"
         );
-        assert!(few.ends_with("Z"));
+        // Open polyline: stroking a closed path drew a rectangle
+        // border around flat series; the fill closes itself.
+        assert!(!few.contains('Z'), "sparkline must stay open: {few}");
+        // Padded plot area: no point touches the strip edges (y 6..34
+        // of the 40-unit viewbox), even at 0% and 100%.
+        for v in [0.0f32, 100.0] {
+            let cmd = spark_commands(&[v, v]);
+            for tok in cmd.split_whitespace() {
+                if let Ok(y) = tok.parse::<f32>() {
+                    assert!(y <= 100.0);
+                }
+            }
+            assert!(cmd.contains("34.0") || cmd.contains("6.0"), "{cmd}");
+        }
         assert_eq!(spark_commands(&[5.0]), "");
         assert_eq!(
             short_cpu_name("AMD EPYC 7763 64-Core Processor"),
