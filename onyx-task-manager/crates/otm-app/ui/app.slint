@@ -110,7 +110,7 @@ component NavIcon inherits Path {
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
     fit: fill;
     stroke: root.tint;
-    stroke-width: 1.7px;
+    stroke-width: 1.9px;
     fill: transparent;
     commands:
         root.kind == 0 ? "M4 11 L12 4 L20 11 M6 9.5 L6 20 L18 20 L18 9.5 M10 20 L10 14 L14 14 L14 20"
@@ -133,23 +133,28 @@ component KpiCard inherits Rectangle {
     in property <bool> rtl: true;
     in property <float> frac: -1; // 0..1 usage bar, -1 hides it
     in property <length> value-size: 21px;
+    // Live 60-second mini chart (100x40 viewbox commands). Empty hides
+    // the strip; the card is short either way — no tall empty middle
+    // (Rawy P0: cards were tall and hollow).
+    in property <string> spark: "";
     background: Theme.surface;
     border-radius: 8px;
     border-width: 1px;
     border-color: Theme.line;
-    height: 142px;
+    height: 128px;
     clip: true;
     min-width: 0px;
     VerticalLayout {
-        padding: 9px;
-        spacing: 2px;
+        padding: 8px;
+        spacing: 1px;
+        alignment: start;
         Txt { text: root.title; rtl: root.rtl; color: Theme.muted; font-size: 12px; }
         Txt {
             text: root.value; rtl: root.rtl; color: Theme.cyan;
             font-size: root.value-size; font-weight: 700;
             wrap: no-wrap; overflow: elide;
         }
-        if root.frac >= 0: Rectangle {
+        if root.frac >= 0 && root.spark == "": Rectangle {
             height: 4px; border-radius: 2px; background: Theme.raised;
             Rectangle {
                 x: root.rtl ? parent.width * (1 - min(max(root.frac, 0), 1)) : 0px;
@@ -164,7 +169,26 @@ component KpiCard inherits Rectangle {
             // No overflow:elide here — in Slint that forces a single
             // truncated line and would hide the second detail line.
             text: root.detail; rtl: root.rtl; color: Theme.muted; font-size: 11px;
-            wrap: word-wrap; height: 42px; min-width: 0px;
+            wrap: word-wrap; height: 36px; min-width: 0px;
+        }
+        if root.spark != "": Rectangle {
+            height: 18px;
+            Path {
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                fit: fill;
+                fill: #22d3ee2e;
+                commands: root.spark;
+            }
+            Path {
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
+                fit: fill;
+                stroke: Theme.cyan; stroke-width: 1.6px; fill: transparent;
+                commands: root.spark;
+            }
         }
     }
 }
@@ -545,56 +569,63 @@ component ChartCard inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             min-height: 48px;
-            // gridlines at 100 / 50 / 0
-            Rectangle { y: 0px; height: 1px; width: parent.width; background: Theme.line; }
-            Rectangle { y: parent.height / 2; height: 1px; width: parent.width; background: #1a2432; }
-            Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
+            // Clean axis gutter (Rawy P0): percent labels live in a
+            // reserved 40px gutter on the left in both languages —
+            // numbers are LTR — never squeezed against the card edge
+            // or over the "now" line. The plot starts after the gutter.
+            // gridlines at 100 / 50 / 0, spanning the plot only
+            Rectangle { x: 46px; y: 0px; height: 1px; width: parent.width - 54px; background: Theme.line; }
+            Rectangle { x: 46px; y: parent.height / 2; height: 1px; width: parent.width - 54px; background: #1a2432; }
+            Rectangle { x: 46px; y: parent.height - 1px; height: 1px; width: parent.width - 54px; background: Theme.line; }
             // "now" edge: the newest sample sits here; a short history
             // honestly occupies only the right share of the axis.
             Rectangle {
-                x: parent.width - 45px; y: 0px;
+                x: parent.width - 9px; y: 0px;
                 width: 1px; height: parent.height; background: #2b4a5a;
             }
             Text {
                 text: "100%"; color: Theme.faint; font-size: 10.5px;
                 font-family: "Noto Kufi Arabic";
-                x: root.rtl ? parent.width - 38px : 2px; y: 2px;
+                x: 0px; width: 40px; horizontal-alignment: right; y: 1px;
             }
             Text {
                 text: "50%"; color: Theme.faint; font-size: 10.5px;
                 font-family: "Noto Kufi Arabic";
-                x: root.rtl ? parent.width - 32px : 2px; y: parent.height / 2 - 14px;
+                x: 0px; width: 40px; horizontal-alignment: right;
+                y: parent.height / 2 - 7px;
             }
             Text {
                 text: "0%"; color: Theme.faint; font-size: 10.5px;
                 font-family: "Noto Kufi Arabic";
-                x: root.rtl ? parent.width - 26px : 2px; y: parent.height - 16px;
+                x: 0px; width: 40px; horizontal-alignment: right;
+                y: parent.height - 15px;
             }
             if root.commands != "": Path {
-                x: 44px; y: 4px;
-                width: parent.width - 88px; height: parent.height - 8px;
+                x: 46px; y: 4px;
+                width: parent.width - 54px; height: parent.height - 8px;
                 viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
                 fit: fill;
                 fill: #22d3ee2e;
                 commands: root.commands;
             }
             if root.commands != "": Path {
-                x: 44px; y: 4px;
-                width: parent.width - 88px; height: parent.height - 8px;
+                x: 46px; y: 4px;
+                width: parent.width - 54px; height: parent.height - 8px;
                 viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
                 fit: fill;
                 stroke: Theme.cyan; stroke-width: 2px; fill: transparent;
                 commands: root.commands;
             }
             if root.commands2 != "": Path {
-                x: 44px; y: 4px;
-                width: parent.width - 88px; height: parent.height - 8px;
+                x: 46px; y: 4px;
+                width: parent.width - 54px; height: parent.height - 8px;
                 viewbox-x: 0; viewbox-y: 0; viewbox-width: 100; viewbox-height: 40;
                 fit: fill;
                 stroke: Theme.green; stroke-width: 1.6px; fill: transparent;
                 commands: root.commands2;
             }
             if root.commands == "": VerticalLayout {
+                x: 46px; width: parent.width - 54px;
                 alignment: center; spacing: 4px;
                 Txt {
                     text: root.empty-text; rtl: root.rtl; font-size: 14px;
@@ -606,15 +637,24 @@ component ChartCard inherits Rectangle {
                 }
             }
         }
-        HorizontalLayout {
-            Txt {
+        // Time labels sit under the plot edges with breathing room,
+        // never touching the card edge (Rawy P0).
+        Rectangle {
+            height: 18px;
+            Text {
+                height: 18px; vertical-alignment: center;
                 text: root.rtl ? "قبل 60 ثانية" : "60 seconds ago";
-                rtl: false; font-size: 11px; color: Theme.faint;
-                horizontal-stretch: 1;
+                color: Theme.faint; font-size: 11px;
+                font-family: "Noto Kufi Arabic";
+                x: 46px; y: 0px;
             }
-            Txt {
+            Text {
+                height: 18px; vertical-alignment: center;
                 text: root.rtl ? "الآن" : "now";
-                rtl: true; font-size: 11px; color: Theme.faint;
+                color: Theme.faint; font-size: 11px;
+                font-family: "Noto Kufi Arabic";
+                x: parent.width - 68px; width: 60px;
+                horizontal-alignment: right; y: 0px;
             }
         }
     }
@@ -706,6 +746,122 @@ component SettingRow inherits Rectangle {
     }
 }
 
+
+// HUD settings, grouped by job (Rawy P0): measure / appearance /
+// shown elements — not one monotonous button list. Action indices
+// match pages.rs page 7: 0 show, 1 start, 2 stop, 3 click-through,
+// 4 opacity, 5 font, 6..10 element toggles.
+component HudSettings inherits VerticalLayout {
+    in property <[string]> actions;
+    in property <bool> rtl: true;
+    in property <string> input-label;
+    in-out property <string> input-text;
+    callback action(int);
+    callback input-changed(string);
+    width: 380px;
+    spacing: 10px;
+    alignment: start;
+    Txt {
+        text: root.rtl ? "الإعدادات" : "Settings";
+        rtl: root.rtl; font-size: 15px; font-weight: 700;
+    }
+    if root.input-label != "": VerticalLayout {
+        spacing: 6px; height: 64px;
+        Txt { text: root.input-label; rtl: root.rtl; font-size: 12.5px; color: Theme.muted; }
+        DarkInput {
+            text <=> root.input-text; rtl: root.rtl;
+            placeholder: "game.exe";
+            edited(t) => { root.input-changed(t); }
+        }
+    }
+    Rectangle {
+        background: Theme.surface; border-radius: 8px;
+        border-width: 1px; border-color: Theme.line;
+        VerticalLayout {
+            padding: 12px; spacing: 8px;
+            Txt {
+                text: root.rtl ? "القياس والنافذة" : "Measure & window";
+                rtl: root.rtl; font-size: 13px; font-weight: 700; color: Theme.cyan;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    label: root.actions.length > 1 ? root.actions[1] : "";
+                    primary: true; horizontal-stretch: 1;
+                    clicked => { root.action(1); }
+                }
+                ActionButton {
+                    label: root.actions.length > 2 ? root.actions[2] : "";
+                    horizontal-stretch: 1;
+                    clicked => { root.action(2); }
+                }
+                ActionButton {
+                    label: root.actions.length > 0 ? root.actions[0] : "";
+                    horizontal-stretch: 1;
+                    clicked => { root.action(0); }
+                }
+            }
+        }
+    }
+    Rectangle {
+        background: Theme.surface; border-radius: 8px;
+        border-width: 1px; border-color: Theme.line;
+        VerticalLayout {
+            padding: 12px; spacing: 8px;
+            Txt {
+                text: root.rtl ? "المظهر والتفاعل" : "Appearance & interaction";
+                rtl: root.rtl; font-size: 13px; font-weight: 700; color: Theme.cyan;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    label: root.actions.length > 4 ? root.actions[4] : "";
+                    horizontal-stretch: 1;
+                    clicked => { root.action(4); }
+                }
+                ActionButton {
+                    label: root.actions.length > 5 ? root.actions[5] : "";
+                    horizontal-stretch: 1;
+                    clicked => { root.action(5); }
+                }
+            }
+            ActionButton {
+                label: root.actions.length > 3 ? root.actions[3] : "";
+                clicked => { root.action(3); }
+            }
+        }
+    }
+    Rectangle {
+        background: Theme.surface; border-radius: 8px;
+        border-width: 1px; border-color: Theme.line;
+        VerticalLayout {
+            padding: 12px; spacing: 8px;
+            Txt {
+                text: root.rtl ? "العناصر الظاهرة في النافذة" : "Shown in the overlay";
+                rtl: root.rtl; font-size: 13px; font-weight: 700; color: Theme.cyan;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for i in [6, 7, 8]: ActionButton {
+                    label: root.actions.length > i ? root.actions[i] : "";
+                    horizontal-stretch: 1;
+                    clicked => { root.action(i); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for i in [9, 10]: ActionButton {
+                    label: root.actions.length > i ? root.actions[i] : "";
+                    horizontal-stretch: 1;
+                    clicked => { root.action(i); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+}
+
 export component AppWindow inherits Window {
     title: "ONYX Task Manager";
     preferred-width: 1280px;
@@ -733,6 +889,9 @@ export component AppWindow inherits Window {
     in property <string> spark-cpu;
     in property <string> spark-ram: "";
     in property <string> spark-stats: "";
+    in property <string> ov-net-spark: "";
+    in property <string> ov-disk-spark: "";
+    in property <string> ov-gpu-spark: "";
     in property <[Row]> ov-top-rows;
     in property <string> ov-alerts;
     in property <string> lbl-overview; in property <string> lbl-cpu; in property <string> lbl-ram;
@@ -801,6 +960,7 @@ export component AppWindow inherits Window {
     in property <[string]> perf-details;
     in property <[Row]> perf-rows;
     in property <[string]> perf-headers;
+    in property <bool> perf-compact: false;
 
     // HUD page preview
     in property <string> hud-preview-line: "";
@@ -882,7 +1042,7 @@ export component AppWindow inherits Window {
                     }
                     NavIcon {
                         kind: item.page;
-                        tint: root.page == item.page ? Theme.cyan : Theme.muted;
+                        tint: root.page == item.page ? Theme.cyan : #b9cddd;
                         y: 10px;
                     }
                     if !root.collapsed && !root.rtl: Txt {
@@ -958,30 +1118,30 @@ export component AppWindow inherits Window {
                     title: root.rtl ? "الأقراص" : "Disks";
                     value: root.ov-disk-value;
                     detail: root.ov-disk-detail;
-                    rtl: root.rtl; value-size: 14px;
+                    rtl: root.rtl; value-size: 14px; spark: root.ov-disk-spark;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-network; value: root.ov-net-value;
-                    detail: root.ov-net-detail; rtl: root.rtl;
+                    detail: root.ov-net-detail; rtl: root.rtl; spark: root.ov-net-spark;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-gpu; value: root.ov-gpu-value;
-                    detail: Heat.humanize(root.ov-gpu-detail, root.rtl); rtl: root.rtl;
+                    detail: Heat.humanize(root.ov-gpu-detail, root.rtl); rtl: root.rtl; spark: root.ov-gpu-spark;
                     frac: root.ov-gpu-value.ends-with("%")
                         ? root.ov-gpu-value.replace-all("%", "").to-float() / 100 : -1;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-ram; value: root.ov-ram-value;
-                    detail: root.ov-ram-detail; rtl: root.rtl;
+                    detail: root.ov-ram-detail; rtl: root.rtl; spark: root.spark-ram;
                     frac: root.ov-ram-value.replace-all("%", "").to-float() / 100;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-cpu; value: root.ov-cpu-value;
-                    detail: root.ov-cpu-detail; rtl: root.rtl;
+                    detail: root.ov-cpu-detail; rtl: root.rtl; spark: root.spark-cpu;
                     frac: root.ov-cpu-value.replace-all("%", "").to-float() / 100;
                 }
             }
@@ -990,33 +1150,33 @@ export component AppWindow inherits Window {
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-cpu; value: root.ov-cpu-value;
-                    detail: root.ov-cpu-detail; rtl: root.rtl;
+                    detail: root.ov-cpu-detail; rtl: root.rtl; spark: root.spark-cpu;
                     frac: root.ov-cpu-value.replace-all("%", "").to-float() / 100;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-ram; value: root.ov-ram-value;
-                    detail: root.ov-ram-detail; rtl: root.rtl;
+                    detail: root.ov-ram-detail; rtl: root.rtl; spark: root.spark-ram;
                     frac: root.ov-ram-value.replace-all("%", "").to-float() / 100;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-gpu; value: root.ov-gpu-value;
-                    detail: Heat.humanize(root.ov-gpu-detail, root.rtl); rtl: root.rtl;
+                    detail: Heat.humanize(root.ov-gpu-detail, root.rtl); rtl: root.rtl; spark: root.ov-gpu-spark;
                     frac: root.ov-gpu-value.ends-with("%")
                         ? root.ov-gpu-value.replace-all("%", "").to-float() / 100 : -1;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.lbl-network; value: root.ov-net-value;
-                    detail: root.ov-net-detail; rtl: root.rtl;
+                    detail: root.ov-net-detail; rtl: root.rtl; spark: root.ov-net-spark;
                 }
                 KpiCard {
                     width: (parent.width - 48px) / 5;
                     title: root.rtl ? "الأقراص" : "Disks";
                     value: root.ov-disk-value;
                     detail: root.ov-disk-detail;
-                    rtl: root.rtl; value-size: 14px;
+                    rtl: root.rtl; value-size: 14px; spark: root.ov-disk-spark;
                 }
             }
             Rectangle {
@@ -1061,7 +1221,7 @@ export component AppWindow inherits Window {
             }
             RowList {
                 rows: root.ov-top-rows; rtl: root.rtl; heat-mode: true;
-                height: 8 * 28px;
+                height: 6 * 28px;
                 picked(id) => { root.proc-picked(id); }
             }
             Rectangle {
@@ -1581,13 +1741,63 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.perf-rows.length > 0: HeaderRow {
+                    if root.perf-rows.length > 0 && !root.perf-compact: HeaderRow {
                         labels: root.perf-headers; rtl: root.rtl;
                     }
-                    if root.perf-rows.length > 0: RowList {
+                    if root.perf-rows.length > 0 && !root.perf-compact: RowList {
                         rows: root.perf-rows; rtl: root.rtl;
                         vertical-stretch: 1;
                         picked(id) => { root.page-picked(id); }
+                    }
+                    // Per-core view (Rawy P0): a labelled bar per core
+                    // with its real percent — no empty table columns.
+                    if root.perf-compact: Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.surface; border-radius: 8px;
+                        border-width: 1px; border-color: Theme.line;
+                        VerticalLayout {
+                            padding: 12px; spacing: 6px;
+                            Txt {
+                                text: root.rtl ? "استخدام كل نواة الآن" : "Each core right now";
+                                rtl: root.rtl; font-size: 13px; font-weight: 700;
+                            }
+                            for item in root.perf-rows: HorizontalLayout {
+                                spacing: 10px; height: 26px;
+                                if root.rtl: Txt {
+                                    text: item.b; rtl: false; font-size: 12.5px;
+                                    color: Theme.cyan; width: 56px;
+                                    vertical-alignment: center;
+                                }
+                                if !root.rtl: Txt {
+                                    text: item.a; rtl: false; font-size: 12.5px;
+                                    width: 84px; vertical-alignment: center;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 10px; y: 8px;
+                                    border-radius: 5px; background: Theme.raised;
+                                    Rectangle {
+                                        x: root.rtl
+                                            ? parent.width * (1 - min(max(item.b.replace-all("%", "").to-float() / 100, 0), 1))
+                                            : 0px;
+                                        width: parent.width * min(max(item.b.replace-all("%", "").to-float() / 100, 0), 1);
+                                        height: parent.height; border-radius: 5px;
+                                        background: item.warn ? Theme.err : Theme.cyan;
+                                    }
+                                }
+                                if root.rtl: Txt {
+                                    text: item.a; rtl: true; font-size: 12.5px;
+                                    width: 84px; vertical-alignment: center;
+                                    wrap: no-wrap; overflow: elide;
+                                }
+                                if !root.rtl: Txt {
+                                    text: item.b; rtl: false; font-size: 12.5px;
+                                    color: Theme.cyan; width: 56px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle { vertical-stretch: 1; }
+                        }
                     }
                 }
                 // Component list (240px, mirrored)
@@ -1647,7 +1857,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        // ---- HUD (page 7): live preview + settings
+        // ---- HUD (page 7): real-size preview + grouped settings
         if root.page == 7: VerticalLayout {
             padding: 20px;
             spacing: 12px;
@@ -1656,35 +1866,25 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 14px;
                 vertical-stretch: 1;
-                if root.rtl: VerticalLayout {
-                    width: 380px; spacing: 10px;
-                    Txt {
-                        text: "الإعدادات"; rtl: true; font-size: 15px; font-weight: 700;
-                    }
-                    if root.page-input-label != "": VerticalLayout {
-                        spacing: 6px; height: 64px;
-                        Txt { text: root.page-input-label; rtl: true; font-size: 12.5px; color: Theme.muted; }
-                        DarkInput {
-                            text <=> root.page-input; rtl: true;
-                            placeholder: "game.exe";
-                            edited(t) => { root.page-input-changed(t, root.page-input2); }
-                        }
-                    }
-                    for label[i] in root.page-actions: ActionButton {
-                        label: label; min-width: 200px;
-                        primary: i == 1;
-                        clicked => { root.page-action(i); }
-                    }
-                    Rectangle { vertical-stretch: 1; }
+                if root.rtl: HudSettings {
+                    actions: root.page-actions;
+                    rtl: true;
+                    input-label: root.page-input-label;
+                    input-text <=> root.page-input;
+                    action(i) => { root.page-action(i); }
+                    input-changed(t) => { root.page-input-changed(t, root.page-input2); }
                 }
                 VerticalLayout {
                     spacing: 10px; horizontal-stretch: 1;
                     Txt {
-                        text: root.rtl ? "معاينة حية" : "Live preview";
+                        text: root.rtl ? "معاينة بحجم النافذة الحقيقي" : "Preview at real overlay size";
                         rtl: root.rtl; font-size: 15px; font-weight: 700;
                     }
+                    // Preview stage is only a little taller than the
+                    // real 340x132 overlay — never a huge empty box
+                    // (Rawy P0).
                     Rectangle {
-                        vertical-stretch: 1; min-height: 190px; border-radius: 10px;
+                        height: 196px; border-radius: 10px;
                         background: #0d131c;
                         border-width: 1px; border-color: Theme.line;
                         Rectangle {
@@ -1712,31 +1912,19 @@ export component AppWindow inherits Window {
                         background: Theme.surface; border-radius: 8px;
                         border-width: 1px; border-color: Theme.line;
                         VerticalLayout {
-                            padding: 14px;
+                            padding: 14px; spacing: 6px;
                             Txt { text: root.page-body; rtl: root.rtl; font-size: 13px; }
                         }
                     }
-                }
-                if !root.rtl: VerticalLayout {
-                    width: 380px; spacing: 10px;
-                    Txt {
-                        text: "Settings"; rtl: false; font-size: 15px; font-weight: 700;
-                    }
-                    if root.page-input-label != "": VerticalLayout {
-                        spacing: 6px; height: 64px;
-                        Txt { text: root.page-input-label; rtl: false; font-size: 12.5px; color: Theme.muted; }
-                        DarkInput {
-                            text <=> root.page-input; rtl: false;
-                            placeholder: "game.exe";
-                            edited(t) => { root.page-input-changed(t, root.page-input2); }
-                        }
-                    }
-                    for label[i] in root.page-actions: ActionButton {
-                        label: label; min-width: 200px;
-                        primary: i == 1;
-                        clicked => { root.page-action(i); }
-                    }
                     Rectangle { vertical-stretch: 1; }
+                }
+                if !root.rtl: HudSettings {
+                    actions: root.page-actions;
+                    rtl: false;
+                    input-label: root.page-input-label;
+                    input-text <=> root.page-input;
+                    action(i) => { root.page-action(i); }
+                    input-changed(t) => { root.page-input-changed(t, root.page-input2); }
                 }
             }
         }

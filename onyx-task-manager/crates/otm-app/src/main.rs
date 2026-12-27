@@ -126,6 +126,20 @@ fn db_path() -> PathBuf {
     PathBuf::from("otm.db")
 }
 
+/// Full process display name. Linux `comm` truncates to 15 chars
+/// ("onyx-task-manag" — Rawy P0: clipped with no ellipsis), so prefer
+/// the exe basename when it is longer; the details strip shows the
+/// same full name plus the full path.
+fn display_name(p: &ProcessInfo) -> String {
+    if let Some(path) = &p.exe_path {
+        let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        if base.len() > p.name.len() {
+            return base.to_string();
+        }
+    }
+    p.name.clone()
+}
+
 fn row(a: &str, b: &str, c: &str, d: &str, e: &str, f: &str, id: i32) -> Row {
     Row {
         a: a.into(),
@@ -878,6 +892,42 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     let ram_series: Vec<f32> = last60.iter().map(|s| s.memory_used_percent).collect();
     ui.set_spark_cpu(spark_commands(&cpu_series).into());
     ui.set_spark_ram(spark_commands(&ram_series).into());
+    let scaled = |vals: Vec<f32>| -> String {
+        let max = vals.iter().cloned().fold(1.0f32, f32::max);
+        spark_commands(&vals.iter().map(|v| v / max * 100.0).collect::<Vec<_>>())
+    };
+    ui.set_ov_net_spark(
+        scaled(
+            last60
+                .iter()
+                .map(|s| (s.network_down_rate + s.network_up_rate) as f32)
+                .collect(),
+        )
+        .into(),
+    );
+    ui.set_ov_disk_spark(
+        scaled(
+            last60
+                .iter()
+                .map(|s| (s.disk_read_rate + s.disk_write_rate) as f32)
+                .collect(),
+        )
+        .into(),
+    );
+    // No GPU reading -> no chart at all, never a flat fake line.
+    ui.set_ov_gpu_spark(
+        if last60.iter().any(|s| s.gpu_percent.is_some()) {
+            spark_commands(
+                &last60
+                    .iter()
+                    .map(|s| s.gpu_percent.unwrap_or(0.0))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            String::new()
+        }
+        .into(),
+    );
     ui.set_spark_stats(
         format!(
             "{} {} • {} {} • {} {}",
@@ -903,10 +953,10 @@ fn refresh_overview(ui: &AppWindow, st: &AppState) {
     });
     let rows: Vec<Row> = sorted
         .iter()
-        .take(8)
+        .take(6)
         .map(|p| {
             row(
-                &p.name,
+                &display_name(p),
                 &p.pid.to_string(),
                 &format!("{:.1}%", p.cpu_percent),
                 &fmt_bytes(p.memory_bytes),
@@ -1061,19 +1111,21 @@ fn classify_process(
 fn group_title(group: ProcGroup, ar: bool, windows: bool) -> (&'static str, &'static str) {
     // (title, honest one-line explanation of the rule on this OS)
     match (group, ar, windows) {
-        (ProcGroup::Apps, true, true) => ("تطبيقات", "لها نافذة مرئية"),
+        (ProcGroup::Apps, true, true) => ("تطبيقات", "برامج لها نافذة ظاهرة الآن"),
         (ProcGroup::Apps, false, true) => ("Apps", "visible window"),
-        (ProcGroup::Apps, true, false) => ("تطبيقات", "جلسة المستخدم — تقريب Linux"),
+        (ProcGroup::Apps, true, false) => ("تطبيقات", "برامج حسابك في هذه الجلسة"),
         (ProcGroup::Apps, false, false) => ("Apps", "user session — Linux approximation"),
         (ProcGroup::Background, true, true) => ("عمليات خلفية", "بلا نافذة مرئية"),
         (ProcGroup::Background, false, true) => ("Background processes", "no visible window"),
-        (ProcGroup::Background, true, false) => ("عمليات خلفية", "خدمات ومستخدمون آخرون"),
+        (ProcGroup::Background, true, false) => {
+            ("عمليات خلفية", "خدمات وحسابات أخرى تعمل في الخلفية")
+        }
         (ProcGroup::Background, false, false) => {
             ("Background processes", "services and other users")
         }
         (ProcGroup::System, true, true) => ("عمليات Windows", "نظام وحسابات نظام"),
         (ProcGroup::System, false, true) => ("Windows processes", "system and system accounts"),
-        (ProcGroup::System, true, false) => ("النظام والنواة", "خيوط نواة بلا ملف تنفيذي"),
+        (ProcGroup::System, true, false) => ("النظام والنواة", "خيوط نواة النظام نفسه"),
         (ProcGroup::System, false, false) => ("System & kernel", "kernel threads, no exe"),
     }
 }
@@ -1134,7 +1186,7 @@ pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
 
     let proc_row = |p: &ProcessInfo, indent: &str| -> Row {
         let mut r = row(
-            &format!("{indent}{}", p.name),
+            &format!("{indent}{}", display_name(p)),
             &p.pid.to_string(),
             &format!("{:.1}%", p.cpu_percent),
             &fmt_bytes(p.memory_bytes),
@@ -1194,10 +1246,9 @@ pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
                 "▾"
             };
             rows.push(row(
-                &format!("{arrow} {title}"),
+                &format!("{arrow} {title} ({})", members.len()),
                 &format!(
-                    "({}) • {} {} • {} {} — {explain}",
-                    members.len(),
+                    "{} {} • {} {} — {explain}",
                     if st.ar() { "معالج" } else { "CPU" },
                     ltr(&format!("{cpu_sum:.1}%")),
                     if st.ar() { "ذاكرة" } else { "RAM" },
@@ -1236,7 +1287,7 @@ pub fn refresh_processes(ui: &AppWindow, st: &AppState) {
                 .unwrap_or_else(|| t.unavailable.to_string());
             ui.set_proc_details(format!(
                 "{} (PID {}) — {} {:.1}% • {} {} • {} {} • {} {}s • threads {} • handles {}\n{}: {}\n{}: {}{}",
-                p.name, p.pid, t.cpu, p.cpu_percent, t.ram, fmt_bytes(p.memory_bytes),
+                display_name(p), p.pid, t.cpu, p.cpu_percent, t.ram, fmt_bytes(p.memory_bytes),
                 if st.ar() { "افتراضية" } else { "virtual" }, fmt_bytes(p.virtual_memory_bytes),
                 if st.ar() { "يعمل منذ" } else { "running for" }, p.run_time_secs,
                 threads.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),

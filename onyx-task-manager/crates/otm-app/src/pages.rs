@@ -99,6 +99,37 @@ fn localize_state(ar: bool, raw: &str) -> String {
     }
 }
 
+/// Short complete phrase for a one-line card subtitle: the full
+/// humanized sentence elides to "..." in a 240px component card
+/// (Rawy P0), so cards get a phrase that fits whole.
+fn short_reason(lang: Lang, raw: &str) -> String {
+    let ar = lang == Lang::Ar;
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("windows") {
+        if ar {
+            "متاح على Windows فقط".into()
+        } else {
+            "Windows only".into()
+        }
+    } else if lower.contains("permission") || lower.contains("denied") {
+        if ar {
+            "الصلاحيات لا تسمح".into()
+        } else {
+            "No permission".into()
+        }
+    } else if lower.contains("not sampled") {
+        if ar {
+            "جارٍ جمع أول قراءة".into()
+        } else {
+            "Collecting first reading".into()
+        }
+    } else if ar {
+        "غير متاح على هذا الجهاز".into()
+    } else {
+        "Not available here".into()
+    }
+}
+
 pub fn fps_line(st: &AppState) -> String {
     let ar = st.ar();
     match st.fps_tracker.summary() {
@@ -152,9 +183,10 @@ pub fn fps_line(st: &AppState) -> String {
                     "unsupported",
                 ),
             };
-            let state = st.fps_tracker.state();
-            let detail = state.detail().unwrap_or(code);
-            format!("FPS: {head}\n({detail})")
+            // Rawy P0: the raw state code (game_not_detected etc.)
+            // never reaches the user; the plain sentence says it all.
+            let _ = code;
+            format!("FPS: {head}")
         }
     }
 }
@@ -618,36 +650,10 @@ pub fn refresh_page(ui: &AppWindow, st: &mut AppState) {
                 mark(cfg.show_disk),
                 if ar { "قرص" } else { "Disk" },
             );
+            let _ = &elements;
             let body = format!(
-                "{}\n{}: {} • {}: {}% • {}: {}px • {}: {}\n{}\n{}",
+                "{}\n{}",
                 fps_line(st),
-                if ar {
-                    "اللعبة/العملية"
-                } else {
-                    "Target"
-                },
-                st.fps_tracker.target_process().unwrap_or("—"),
-                if ar { "الشفافية" } else { "Opacity" },
-                cfg.opacity_percent,
-                if ar { "الخط" } else { "Font" },
-                cfg.font_size_px,
-                if ar {
-                    "مرور النقرات"
-                } else {
-                    "Click-through"
-                },
-                if cfg.click_through {
-                    if ar {
-                        "مفعّل"
-                    } else {
-                        "on"
-                    }
-                } else if ar {
-                    "موقوف"
-                } else {
-                    "off"
-                },
-                elements,
                 if ar {
                     "قياس FPS من PresentMon (ETW) بدون حقن في اللعبة. بعض ألعاب Exclusive Fullscreen أو Anti-Cheat قد تمنع ظهور النافذة أو القياس — لن نحاول الالتفاف."
                 } else {
@@ -1007,11 +1013,9 @@ fn performance_page(ui: &AppWindow, st: &mut AppState) {
             },
             false,
         ),
-        Availability::Unavailable(r) => (
-            t.unavailable.to_string(),
-            humanize_reason(st.lang, r).0,
-            false,
-        ),
+        Availability::Unavailable(r) => {
+            (t.unavailable.to_string(), short_reason(st.lang, r), false)
+        }
     };
     let (sensor_value, sensor_sub, sensor_available) = match &snap.sensors {
         Availability::Available(list) if !list.is_empty() => (
@@ -1031,11 +1035,9 @@ fn performance_page(ui: &AppWindow, st: &mut AppState) {
             },
             false,
         ),
-        Availability::Unavailable(r) => (
-            t.unavailable.to_string(),
-            humanize_reason(st.lang, r).0,
-            false,
-        ),
+        Availability::Unavailable(r) => {
+            (t.unavailable.to_string(), short_reason(st.lang, r), false)
+        }
     };
 
     let tab = st.perf_tab.min(5);
@@ -1329,8 +1331,8 @@ fn performance_page(ui: &AppWindow, st: &mut AppState) {
                             &p.pid.to_string(),
                             &fmt_bytes(p.memory_bytes),
                             &fmt_bytes(p.virtual_memory_bytes),
-                            "",
-                            "",
+                            &fmt_rate(p.disk_read_rate + p.disk_write_rate),
+                            p.user.as_deref().unwrap_or("—"),
                             i as i32,
                             false,
                             false,
@@ -1338,9 +1340,9 @@ fn performance_page(ui: &AppWindow, st: &mut AppState) {
                     })
                     .collect(),
                 if ar {
-                    ["العملية", "PID", "الذاكرة", "افتراضية", "", ""]
+                    ["العملية", "PID", "الذاكرة", "افتراضية", "القرص", "المستخدم"]
                 } else {
-                    ["Process", "PID", "Memory", "Virtual", "", ""]
+                    ["Process", "PID", "Memory", "Virtual", "Disk", "User"]
                 },
             )
         }
@@ -1741,6 +1743,7 @@ fn performance_page(ui: &AppWindow, st: &mut AppState) {
     ui.set_perf_empty_detail(empty_detail.into());
     let details: Vec<slint::SharedString> = details.into_iter().map(|d| d.into()).collect();
     ui.set_perf_details(ModelRc::from(Rc::new(VecModel::from(details))));
+    ui.set_perf_compact(tab == 0);
     ui.set_perf_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
     let headers: Vec<slint::SharedString> = headers.into_iter().map(|h| h.into()).collect();
     ui.set_perf_headers(ModelRc::from(Rc::new(VecModel::from(headers))));
