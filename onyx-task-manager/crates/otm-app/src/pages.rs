@@ -52,19 +52,27 @@ fn set_page(
     // real count summary prompting selection. Fills few-row pages.
     let detail = match rows.iter().find(|r| r.selected) {
         Some(r) => format!("{}\n{}\n{}\n{}\n{}\n{}", r.a, r.b, r.c, r.d, r.e, r.f),
-        None if !rows.is_empty() => format!(
-            "{} {} — {}",
-            rows.len(),
-            if title
+        None if !rows.is_empty() => {
+            // Real summary content: every row's key fields, so a
+            // few-row page is filled with data, not a framed void.
+            let ar = title
                 .chars()
-                .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c))
-            {
-                "صفًا. اختر صفًا لعرض حقوله كاملة هنا من غير قص."
-            } else {
-                "rows. Select a row to see its full untruncated fields here."
-            },
-            title
-        ),
+                .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+            let mut s = format!(
+                "{} {} — {}",
+                rows.len(),
+                if ar {
+                    "صفًا. اختر صفًا لعرض حقوله كاملة هنا من غير قص."
+                } else {
+                    "rows. Select a row to see its full untruncated fields here."
+                },
+                title
+            );
+            for r in rows.iter().take(14) {
+                s.push_str(&format!("\n{} — {} — {}", r.a, r.b, r.c));
+            }
+            s
+        }
         None => String::new(),
     };
     ui.set_page_detail(detail.into());
