@@ -9,13 +9,13 @@ use std::ptr;
 use otm_core::rules::PriorityClass;
 use otm_core::{Availability, GpuInfo};
 
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, BOOL, HANDLE, HWND, LPARAM, WPARAM,
+    CloseHandle, GetLastError, SetLastError, HANDLE, HWND, LPARAM, WPARAM,
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Security::{
-    GetTokenInformation, OpenProcessToken, TokenElevation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
+    GetTokenInformation, TokenElevation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
     TOKEN_QUERY,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -34,7 +34,7 @@ use windows::Win32::System::Registry::{
     REG_BINARY, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::RemoteDesktop::{
-    WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+    ProcessIdToSessionId, WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
     WTS_SESSION_INFOW,
 };
 use windows::Win32::System::Services::{
@@ -46,7 +46,7 @@ use windows::Win32::System::Services::{
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetPriorityClass,
-    GetProcessAffinityMask, GetProcessHandleCount, OpenProcess, ProcessIdToSessionId,
+    GetProcessAffinityMask, GetProcessHandleCount, OpenProcess, OpenProcessToken,
     ResumeThread, SetPriorityClass, SetProcessAffinityMask, TerminateProcess, CREATE_SUSPENDED,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
@@ -495,7 +495,7 @@ pub fn create_job(
             SetInformationJobObject(
                 owned.0,
                 JobObjectCpuRateControlInformation,
-                Some(&info as *const _ as *const c_void),
+                &info as *const _ as *const c_void,
                 std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
             )
         }
@@ -515,7 +515,7 @@ pub fn create_job(
             SetInformationJobObject(
                 owned.0,
                 JobObjectExtendedLimitInformation,
-                Some(&info as *const _ as *const c_void),
+                &info as *const _ as *const c_void,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         }
@@ -561,7 +561,7 @@ pub fn query_job_limits(job: &JobHandle) -> PResult<JobLimits> {
         QueryInformationJobObject(
             Some(job_handle),
             JobObjectCpuRateControlInformation,
-            Some(&mut cpu_info as *mut _ as *mut c_void),
+            &mut cpu_info as *mut _ as *mut c_void,
             std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
             None,
         )
@@ -579,7 +579,7 @@ pub fn query_job_limits(job: &JobHandle) -> PResult<JobLimits> {
         QueryInformationJobObject(
             Some(job_handle),
             JobObjectExtendedLimitInformation,
-            Some(&mut ext_info as *mut _ as *mut c_void),
+            &mut ext_info as *mut _ as *mut c_void,
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             None,
         )
@@ -639,7 +639,7 @@ fn service_start_type(scm: SC_HANDLE, name: &str) -> String {
     match r {
         Ok(()) => {
             let cfg = unsafe { &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW) };
-            service_start_type_str(cfg.dwStartType).to_string()
+            service_start_type_str(cfg.dwStartType.0).to_string()
         }
         Err(e) => format!("unknown ({})", win_err("config query failed", &e).0),
     }
@@ -660,8 +660,8 @@ pub fn list_services() -> PResult<Vec<ServiceInfo>> {
                 SC_ENUM_PROCESS_INFO,
                 SERVICE_WIN32,
                 SERVICE_STATE_ALL,
-                Some(buf.as_mut_ptr() as *mut u8),
-                (buf.len() * 8) as u32,
+                Some(std::slice::from_raw_parts_mut(
+                    buf.as_mut_ptr() as *mut u8, buf.len() * 8)),
                 &mut needed,
                 &mut returned,
                 None,
@@ -703,7 +703,7 @@ pub fn list_services() -> PResult<Vec<ServiceInfo>> {
         out.push(ServiceInfo {
             name,
             display_name,
-            state: service_state_str(status.dwCurrentState).to_string(),
+            state: service_state_str(status.dwCurrentState.0).to_string(),
             start_type,
             pid,
         });
@@ -795,10 +795,10 @@ fn read_string_values(key: HKEY) -> Vec<(String, String)> {
             RegEnumValueW(
                 key,
                 index,
-                PWSTR(name_buf.as_mut_ptr()),
+                Some(PWSTR(name_buf.as_mut_ptr())),
                 &mut name_len,
                 None,
-                Some(&mut value_type),
+                Some(&mut value_type.0),
                 Some(data.as_mut_ptr()),
                 Some(&mut data_len),
             )
@@ -848,7 +848,7 @@ fn read_approved(root: HKEY) -> HashMap<String, bool> {
                 RegEnumValueW(
                     key.0,
                     index,
-                    PWSTR(name_buf.as_mut_ptr()),
+                    Some(PWSTR(name_buf.as_mut_ptr())),
                     &mut name_len,
                     None,
                     None,
@@ -947,7 +947,7 @@ pub fn set_startup_enabled(entry: &StartupEntry, enabled: bool) -> PResult<bool>
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(wsub.as_ptr()),
-            0,
+            None,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
             KEY_SET_VALUE | KEY_READ | KEY_CREATE_SUB_KEY,
@@ -1040,7 +1040,7 @@ pub fn list_user_sessions() -> PResult<Vec<UserSession>> {
             } {
                 Ok(()) => {
                     let name = unsafe { pwstr_to_string(buffer) };
-                    unsafe { WTSFreeMemory(Some(buffer.0 as *const c_void)) };
+                    unsafe { WTSFreeMemory(buffer.0 as *mut c_void) };
                     name
                 }
                 // Session 0 / listener sessions have no user; that is a
@@ -1054,7 +1054,7 @@ pub fn list_user_sessions() -> PResult<Vec<UserSession>> {
                 is_current: s.SessionId == current_session,
             });
         }
-        unsafe { WTSFreeMemory(Some(sessions_ptr as *const c_void)) };
+        unsafe { WTSFreeMemory(sessions_ptr as *mut c_void) };
     }
     out.sort_by_key(|s| s.session_id);
     Ok(out)
@@ -1195,7 +1195,7 @@ pub fn list_gpus() -> Availability<Vec<GpuInfo>> {
         };
         // DXGI_ADAPTER_FLAG_SOFTWARE (2): the Microsoft Basic Render
         // Driver is not a GPU; do not present it as one.
-        if desc.Flags.0 & 2 != 0 {
+        if desc.Flags & 2 != 0 {
             continue;
         }
         let name_len = desc
