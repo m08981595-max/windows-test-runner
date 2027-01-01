@@ -1,7 +1,8 @@
 # ONYX Desktop slice-2 (Desktop Profiles) test on GitHub Windows runner.
 # Real Windows Server, Explorer beside the bar, no shell replacement.
-# Mouse + keyboard profile switches from the Dock settings UI, repeated
-# round trips, files-process restart restore, corrupt-store rollback.
+# RUN2 (short rerun after the Desktop-mode-first-row fix): first-view
+# screenshot with no search/scroll, mouse switch to macOS (floating dock,
+# Notepad same pid), mouse return to Windows, short video.
 # Every step lands in results.json with a status; screenshots + video proof.
 $ErrorActionPreference = 'Continue'
 $root = $PSScriptRoot
@@ -250,25 +251,22 @@ function NotepadCheck($tag){
   return $ok
 }
 
-# --- find Desktop mode row via settings search (real UI) ---
+# --- Desktop mode row must be FIRST on the Dock page (run2 fix proof):
+#     no settings search, no scrolling; shot 02 already captured the first
+#     view, shot 04 repeats it with Notepad open behind. Visual verdict is
+#     made from these screenshots after download, not by this script.
 Foreground $files.Id 'files'
-Click 380 175 900
-Key 'Desktop mode' 1600
-$p = Shot '04-desktop-mode-row-search'
-Crop $p 'crop-desktop-mode-row' 500 90 524 420
-# search results are navigation cards: clicking the Desktop mode card opens
-# the Dock page scrolled to the row with its live dropdown (run1 proof)
-Click 740 300 1800
-$p = Shot '04b-desktop-mode-row'
-Crop $p 'crop-desktop-mode-row-live' 500 90 524 300
-Step 'desktop-mode-row-found-by-search' 'VERIFIED_SUCCESS' 'search card click opened Dock page at Desktop mode row; screenshot 04b (first-view shot 02 shows page top without the row)'
+Start-Sleep -Seconds 1
+$p = Shot '04-desktop-mode-row-first-view'
+Crop $p 'crop-desktop-mode-row-first-view' 500 90 524 560
+Step 'desktop-mode-row-first-view-captured' 'CAPTURED' 'screenshots 02 + 04, no search and no scroll; first-row verdict by visual review of the shots'
 
 # discover the dropdown field by clicking candidates on the right side and
 # watching for the options popup to appear (pixel diff), then Esc.
 $script:ddX = 875; $script:ddY = 0
 function DiscoverDropdown($tag){
   $before = Shot "discover-$tag-before"
-  foreach($y in @(200,192,208,184,216,176,224,168,232)){
+  foreach($y in @(455,445,465,435,475,425,485,415,495,405,505,515)){
     Click $script:ddX $y 800
     $after = Shot "discover-$tag-try$y"
     $box = DiffBox $before $after 700 ([Math]::Max(90,$y-150)) 1010 ([Math]::Min($sh-60,$y+150))
@@ -304,9 +302,8 @@ function SwitchMouse($target,$tag){
   for($attempt=1;$attempt -le 2;$attempt++){
     $box = OpenDropdown "switch-$tag-popup-a$attempt"
     if(-not $box){ Step "switch-mouse-$tag" 'FAILED' "attempt $attempt popup did not open"; Key '{ESC}' 500; continue }
-    # popup: pad_y 6 + two 34px rows (non-liquid) or 34px rows liquid; use box geometry
-    $rowH = ($box.y1-$box.y0)/2.0
-    $optY = [int]($box.y0 + $rowH*$idx + $rowH/2)
+    # options sit below the field: bottom ~68px of the diff box, two 34px rows
+    $optY = [int]($box.y1 - 51 + $idx*34)
     $optX = [int](($box.x0+$box.x1)/2)
     Click $optX $optY 1200
     $snap = WaitActive $target 8
@@ -324,129 +321,27 @@ function SwitchMouse($target,$tag){
 }
 
 if($found){
-  # first switch: windows -> macos, then prove floating dock + Notepad same pid
+  # mouse switch windows -> macos, floating dock + Notepad same pid
   $snap = SwitchMouse 'macos' '01-to-macos'
   Foreground $np.Id 'notepad'
   $p = Shot '05-macos-floating-dock-notepad'
   Crop $p 'crop-macos-floating-dock' 180 ($sh-120) 664 120
-  NotepadCheck 'after-first-macos'
+  NotepadCheck 'after-macos' | Out-Null
   Foreground $files.Id 'files'
   Start-Sleep -Seconds 1
   Shot '06-settings-after-macos' | Out-Null
 
-  # three full round trips by mouse, ending on macos
-  $n = 1
-  foreach($trip in 1..3){
-    $n++
-    SwitchMouse 'windows' ("{0:d2}-trip$trip-to-windows" -f $n) | Out-Null
-    NotepadCheck "trip$trip-windows" | Out-Null
-    $n++
-    SwitchMouse 'macos' ("{0:d2}-trip$trip-to-macos" -f $n) | Out-Null
-    NotepadCheck "trip$trip-macos" | Out-Null
-  }
+  # mouse return macos -> windows, full-width container + Notepad same pid
+  $snap = SwitchMouse 'windows' '02-back-to-windows'
   Foreground $np.Id 'notepad'
-  Shot '07-after-roundtrips-macos-notepad' | Out-Null
+  $p = Shot '07-windows-container-notepad'
+  Crop $p 'crop-windows-container' 0 ($sh-110) $sw 110
+  NotepadCheck 'after-return-windows' | Out-Null
   Foreground $files.Id 'files'
   Start-Sleep -Seconds 1
-
-  # keyboard switch: open dropdown, arrow to the other option, Enter.
-  # First try reopening by keyboard alone (Space on the restored focus).
-  $box = OpenDropdown 'keyboard-popup-open'
-  if($box){
-    Key '{DOWN}' 700
-    Shot 'keyboard-arrow-down' | Out-Null
-    Key '{ENTER}' 1200
-    $snap = WaitActive 'windows' 8
-    Shot 'keyboard-after-enter-windows' | Out-Null
-    Step 'switch-keyboard-arrows-enter' $(if($snap.store_active -eq 'windows'){'VERIFIED_SUCCESS'}else{'FAILED'}) "dropdown opened by click, Down+Enter selected; store=$($snap.store_active) unified=$($snap.unified_active_profile) floating=$($snap.unified_dock_floating_style)"
-    SaveCfgCopies 'keyboard-windows'
-    NotepadCheck 'after-keyboard' | Out-Null
-    # pure-keyboard reopen attempt: Space/Enter on focused field, then Down+Enter back to macos
-    Key ' ' 1000
-    $p = Shot 'keyboard-space-reopen-attempt'
-    Key '{DOWN}' 700
-    Key '{ENTER}' 1200
-    $snap2 = WaitActive 'macos' 6
-    Shot 'keyboard-pure-after' | Out-Null
-    if($snap2.store_active -eq 'macos'){
-      Step 'switch-keyboard-pure-focus' 'VERIFIED_SUCCESS' 'Space reopened dropdown on restored focus, Down+Enter switched back to macos'
-    } else {
-      Step 'switch-keyboard-pure-focus' 'NOT TESTED' "Space did not reopen/switch (store=$($snap2.store_active)); surface focus restore not proven, mouse-open+arrows above is the keyboard proof"
-      SwitchMouse 'macos' '09-back-to-macos-for-restart' | Out-Null
-    }
-    SaveCfgCopies 'before-restart'
-  } else {
-    Step 'switch-keyboard-arrows-enter' 'FAILED' 'popup did not open for keyboard test'
-  }
-
-  # restart restore: kill files process, relaunch, last mode must come back.
-  # (process restart simulation only; not a Windows reboot / shell session)
-  $preRestart = CfgSnapshot 'pre-restart'
-  Get-Process onyx-files -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Seconds 3
-  $gone = -not [bool](Get-Process onyx-files -ErrorAction SilentlyContinue)
-  $files2 = Start-Process (Join-Path $pkg 'engines\onyx-files.exe') -ArgumentList '--settings=dock/dock' -PassThru
-  Start-Sleep -Seconds 10
-  $files = $files2
-  $alive2 = [bool](Get-Process -Id $files2.Id -ErrorAction SilentlyContinue)
-  Shot '08-files-restarted-dock-settings' | Out-Null
-  Click 380 175 900
-  Key 'Desktop mode' 1600
-  Click 740 300 1800
-  $p = Shot '09-restored-mode-row'
-  Crop $p 'crop-restored-mode-row' 500 90 524 420
-  $postRestart = CfgSnapshot 'post-restart'
-  $restored = ($postRestart.store_active -eq $preRestart.store_active) -and ($postRestart.unified_active_profile -eq $preRestart.unified_active_profile) -and ($postRestart.unified_dock_floating_style -eq $preRestart.unified_dock_floating_style)
-  Step 'restart-restore-files-process' $(if($gone -and $alive2 -and $restored){'VERIFIED_SUCCESS'}else{'FAILED'}) "process-restart simulation only (not OS reboot): killed=$gone relaunched pid=$($files2.Id) alive=$alive2 active $($preRestart.store_active)->$($postRestart.store_active) floating=$($postRestart.unified_dock_floating_style); row screenshot 09"
-  SaveCfgCopies 'post-restart'
-  NotepadCheck 'after-files-restart' | Out-Null
-  Foreground $np.Id 'notepad'
-  Shot '10-restored-floating-notepad' | Out-Null
-  Foreground $files.Id 'files'
-  Start-Sleep -Seconds 1
-
-  # corrupt-store rollback: break desktop-profiles.toml, try to switch away,
-  # mode + shape + files must stay exactly as they were.
-  $goodStore = Join-Path $out 'desktop-profiles-good.toml'
-  Copy-Item $storePath $goodStore -Force
-  $preCorrupt = CfgSnapshot 'pre-corrupt'
-  Set-Content $storePath "this is [not valid toml`nactive = `"windows`"`nbroken = = =" -Encoding utf8
-  $corruptHash = (Get-FileHash $storePath -Algorithm SHA256).Hash.ToLower()
-  Step 'corrupt-store-seeded' 'VERIFIED_SUCCESS' "store deliberately corrupted, sha256=$corruptHash, standing mode=$($preCorrupt.store_active)"
-  $found2 = DiscoverDropdown 'corrupt'
-  if($found2){
-    $target = if($preCorrupt.store_active -eq 'macos'){'windows'}else{'macos'}
-    $idx = if($target -eq 'macos'){1}else{0}
-    $box = OpenDropdown 'rollback-popup-open'
-    if($box){
-      $rowH = ($box.y1-$box.y0)/2.0
-      $optY = [int]($box.y0 + $rowH*$idx + $rowH/2)
-      $optX = [int](($box.x0+$box.x1)/2)
-      Click $optX $optY 1500
-      Start-Sleep -Seconds 3
-      $p = Shot '11-rollback-after-switch-attempt'
-      Crop $p 'crop-rollback-row' 500 90 524 420
-      $postCorrupt = CfgSnapshot 'post-corrupt-attempt'
-      $storeUnchanged = ($postCorrupt.store_sha256 -eq $corruptHash)
-      $modeKept = ($postCorrupt.unified_active_profile -eq $preCorrupt.unified_active_profile) -and ($postCorrupt.unified_dock_floating_style -eq $preCorrupt.unified_dock_floating_style) -and ($postCorrupt.unified_dock_mac_style -eq $preCorrupt.unified_dock_mac_style) -and ($postCorrupt.profile_desktop_profile -eq $preCorrupt.profile_desktop_profile)
-      Step 'corrupt-store-rollback' $(if($storeUnchanged -and $modeKept){'VERIFIED_SUCCESS'}else{'FAILED'}) "attempted switch to $target at $optX,$optY; unified_active=$($postCorrupt.unified_active_profile) floating=$($postCorrupt.unified_dock_floating_style) mac_style=$($postCorrupt.unified_dock_mac_style) profile=$($postCorrupt.profile_desktop_profile) corrupt-store-bytes-unchanged=$storeUnchanged"
-      SaveCfgCopies 'post-corrupt'
-      Foreground $np.Id 'notepad'
-      $p = Shot '12-rollback-shape-notepad'
-      Crop $p 'crop-rollback-bar' 0 ($sh-120) $sw 120
-      NotepadCheck 'after-rollback' | Out-Null
-    } else {
-      Step 'corrupt-store-rollback' 'FAILED' 'popup did not open for rollback attempt'
-    }
-  } else {
-    Step 'corrupt-store-rollback' 'BLOCKED' 'dropdown not found after restart/corruption; see discover-corrupt shots'
-  }
-  # put the good store back for a clean final state
-  Copy-Item $goodStore $storePath -Force
-  $finalSnap = CfgSnapshot 'final-restored-store'
-  Step 'good-store-restored' 'VERIFIED_SUCCESS' "active=$($finalSnap.store_active) unified=$($finalSnap.unified_active_profile)"
+  Shot '08-settings-after-return-windows' | Out-Null
 } else {
-  Step 'profile-switches' 'BLOCKED' 'Desktop mode dropdown not discovered; see shots 02/04 and discover-*'
+  Step 'profile-switches' 'BLOCKED' 'Desktop mode dropdown not discovered on first view; see shots 02/04 and discover-*'
 }
 
 Start-Sleep -Seconds 2
