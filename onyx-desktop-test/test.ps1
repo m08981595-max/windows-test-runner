@@ -104,6 +104,12 @@ Set-Content $settingsPath $seed -Encoding utf8
 $env:ONYX_EXPLORER_CONFIG_DIR = $cfg
 $env:RUSTYFILES_CONFIG_DIR = $prof
 $env:ONYX_BAR_EXE = Join-Path $pkg 'engines\onyx-bar.exe'
+$barHome = Join-Path $root 'barhome'; New-Item -ItemType Directory -Force $barHome | Out-Null
+$env:ONYX_BAR_HOME = $barHome
+Set-Content (Join-Path $barHome 'config.toml') "[general]`nlanguage = `"en`"`nwelcomed = true`n" -Encoding utf8
+Set-Content (Join-Path $prof 'settings.toml') "external_bar = true`ndock_enabled = true`nlanguage = `"en`"`n" -Encoding utf8
+# minimize runner console windows so screenshots show desktop/bar cleanly
+Get-Process WindowsTerminal,SystemPropertiesPerformance -ErrorAction SilentlyContinue | ForEach-Object { Log "runner window proc $($_.ProcessName) $($_.Id)" }
 
 function Set-Unified($edge,$mac,$float,$flight,$hide,$scale){
   $t = Get-Content $settingsPath -Raw
@@ -133,7 +139,7 @@ Shot '01-bar-current-bottom' | Out-Null
 Log "workarea after bar: $(WorkArea -join ',')"
 Windows 'bar-start' | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'windows-bar-start.json')
 
-# --- matrix 3 shapes x 4 edges (live settings edits) ---
+# --- matrix 3 shapes x 4 edges (bar restarted per cell with preset unified) ---
 $shapes = @(
   @{name='original'; mac=$false; float=$false},
   @{name='current';  mac=$true;  float=$false},
@@ -141,8 +147,11 @@ $shapes = @(
 )
 foreach($s in $shapes){
   foreach($edge in @('bottom','top','left','right')){
+    & (Join-Path $pkg 'engines\onyx-bar.exe') --quit 2>$null
+    Start-Sleep -Seconds 1
     Set-Unified $edge $s.mac $s.float $false 'never' 85
-    Start-Sleep -Seconds 3
+    $bar = Start-Process (Join-Path $pkg 'engines\onyx-bar.exe') -PassThru
+    Start-Sleep -Seconds 5
     $wa = WorkArea
     $p = Shot "matrix-$($s.name)-$edge"
     switch($edge){
@@ -155,8 +164,10 @@ foreach($s in $shapes){
     Log "matrix $($s.name)/$edge workarea=$($wa -join ',')"
   }
 }
+& (Join-Path $pkg 'engines\onyx-bar.exe') --quit 2>$null; Start-Sleep -Seconds 1
 Set-Unified 'bottom' $true $false $false 'never' 85
 Start-Sleep -Seconds 3
+$bar = Start-Process (Join-Path $pkg 'engines\onyx-bar.exe') -PassThru; Start-Sleep -Seconds 5
 Shot '02-bar-restored-current-bottom' | Out-Null
 Log "workarea restored: $(WorkArea -join ',')"
 
@@ -170,6 +181,12 @@ $results.steps += "files-start alive=$([bool]$filesProc)"
 $p = Shot '03-settings-dock'
 Crop $p 'crop-settings-dock' ([int]($sw*0.08)) ([int]($sh*0.05)) ([int]($sw*0.84)) ([int]($sh*0.9))
 Windows 'settings' | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'windows-settings.json')
+foreach($i in 1..4){
+  [W]::SetCursorPos([int]($sw*0.72),[int]($sh*0.5)) | Out-Null
+  [W]::mouse_event(0x0800,0,0,[uint32]4294966696,[IntPtr]::Zero)
+  Start-Sleep -Seconds 1
+  Shot "03b-settings-scroll$i" | Out-Null
+}
 
 # --- video: real use + buttons ---
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
