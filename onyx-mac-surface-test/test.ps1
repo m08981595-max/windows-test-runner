@@ -110,6 +110,27 @@ function MinimizePid($targetPid,$label){
   $h = FindWindow $targetPid
   if($h -ne [IntPtr]::Zero){ [void][W]::ShowWindow($h,6); Start-Sleep -Milliseconds 700; Log "minimized $label pid=$targetPid" }
 }
+function MinimizeOthers {
+  # runner's own windows (WindowsTerminal agent log, System Properties) cover
+  # the clean surface; minimize every visible window that is not ours.
+  $script:minned = @()
+  $cb = [W+EnumProc]{ param($h,$l)
+    if([W]::IsWindowVisible($h)){
+      $r = New-Object W+RECT; [void][W]::GetWindowRect($h,[ref]$r)
+      $p2 = 0; [void][W]::GetWindowThreadProcessId($h,[ref]$p2)
+      $proc = (Get-Process -Id $p2 -ErrorAction SilentlyContinue).ProcessName
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][W]::GetWindowText($h,$sb,256)
+      if($proc -notin @('onyx-bar','onyx-files','notepad','explorer') -and ($r.Right-$r.Left) -gt 100 -and ($r.Bottom-$r.Top) -gt 60){
+        [void][W]::ShowWindow($h,6)
+        $script:minned += "$proc/$p2/$($sb.ToString())"
+      }
+    }
+    return $true }
+  [void][W]::EnumWindows($cb,[IntPtr]::Zero)
+  Start-Sleep -Milliseconds 900
+  Log "minimized runner windows: $($script:minned -join ' | ')"
+}
 function Click($x,$y,$wait=900){
   [W]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds 450
   [W]::mouse_event(0x0002,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 90
@@ -370,6 +391,7 @@ if($found){
 
   # ===== clean Mac surface =====
   CalmWallpaper
+  MinimizeOthers
   MinimizePid $files.Id 'files-settings'
   MinimizePid $np.Id 'notepad'
   HideTaskbar
@@ -384,10 +406,14 @@ if($found){
   # ===== ONYX menu + keyboard =====
   $box = MenuClick '06-menu-onyx' 28
   Step 'menu-onyx-open' $(if($box){'VERIFIED_SUCCESS'}else{'FAILED'}) "click 28,15 dropdown box=$(if($box){"$($box.x0),$($box.y0)-$($box.x1),$($box.y1)"}else{'none'})"
-  Key '{RIGHT}' 900
-  $p = Shot '07-menu-keyboard-right'; Crop $p 'crop-menu-keyboard-right' 0 0 $sw 460
   Key '{DOWN}' 800
-  $p = Shot '08-menu-keyboard-down'; Crop $p 'crop-menu-keyboard-down' 0 0 $sw 460
+  $p = Shot '07-menu-keyboard-down'; Crop $p 'crop-menu-keyboard-down' 0 0 $sw 460
+  Key '{RIGHT}' 900
+  $p = Shot '08-menu-keyboard-right'; Crop $p 'crop-menu-keyboard-right' 0 0 $sw 460
+  Key '{RIGHT}' 900
+  $p = Shot '08b-menu-keyboard-right2'; Crop $p 'crop-menu-keyboard-right2' 0 0 $sw 460
+  Key '{LEFT}' 900
+  $p = Shot '08c-menu-keyboard-left'; Crop $p 'crop-menu-keyboard-left' 0 0 $sw 460
   Key '{ESC}' 900
   $p = Shot '09-menu-esc-closed'; Crop $p 'crop-menu-esc-closed' 0 0 $sw 120
   Step 'menu-keyboard-right-down-esc' 'CAPTURED' 'shots 07/08/09; navigation verdict by visual review'
@@ -395,7 +421,8 @@ if($found){
   # ===== external app: Notepad name + Window only =====
   $h = Foreground $np.Id 'notepad'
   if($h -ne [IntPtr]::Zero){ [void][W]::MoveWindow($h,212,180,600,380,$true); Start-Sleep -Milliseconds 900 }
-  Click 400 260 800
+  Click 400 195 1500
+  Click 400 260 2500
   $p = Shot '10-mac-notepad-active'
   Crop $p 'crop-mac-menubar-notepad' 0 0 $sw 44
   $box = $null
@@ -417,6 +444,7 @@ if($found){
   Step 'onyx-files-window-open' $(if($fwProc){'VERIFIED_SUCCESS'}else{'FAILED'}) "pid=$($filesWin.Id) title=$(if($fwProc){$fwProc.MainWindowTitle}else{''})"
   Foreground $filesWin.Id 'files-window' | Out-Null
   Start-Sleep -Seconds 1
+  Click 600 400 2500
   $p = Shot '12-mac-onyx-files-active'
   Crop $p 'crop-mac-menubar-onyx-files' 0 0 $sw 44
   $box = $null; $fileX = 0
@@ -426,6 +454,7 @@ if($found){
     Key '{ESC}' 500
   }
   if($box){
+    Key '{DOWN}' 800
     foreach($i in 1..4){
       Key '{RIGHT}' 900
       $p = Shot "14-menu-files-right$i"; Crop $p "crop-menu-files-right$i" 0 0 $sw 460
@@ -461,8 +490,10 @@ if($found){
   # ===== dock magnify hover =====
   Hover 512 380 800
   $p = Shot '16-dock-before-hover'; Crop $p 'crop-dock-before-hover' 180 ($sh-120) 664 120
-  Hover 512 ($sh-38) 1600
+  Hover 475 ($sh-33) 2000
   $p = Shot '17-dock-magnify-hover'; Crop $p 'crop-dock-magnify-hover' 180 ($sh-140) 664 140
+  Hover 530 ($sh-33) 2000
+  $p = Shot '17b-dock-magnify-hover2'; Crop $p 'crop-dock-magnify-hover2' 180 ($sh-140) 664 140
   Hover 512 380 900
   Step 'dock-magnify-hover' 'CAPTURED' "magnify in unified=$((CfgSnapshot 'magnify').unified_magnify); shots 16/17 verdict by visual review"
 
@@ -473,7 +504,9 @@ if($found){
     Start-Sleep -Seconds 3
     Hover 512 380 2500
     $p = Shot '18-dock-autohide-hidden'; Crop $p 'crop-dock-autohide-hidden' 0 ($sh-120) $sw 120; Crop $p 'crop-menubar-during-autohide' 0 0 $sw 44
-    Hover 512 ($sh-4) 1800
+    foreach($yy in @(560,640,700,735,755,763)){ Hover 512 $yy 450 }
+    Hover 460 763 900
+    Hover 512 763 2200
     $p = Shot '19-dock-autohide-revealed'; Crop $p 'crop-dock-autohide-revealed' 180 ($sh-140) 664 140
     $uniText2 = Get-Content $settingsPath -Raw
     Set-Content $settingsPath ($uniText2 -replace '(?m)^hide_mode = "always"','hide_mode = "never"') -Encoding utf8
@@ -492,6 +525,7 @@ if($found){
   Start-Sleep -Seconds 1
   $snap = SwitchMouse 'windows' '02-back-to-windows'
   NotepadCheck 'after-return-windows' | Out-Null
+  MinimizeOthers
   MinimizePid $files.Id 'files-settings'
   MinimizePid $np.Id 'notepad'
   Click 512 380 900
