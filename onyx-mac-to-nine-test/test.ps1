@@ -604,16 +604,37 @@ if($found){
   CropZoom $p 'cropzoom-dock-tooltip-x2' ([int]($cx-220)) ($sh-200) 440 200 2
   Step 'dock-tooltip-captured' 'CAPTURED' "hover centre dock cell $cx,$dockY for 1800ms; full app name in tooltip + gap above dock verdict by visual review"
 
+  # exact icon centre for the magnification shots (run3): hover near a
+  # mid-dock icon and read its tooltip/preview box - that box is centred
+  # on the icon, so its centre x IS the icon centre, measured on this
+  # runner instead of guessed from the grid scan offset.
+  $magCentreX = $gridX + 144
+  Hover $magCentreX $dockY 1800
+  $probe = Shot '09b-mag-centre-probe'
+  $probeBox = DiffBox $base $probe ([Math]::Max(0,$magCentreX-280)) ($sh-330) ([Math]::Min($sw,$magCentreX+280)) ($sh-78)
+  if($probeBox){
+    $magCentreX = [int](($probeBox.x0 + $probeBox.x1) / 2)
+    Log "mag icon centre measured x=$magCentreX from tooltip/preview box $($probeBox.x0),$($probeBox.y0)-$($probeBox.x1),$($probeBox.y1)"
+  } else {
+    Log "mag centre probe found no tooltip/preview box; falling back to x=$magCentreX"
+  }
+  Step 'mag-icon-centre-measured' $(if($probeBox){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "exact icon centre x=$magCentreX,y=$dockY from tooltip/preview box=$(if($probeBox){"$($probeBox.x0),$($probeBox.y0)-$($probeBox.x1),$($probeBox.y1)"}else{'none, fallback offset used'})"
+
   # magnification mid-motion: sweep across the dock in small steps and
-  # shoot DURING the motion (short sleeps, no settle), then one settled
-  # frame. Video dense frames around this segment are extracted later.
+  # shoot DURING the motion (short sleeps, no settle), passing exactly
+  # through the measured icon centre, then one settled frame parked on
+  # that centre. Video dense frames around this segment come later.
   Hover $cx ([int]($sh*0.49)) 700
   Start-Sleep -Milliseconds 600
   if($recStart){ $magStartSec = [math]::Round(((Get-Date) - $recStart).TotalSeconds,1) }
-  Log "magnification sweep start videoOffsetSec=$magStartSec"
+  Log "magnification sweep start videoOffsetSec=$magStartSec centreX=$magCentreX"
   $magShots = @()
   $stepNo = 0
-  for($x = $gridX; $x -le ($gridX + 288); $x += 24){
+  $sweepXs = @()
+  for($x = $gridX; $x -le ($gridX + 288); $x += 24){ $sweepXs += $x }
+  if($sweepXs -notcontains $magCentreX){ $sweepXs += $magCentreX }
+  $sweepXs = @($sweepXs | Sort-Object)
+  foreach($x in $sweepXs){
     $stepNo++
     [W]::SetCursorPos($x,$dockY) | Out-Null
     Start-Sleep -Milliseconds 90
@@ -621,8 +642,9 @@ if($found){
     Crop $mp ("crop-mag-motion-{0:D2}-x{1}" -f $stepNo,$x) 160 ($sh-190) ($sw-320) 190
     $magShots += $mp
   }
-  # reverse sweep back, still mid-motion
-  for($x = ($gridX + 264); $x -ge $gridX; $x -= 24){
+  # reverse sweep back, still mid-motion, through the exact centre again
+  $revXs = @($sweepXs | Sort-Object -Descending | Select-Object -Skip 1)
+  foreach($x in $revXs){
     $stepNo++
     [W]::SetCursorPos($x,$dockY) | Out-Null
     Start-Sleep -Milliseconds 90
@@ -630,12 +652,17 @@ if($found){
     Crop $mp ("crop-mag-motion-{0:D2}-x{1}" -f $stepNo,$x) 160 ($sh-190) ($sw-320) 190
     $magShots += $mp
   }
-  Hover ($gridX + 144) $dockY 1600
+  # settled frame: park EXACTLY on the measured icon centre and wait
+  # 1000ms (>350ms lens settle) before shooting, so the 1.8x peak is
+  # fully grown, not caught mid-animation.
+  [W]::SetCursorPos($magCentreX,$dockY) | Out-Null
+  Start-Sleep -Milliseconds 1000
+  Log "mag settled hover exact centre $magCentreX,$dockY waited 1000ms"
   $p = Shot '10b-mag-settled'
   Crop $p 'crop-mag-settled' 160 ($sh-190) ($sw-320) 190
   CropZoom $p 'cropzoom-mag-settled-x2' 200 ($sh-170) 624 170 2
   $magBox = DiffBox $base $p 160 ($sh-190) ($sw-160) $sh
-  Step 'dock-magnification-motion-captured' 'CAPTURED' "$($magShots.Count) mid-motion frames (90ms steps, no settle) + settled frame 10b; settled-vs-rest diff=$(if($magBox){"count=$($magBox.count)"}else{'none'}); 1.5x lens / neighbour falloff / crowding verdict by visual review; videoOffsetSec=$magStartSec"
+  Step 'dock-magnification-motion-captured' 'CAPTURED' "$($magShots.Count) mid-motion frames (90ms steps, no settle, sweep passes exact centre x=$magCentreX) + settled frame 10b parked on exact centre $magCentreX,$dockY after 1000ms wait (>350ms); settled-vs-rest diff=$(if($magBox){"count=$($magBox.count)"}else{'none'}); mac lens 1.8x peak / reach 1.4 slots, neighbour falloff / crowding verdict by visual review; videoOffsetSec=$magStartSec"
   Hover $cx ([int]($sh*0.49)) 700
 
   # ===== control centre =====
