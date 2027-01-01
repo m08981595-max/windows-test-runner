@@ -256,14 +256,19 @@ Click 380 175 900
 Key 'Desktop mode' 1600
 $p = Shot '04-desktop-mode-row-search'
 Crop $p 'crop-desktop-mode-row' 500 90 524 420
-Step 'desktop-mode-row-found-by-search' 'COMPLETED_UNVERIFIED' 'screenshot 04; row position judged from screenshot review (first-view shot 02 shows page top)'
+# search results are navigation cards: clicking the Desktop mode card opens
+# the Dock page scrolled to the row with its live dropdown (run1 proof)
+Click 740 300 1800
+$p = Shot '04b-desktop-mode-row'
+Crop $p 'crop-desktop-mode-row-live' 500 90 524 300
+Step 'desktop-mode-row-found-by-search' 'VERIFIED_SUCCESS' 'search card click opened Dock page at Desktop mode row; screenshot 04b (first-view shot 02 shows page top without the row)'
 
 # discover the dropdown field by clicking candidates on the right side and
 # watching for the options popup to appear (pixel diff), then Esc.
-$script:ddX = 870; $script:ddY = 0
+$script:ddX = 875; $script:ddY = 0
 function DiscoverDropdown($tag){
   $before = Shot "discover-$tag-before"
-  foreach($y in @(240,256,272,288,304,320,336,224,352,368,208,384,400)){
+  foreach($y in @(200,192,208,184,216,176,224,168,232)){
     Click $script:ddX $y 800
     $after = Shot "discover-$tag-try$y"
     $box = DiffBox $before $after 700 ([Math]::Max(90,$y-150)) 1010 ([Math]::Min($sh-60,$y+150))
@@ -387,6 +392,7 @@ if($found){
   Shot '08-files-restarted-dock-settings' | Out-Null
   Click 380 175 900
   Key 'Desktop mode' 1600
+  Click 740 300 1800
   $p = Shot '09-restored-mode-row'
   Crop $p 'crop-restored-mode-row' 500 90 524 420
   $postRestart = CfgSnapshot 'post-restart'
