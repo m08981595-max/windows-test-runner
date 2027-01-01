@@ -32,6 +32,7 @@ public class W {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr FindWindow(string cls,string title);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int ht,bool repaint);
   public delegate bool EnumProc(IntPtr h,IntPtr l);
   [StructLayout(LayoutKind.Sequential)] public struct RECT{public int Left,Top,Right,Bottom;}
@@ -303,6 +304,12 @@ function NotepadCheck($tag){
   return $ok
 }
 
+function ForegroundLog($tag){
+  $h=[W]::GetForegroundWindow(); $sb=New-Object System.Text.StringBuilder 256
+  [void][W]::GetWindowText($h,$sb,256); $p2=0; [void][W]::GetWindowThreadProcessId($h,[ref]$p2)
+  $proc=(Get-Process -Id $p2 -ErrorAction SilentlyContinue).ProcessName
+  Log "foreground-now $tag proc=$proc pid=$p2 title=$($sb.ToString())"
+}
 Foreground $files.Id 'files' | Out-Null
 Start-Sleep -Seconds 1
 $p = Shot '04-desktop-mode-row-first-view'
@@ -401,6 +408,7 @@ if($found){
   Start-Sleep -Seconds 3   # active-app rename poll
   Click 512 380 600
   Start-Sleep -Seconds 2
+  ForegroundLog 'clean-surface'
   $p = Shot '05-mac-clean-surface'
   Crop $p 'crop-mac-menubar-clean' 0 0 $sw 44
   Crop $p 'crop-mac-dock-clean' 180 ($sh-120) 664 120
@@ -410,6 +418,7 @@ if($found){
   # ===== ONYX menu + keyboard =====
   $box = MenuClick '06-menu-onyx' 28
   Step 'menu-onyx-open' $(if($box){'VERIFIED_SUCCESS'}else{'FAILED'}) "click 28,15 dropdown box=$(if($box){"$($box.x0),$($box.y0)-$($box.x1),$($box.y1)"}else{'none'})"
+  Hover 512 420 700   # mouse off the title: keyboard walk must not fight hover
   Key '{DOWN}' 800
   $p = Shot '07-menu-keyboard-down'; Crop $p 'crop-menu-keyboard-down' 0 0 $sw 460
   Key '{RIGHT}' 900
@@ -427,6 +436,7 @@ if($found){
   if($h -ne [IntPtr]::Zero){ [void][W]::MoveWindow($h,212,180,600,380,$true); Start-Sleep -Milliseconds 900 }
   Click 400 195 1500
   Click 400 260 2500
+  ForegroundLog 'notepad-active'
   $p = Shot '10-mac-notepad-active'
   Crop $p 'crop-mac-menubar-notepad' 0 0 $sw 44
   $box = $null
@@ -450,6 +460,7 @@ if($found){
   Start-Sleep -Seconds 1
   Click 600 400 2500
   Start-Sleep -Seconds 2
+  ForegroundLog 'onyx-files-active'
   $p = Shot '12-mac-onyx-files-active'
   Crop $p 'crop-mac-menubar-onyx-files' 0 0 $sw 44
   $box = $null; $fileX = 0
@@ -459,6 +470,7 @@ if($found){
     Key '{ESC}' 500
   }
   if($box){
+    Hover 512 520 700   # mouse off the title before Right/Left walk
     Key '{DOWN}' 800
     foreach($i in 1..4){
       Key '{RIGHT}' 900
