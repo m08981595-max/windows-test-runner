@@ -1,4 +1,4 @@
-# ONYX mac-to-nine round: GitHub Windows capture scenario (prepared, NOT run yet).
+# ONYX mac-to-nine ROUND2: GitHub Windows capture (round1 scene + round2 shots 22-31).
 # Adapted from launcher-spotlight-20270101/github-windows/test.ps1 (same
 # helpers / seed profile / mouse switch path / taskbar-hide discipline).
 # Purpose per REVIEW-AR.md "Windows round": named shots, not general ones -
@@ -164,6 +164,12 @@ function Click($x,$y,$wait=900){
   [W]::mouse_event(0x0004,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds $wait
   Log "click $x,$y"
 }
+function RightClick($x,$y,$wait=1000){
+  [W]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds 450
+  [W]::mouse_event(0x0008,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 90
+  [W]::mouse_event(0x0010,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds $wait
+  Log "rightclick $x,$y"
+}
 function Hover($x,$y,$wait=1200){
   [W]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds $wait
   Log "hover $x,$y"
@@ -232,6 +238,16 @@ if(Test-Path $pkg){ Remove-Item $pkg -Recurse -Force }
 Expand-Archive (Join-Path $root 'pkg.zip') $pkg -Force
 if(Test-Path (Join-Path $pkg 'version.txt')){ Log "pkg version: $(Get-Content (Join-Path $pkg 'version.txt') -Raw)" }
 
+
+# --- round2: compose unit tests on real Windows (Wine absent on build box) ---
+$composeExe = Join-Path $pkg 'tests\smooth_compose_test.exe'
+if(Test-Path $composeExe){
+  $cout = & $composeExe 2>&1 | Out-String
+  Set-Content (Join-Path $out 'compose-test-windows.log') $cout -Encoding utf8
+  $cok = $cout -match 'test result: ok'
+  Step 'compose-tests-windows' $(if($cok){'VERIFIED_SUCCESS'}else{'FAILED'}) "exit=$LASTEXITCODE log=compose-test-windows.log tail=$(($cout -split "`n" | Select-Object -Last 3) -join ' | ')"
+} else { Step 'compose-tests-windows' 'BLOCKED' 'compose test exe not in package' }
+
 # --- seed Spotlight test files BEFORE the bar starts (indexing head start) ---
 # Unique token ONYXMACNINE in every name so one query must surface the file
 # shelf and the folder shelf. Primary home is a clearly named test folder
@@ -255,6 +271,13 @@ foreach($seedRoot in $seedRoots){
   Set-Content $f3 'ONYX mac-to-nine Arabic settings search companion test file.' -Encoding utf8
   $seededPaths += @($testDir,$subDir,$f1,$f2,$f3)
 }
+$deskDir = Join-Path $env:USERPROFILE 'Desktop\ONYX-Blue-Test'
+New-Item -ItemType Directory -Force $deskDir | Out-Null
+Set-Content (Join-Path $deskDir 'inside.txt') 'blue folder test' -Encoding utf8
+$trashSeed = Join-Path $env:USERPROFILE 'Desktop\ONYX-Trash-Seed.txt'
+Set-Content $trashSeed 'seeded then recycled by scenario to make trash full' -Encoding utf8
+try { $ws = New-Object -ComObject WScript.Shell; $lnk = $ws.CreateShortcut((Join-Path $env:USERPROFILE 'Desktop\ONYX-Shortcut-Test.lnk')); $lnk.TargetPath = "$env:WINDIR\System32\notepad.exe"; $lnk.Save() } catch { Log "shortcut seed failed: $_" }
+$seededPaths += @($deskDir,$trashSeed)
 $results.seeded_test_paths = $seededPaths
 Step 'seed-spotlight-test-files' 'VERIFIED_SUCCESS' "token=ONYXMACNINE paths=$($seededPaths -join ' ; ')"
 
@@ -275,6 +298,7 @@ $barHome = Join-Path $root 'barhome'; New-Item -ItemType Directory -Force $barHo
 $env:ONYX_BAR_HOME = $barHome
 Set-Content (Join-Path $barHome 'config.toml') "[general]`nlanguage = `"en`"`nwelcomed = true`n" -Encoding utf8
 Set-Content (Join-Path $prof 'settings.toml') "external_bar = true`ndock_enabled = true`nlanguage = `"en`"`nanimations = `"off`"`ndock_mac_style = true`ndock_floating_style = false`ndock_minimize_flight = false`ndesktop_profile = `"windows`"`n" -Encoding utf8
+Add-Content (Join-Path $prof 'settings.toml') "desktop_show_icons = \"show\"`ndesktop_icon_recycle_bin = \"show\"`nshell_desktop_cover = true" -Encoding utf8
 Step 'seed-profile' 'VERIFIED_SUCCESS' "external_bar=true accent #FFFFFF current shape, floating off, flight off, animations off; store absent before first run=$( -not (Test-Path $storePath))"
 
 function CfgSnapshot($tag){
@@ -773,6 +797,96 @@ if($found){
   Step 'spotlight-ctrl-space-closes-once' $(if(-not $boxClosed){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "650ms hold closed it and it stayed closed 2s later; residual diff vs pre-open=$(if($boxClosed){"count=$($boxClosed.count)"}else{'none'}); double-toggle would have reopened it"
   Click $cx ([int]($sh*0.49)) 700
 
+  # ===== ROUND2: files window traffic lights + Go menu =====
+  Foreground $files.Id 'files-round2' | Out-Null
+  Start-Sleep -Seconds 1
+  $p = Shot '22-round2-files-window-traffic-lights'
+  $fw = FindWindow $files.Id; $fr = New-Object W+RECT
+  if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
+  Crop $p 'crop-round2-traffic-lights' $fr.Left $fr.Top ([Math]::Min(420,$fr.Right-$fr.Left)) 90
+  CropZoom $p 'cropzoom-round2-traffic-lights-x2' $fr.Left $fr.Top ([Math]::Min(320,$fr.Right-$fr.Left)) 70 2
+  Crop $p 'crop-round2-menubar-go' 0 0 $sw 44
+  Step 'round2-files-traffic-lights-captured' 'CAPTURED' "files window rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom) foreground=$(ForegroundLog 'round2-files'); red/yellow/green left + Go in menubar verdict by visual review"
+  $goFound = $false
+  foreach($gx in @(330,360,390,420,300,450,270,480)){
+    $gb = Shot '23-round2-go-before'
+    Click $gx 15 1100
+    $gp = Shot '23-round2-go-menu'
+    $gbox = DiffBox $gb $gp 150 30 750 420
+    if($gbox -and ($gbox.y1-$gbox.y0) -gt 80){ $goFound=$true; Log "go menu candidate x=$gx box $($gbox.x0),$($gbox.y0)-$($gbox.x1),$($gbox.y1)"; Crop $gp 'crop-round2-go-menu' 150 0 600 460; break }
+    Key '{ESC}' 500
+  }
+  Step 'round2-go-menu' $(if($goFound){'CAPTURED'}else{'FAILED'}) "menubar scan for Go popup found=$goFound; Go items verdict by visual review of 23"
+  Key '{ESC}' 600
+  MinimizePid $files.Id 'files-round2'
+  # ===== ROUND2: desktop right, blue folder, no arrows, no Recycle Bin =====
+  Click $cx ([int]($sh*0.49)) 700
+  Hover $cx ([int]($sh*0.49)) 600
+  $p = Shot '24-round2-desktop-right-no-arrows-blue-folder'
+  Crop $p 'crop-round2-desktop-right' ($sw-340) 30 340 ([int]($sh*0.75))
+  Crop $p 'crop-round2-desktop-left' 0 30 300 ([int]($sh*0.75))
+  Step 'round2-desktop-right-captured' 'CAPTURED' 'seeded ONYX-Blue-Test folder + shortcut on Desktop; icons right, blue folder, no arrows, no Recycle Bin verdict by visual review'
+  # ===== ROUND2: trash full + right-click menu =====
+  try {
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($trashSeed,'OnlyErrorDialogs','SendToRecycleBin')
+    Log "recycled trash seed $trashSeed"
+  } catch { Log "recycle seed failed: $_" }
+  Start-Sleep -Seconds 4
+  Hover $cx ([int]($sh*0.49)) 600
+  $p = Shot '25-round2-trash-full-dock'
+  Crop $p 'crop-round2-trash-full' ([int]($sw*0.55)) ($sh-170) ([int]($sw*0.45)) 170
+  CropZoom $p 'cropzoom-round2-trash-x2' ([int]($sw*0.62)) ($sh-130) 380 130 2
+  Step 'round2-trash-full-captured' 'CAPTURED' 'seed sent to Recycle Bin, waited 4s (poll <=60s declared); full trash verdict by visual review'
+  $trashMenu = $false
+  foreach($tx in @(($sw-210),($sw-180),($sw-240),($sw-150))){
+    $tb = Shot '26-round2-trash-menu-before'
+    RightClick $tx $dockY 1100
+    $tp = Shot '26-round2-trash-rightclick-menu'
+    $tbox = DiffBox $tb $tp ([Math]::Max(0,$tx-320)) ($sh-420) $sw ($sh-70)
+    if($tbox -and ($tbox.y1-$tbox.y0) -gt 40){ $trashMenu=$true; Log "trash menu candidate x=$tx box $($tbox.x0),$($tbox.y0)-$($tbox.x1),$($tbox.y1)"; Crop $tp 'crop-round2-trash-menu' ([Math]::Max(0,$tx-360)) ($sh-460) 360 460; break }
+    Key '{ESC}' 500
+  }
+  Step 'round2-trash-rightclick-menu' $(if($trashMenu){'CAPTURED'}else{'FAILED'}) "right-click trash scan found=$trashMenu; Open/Empty verdict by visual review (Empty NOT clicked)"
+  Key '{ESC}' 600; Click $cx ([int]($sh*0.49)) 600
+  # ===== ROUND2: Launcher pages + dots =====
+  Click $gridX $dockY 1700
+  $p = Shot '27-round2-launcher-page1-dots'
+  Crop $p 'crop-round2-launcher-dots' ([int]($cx-260)) ($sh-260) 520 160
+  for($i=0;$i -lt 40;$i++){ Key '{RIGHT}' 120 }
+  Start-Sleep -Milliseconds 900
+  $p = Shot '27b-round2-launcher-later-page-dots'
+  Crop $p 'crop-round2-launcher-dots-later' ([int]($cx-260)) ($sh-260) 520 160
+  Step 'round2-launcher-pages-dots-captured' 'CAPTURED' 'page1 then 40x Right; dots, zero placeholders, names not clipped verdict by visual review'
+  Key '{ESC}' 900
+  # ===== ROUND2: Spotlight Top Hit/preview/calculator Enter copy =====
+  Chord 0x11 0x20 650
+  TypeText 'notepad' 2200
+  $p = Shot '28-round2-spotlight-top-hit-preview'
+  Crop $p 'crop-round2-spotlight-top-hit' 120 0 784 680
+  Step 'round2-spotlight-top-hit-captured' 'CAPTURED' 'query notepad; Top Hit + preview verdict by visual review'
+  Key '{ESC}' 700
+  TypeText '2+2*3' 1800
+  $p = Shot '29-round2-spotlight-calculator'
+  Crop $p 'crop-round2-spotlight-calculator' 120 0 784 560
+  Set-Clipboard -Value 'ONYX-CLIP-BEFORE'
+  Key '{ENTER}' 1500
+  $clip = ''
+  try { $clip = Get-Clipboard -Raw } catch {}
+  $p = Shot '29b-round2-spotlight-calculator-enter-copied'
+  Step 'round2-spotlight-calculator-enter-copy' $(if($clip.Trim() -eq '8'){'VERIFIED_SUCCESS'}else{'FAILED'}) "query 2+2*3 Enter; clipboard='$($clip.Trim())' expected 8 (SurfaceAction::Copy)"
+  # ===== ROUND2: Mission Control Win+Tab =====
+  Foreground $np.Id 'notepad-mc' | Out-Null
+  $mcb = Shot '30-round2-mission-control-before'
+  Chord 0x5B 0x09 500
+  Start-Sleep -Seconds 1
+  $p = Shot '30-round2-mission-control'
+  $mcbox = DiffBox $mcb $p 0 30 $sw ($sh-80)
+  Step 'round2-mission-control' $(if($mcbox){'CAPTURED'}else{'FAILED'}) "Win+Tab diff=$(if($mcbox){"count=$($mcbox.count) box $($mcbox.x0),$($mcbox.y0)-$($mcbox.x1),$($mcbox.y1)"}else{'none'}); spaces strip + cards verdict by visual review"
+  Key '{ESC}' 900
+  Click $cx ([int]($sh*0.49)) 600
+  MinimizePid $np.Id 'notepad-mc'
+
   # ===== side dock in mac mode over the colour test wallpaper =====
   MinimizePid $files.Id 'files-settings'
   MinimizePid $np.Id 'notepad'
@@ -821,6 +935,22 @@ if($found){
   Crop $p 'crop-windows-container-clean' 0 ($sh-140) $sw 140
   Crop $p 'crop-windows-top-no-menubar' 0 0 $sw 60
   Log "workarea windows return: $(WorkArea -join ',')"
+
+  # ===== ROUND2 DPI attempt (declared; runner may need logoff) =====
+  foreach($dpiPair in @(@(100,96),@(125,120),@(150,144))){
+    $pct=$dpiPair[0]; $logpx=$dpiPair[1]
+    try {
+      Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name LogPixels -Value $logpx
+      Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name Win8DpiScaling -Value 1
+    } catch { Log "dpi registry set failed: $_" }
+    Start-Sleep -Seconds 2
+    $p = Shot "31-round2-dpi-$pct"
+    Crop $p "crop-round2-dpi-$pct-dock" 160 ($sh-170) ($sw-320) 170
+    $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+    $dpiNow = [int]$g.DpiX; $g.Dispose()
+    Step "round2-dpi-$pct" $(if($dpiNow -eq $logpx){'CAPTURED'}else{'BLOCKED'}) "LogPixels=$logpx effective DpiX=$dpiNow; unchanged means runner needs logoff - declared not claimed"
+  }
+  try { Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name LogPixels -Value 96 } catch {}
 
   ShowTaskbar
 } else {
