@@ -1,5 +1,7 @@
-# ONYX Desktop slice-3 (Mac surface) RUN3 focused re-proof on GitHub Windows runner.
-# Four run2 defects: active-app rename, Right/Left menu walk, dock magnify, autohide reveal.
+# ONYX Desktop slice-3 (Mac surface) RUN4: last defect only.
+# Literal run3 failing scenario: click File title, cursor STAYS on it,
+# Right x4, Left, Esc (cursor logged each step). Then Down and real-movement
+# hover-switch checks. Short round.
 # Real Windows Server, Explorer beside the bar, no shell replacement.
 # Windows Mode -> macOS Mode by real mouse in Settings, clean Mac surface
 # (settings/notepad minimized, solid wallpaper, Windows taskbar window hidden
@@ -21,6 +23,8 @@ Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public class W {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT{public int X,Y;}
   [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint dx,uint dy,uint d,IntPtr e);
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a,uint p,ref RECT r,uint f);
   [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern bool SystemParametersInfo(uint a,uint p,string v,uint f);
@@ -142,6 +146,10 @@ function Click($x,$y,$wait=900){
 function Hover($x,$y,$wait=1200){
   [W]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds $wait
   Log "hover $x,$y"
+}
+function CursorLog($tag){
+  $pt = New-Object W+POINT; [void][W]::GetCursorPos([ref]$pt)
+  Log "cursor $tag $($pt.X),$($pt.Y)"
 }
 function Key($k,$wait=700){ [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $wait; Log "key $k" }
 function DiffBox($beforePath,$afterPath,$x0,$y0,$x1,$y1){
@@ -415,40 +423,6 @@ if($found){
   Step 'mac-clean-surface-captured' 'CAPTURED' 'full shot 05, settings/notepad minimized, solid wallpaper, Windows taskbar hidden in-session; menu bar + floating dock verdict by visual review'
   Log "workarea mac: $(WorkArea -join ',')"
 
-  # ===== ONYX menu + keyboard =====
-  $box = MenuClick '06-menu-onyx' 28
-  Step 'menu-onyx-open' $(if($box){'VERIFIED_SUCCESS'}else{'FAILED'}) "click 28,15 dropdown box=$(if($box){"$($box.x0),$($box.y0)-$($box.x1),$($box.y1)"}else{'none'})"
-  Hover 512 420 700   # mouse off the title: keyboard walk must not fight hover
-  Key '{DOWN}' 800
-  $p = Shot '07-menu-keyboard-down'; Crop $p 'crop-menu-keyboard-down' 0 0 $sw 460
-  Key '{RIGHT}' 900
-  $p = Shot '08-menu-keyboard-right'; Crop $p 'crop-menu-keyboard-right' 0 0 $sw 460
-  Key '{RIGHT}' 900
-  $p = Shot '08b-menu-keyboard-right2'; Crop $p 'crop-menu-keyboard-right2' 0 0 $sw 460
-  Key '{LEFT}' 900
-  $p = Shot '08c-menu-keyboard-left'; Crop $p 'crop-menu-keyboard-left' 0 0 $sw 460
-  Key '{ESC}' 900
-  $p = Shot '09-menu-esc-closed'; Crop $p 'crop-menu-esc-closed' 0 0 $sw 120
-  Step 'menu-keyboard-right-down-esc' 'CAPTURED' 'shots 07/08/09; navigation verdict by visual review'
-
-  # ===== external app: Notepad name + Window only =====
-  $h = Foreground $np.Id 'notepad'
-  if($h -ne [IntPtr]::Zero){ [void][W]::MoveWindow($h,212,180,600,380,$true); Start-Sleep -Milliseconds 900 }
-  Click 400 195 1500
-  Click 400 260 2500
-  ForegroundLog 'notepad-active'
-  $p = Shot '10-mac-notepad-active'
-  Crop $p 'crop-mac-menubar-notepad' 0 0 $sw 44
-  $box = $null
-  foreach($x in @(135,150,120,165,105,180)){
-    $box = MenuClick "11-menu-notepad-window-x$x" $x
-    if($box){ Step 'menu-notepad-window-open' 'VERIFIED_SUCCESS' "click $x,15 dropdown $($box.x0),$($box.y0)-$($box.x1),$($box.y1); title set verdict (name+Window only) by visual review of crop-mac-menubar-notepad"; break }
-    Key '{ESC}' 500
-  }
-  if(-not $box){ Step 'menu-notepad-window-open' 'FAILED' 'no scanned x opened a dropdown' }
-  Key '{ESC}' 800
-  MinimizePid $np.Id 'notepad'
-
   # ===== ONYX Files app menus =====
   $testDir = Join-Path $root 'test-folder'; New-Item -ItemType Directory -Force $testDir | Out-Null
   Set-Content (Join-Path $testDir 'hello.txt') 'ONYX Mac surface test file'
@@ -470,73 +444,46 @@ if($found){
     Key '{ESC}' 500
   }
   if($box){
-    Hover 512 520 700   # mouse off the title before Right/Left walk
-    Key '{DOWN}' 800
+    # RUN4 literal run3 scenario: cursor stays resting on the clicked
+    # File title ($fileX,15) - no Hover away, no Down first.
+    CursorLog 'files-open-cursor-on-title'
     foreach($i in 1..4){
       Key '{RIGHT}' 900
+      CursorLog "files-right$i"
       $p = Shot "14-menu-files-right$i"; Crop $p "crop-menu-files-right$i" 0 0 $sw 460
     }
     Key '{LEFT}' 900
+    CursorLog 'files-left'
     $p = Shot '14b-menu-files-left'; Crop $p 'crop-menu-files-left' 0 0 $sw 460
-    Step 'menu-onyx-files-keyboard-walk' 'CAPTURED' 'first title then Right x4 then Left shots 13/14-*/14b; File/Edit/View/Window/Help walk verdict by visual review'
+    Step 'menu-onyx-files-keyboard-walk-still-cursor' 'CAPTURED' "clicked File at $fileX,15, cursor left resting there, Right x4 then Left, cursor logged each step; File->Edit->View->Window->Help then Window verdict by visual review"
     Key '{ESC}' 800
+    CursorLog 'files-esc'
     $p = Shot '14c-menu-files-esc-closed'; Crop $p 'crop-menu-files-esc-closed' 0 0 $sw 160
+    # Down still works with the cursor resting on the title.
+    $box2 = MenuClick '15-menu-files-reopen-down' $fileX
+    Key '{DOWN}' 800
+    CursorLog 'files-down'
+    $p = Shot '15b-menu-files-down'; Crop $p 'crop-menu-files-down' 0 0 $sw 460
+    Key '{ESC}' 800
+    $p = Shot '15c-menu-files-down-esc-closed'; Crop $p 'crop-menu-files-down-esc-closed' 0 0 $sw 160
+    Step 'menu-files-down-still-cursor' 'CAPTURED' 'reopened File, Down highlights first row, Esc closes; verdict by visual review'
+    # Hover switch on REAL movement still works.
+    $box3 = MenuClick '16-menu-files-reopen-hover' $fileX
+    Hover ($fileX+18) 15 500
+    Hover ($fileX+30) 15 500
+    Hover ($fileX+40) 15 1200
+    CursorLog 'files-hover-moved'
+    $p = Shot '16b-menu-files-hover-switch'; Crop $p 'crop-menu-files-hover-switch' 0 0 $sw 460
+    Key '{ESC}' 800
+    $p = Shot '16c-menu-files-hover-esc-closed'; Crop $p 'crop-menu-files-hover-esc-closed' 0 0 $sw 160
+    Step 'menu-files-hover-switch-real-move' 'CAPTURED' "reopened File then real pointer movement to $($fileX+40),15; title must switch by hover; verdict by visual review"
   } else { Step 'menu-onyx-files-first-open' 'FAILED' 'no scanned x opened a dropdown' }
   MinimizePid $filesWin.Id 'files-window'
   Click 512 380 900
 
-  # ===== dock magnify hover =====
-  MinimizePid $filesWin.Id 'files-window'
-  Click 512 380 900
-  Start-Sleep -Seconds 2
-  Hover 512 380 800
-  $p = Shot '16-dock-before-hover'; Crop $p 'crop-dock-before-hover' 180 ($sh-140) 664 140
-  foreach($pt in @(@(500,600),@(480,660),@(465,700),@(455,725))){ Hover $pt[0] $pt[1] 350 }
-  Hover 455 ($sh-33) 2500
-  $p = Shot '17-dock-magnify-hover'; Crop $p 'crop-dock-magnify-hover' 180 ($sh-140) 664 140
-  foreach($pt in @(@(475,735),@(490,735))){ Hover $pt[0] $pt[1] 500 }
-  Hover 505 ($sh-33) 2500
-  $p = Shot '17b-dock-magnify-hover2'; Crop $p 'crop-dock-magnify-hover2' 180 ($sh-140) 664 140
-  Hover 512 380 900
-  Step 'dock-magnify-hover' 'CAPTURED' "magnify in unified=$((CfgSnapshot 'magnify').unified_magnify); gradual hover to icon centres 455/505,735; shots 16 before vs 17/17b during, verdict by visual review"
-
-  # ===== dock optional autohide (menu bar must stay) =====
-  $uniText = Get-Content $settingsPath -Raw
-  if($uniText -match '(?m)^hide_mode = "never"'){
-    Set-Content $settingsPath ($uniText -replace '(?m)^hide_mode = "never"','hide_mode = "always"') -Encoding utf8
-    Start-Sleep -Seconds 3
-    Hover 512 380 2500
-    $p = Shot '18-dock-autohide-hidden'; Crop $p 'crop-dock-autohide-hidden' 0 ($sh-120) $sw 120; Crop $p 'crop-menubar-during-autohide' 0 0 $sw 44
-    foreach($yy in @(560,640,700,735,755,763,767)){ Hover 512 $yy 450 }
-    Hover 460 767 900
-    Hover 512 767 3000
-    $p = Shot '19-dock-autohide-revealed'; Crop $p 'crop-dock-autohide-revealed' 180 ($sh-140) 664 140; Crop $p 'crop-menubar-during-reveal' 0 0 $sw 44
-    $uniText2 = Get-Content $settingsPath -Raw
-    Set-Content $settingsPath ($uniText2 -replace '(?m)^hide_mode = "always"','hide_mode = "never"') -Encoding utf8
-    Start-Sleep -Seconds 3
-    Hover 512 380 900
-    $p = Shot '20-dock-autohide-restored-never'; Crop $p 'crop-dock-autohide-restored' 180 ($sh-120) 664 120
-    Step 'dock-autohide-optional' 'CAPTURED' 'hide_mode always via unified file (live), shots 18 hidden / 19 revealed on bottom hover / 20 restored never; verdict by visual review'
-  } else {
-    Step 'dock-autohide-optional' 'BLOCKED' "hide_mode=never not found in unified (value=$((CfgSnapshot 'hide').unified_hide_mode))"
-  }
   NotepadCheck 'after-mac-phase' | Out-Null
 
-  # ===== return to Windows =====
   ShowTaskbar
-  Foreground $files.Id 'files' | Out-Null
-  Start-Sleep -Seconds 1
-  $snap = SwitchMouse 'windows' '02-back-to-windows'
-  NotepadCheck 'after-return-windows' | Out-Null
-  MinimizeOthers
-  MinimizePid $files.Id 'files-settings'
-  MinimizePid $np.Id 'notepad'
-  Click 512 380 900
-  $p = Shot '21-windows-clean-surface'
-  Crop $p 'crop-windows-top-no-menubar' 0 0 $sw 60
-  Crop $p 'crop-windows-container-clean' 0 ($sh-120) $sw 120
-  Step 'windows-clean-surface-captured' 'CAPTURED' 'shot 21; menu bar gone + full-width container verdict by visual review'
-  Log "workarea windows: $(WorkArea -join ',')"
 
 } else {
   Step 'profile-switches' 'BLOCKED' 'Desktop mode dropdown not discovered'
