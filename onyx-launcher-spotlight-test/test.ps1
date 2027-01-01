@@ -181,6 +181,13 @@ function ForegroundLog($tag){
   return $proc
 }
 
+function SamplePixels($tag,$path){
+  $bmp = New-Object System.Drawing.Bitmap $path
+  $pts = @(@(448,15),@(576,15),@(512,735),@(700,180))
+  $vals = foreach($pt in $pts){ $c=$bmp.GetPixel($pt[0],$pt[1]); "$($pt[0]),$($pt[1])=rgb($($c.R),$($c.G),$($c.B))" }
+  $bmp.Dispose()
+  Log "pixels $tag $($vals -join ' ')"
+}
 # --- reassemble package parts ---
 $zipPath = Join-Path $root 'pkg.zip'
 if(-not (Test-Path $zipPath)){
@@ -287,6 +294,12 @@ if($ffmpeg){
   Start-Sleep -Seconds 2
 } else { Step 'video-recording' 'BLOCKED' 'no ffmpeg on runner and choco install failed' }
 
+try {
+  $pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+  $before = (Get-ItemProperty $pers -Name EnableTransparency -ErrorAction SilentlyContinue).EnableTransparency
+  Set-ItemProperty $pers -Name EnableTransparency -Value 1
+  Log "EnableTransparency before=$before set to 1 (glass needs Windows transparency on)"
+} catch { Log "EnableTransparency set failed: $_" }
 Log "workarea before: $(WorkArea -join ',')"
 Click 937 47 1200
 Shot '00-desktop-before' | Out-Null
@@ -517,7 +530,7 @@ if($found){
   # ===== Spotlight: Ctrl+Space, English, Enter; Arabic, Esc =====
   Hover 512 380 600
   $before = Shot '10-spotlight-before'
-  Chord 0x11 0x20 350
+  Chord 0x11 0x20 650
   $p = Shot '10-spotlight-ctrl-space'
   Crop $p 'crop-spotlight-ctrl-space' 120 0 784 560
   $box = DiffBox $before $p 120 32 904 600
@@ -545,8 +558,10 @@ if($found){
   foreach($extra in $npAfter){ if($extra -ne $np.Id){ MinimizePid $extra 'notepad-extra' } }
   Click 512 380 700
   # Arabic search (paste, since the runner keyboard layout is English)
-  Chord 0x11 0x20 350
+  Chord 0x11 0x20 650
   Start-Sleep -Milliseconds 600
+  $p = Shot '12-spotlight-reopened-long-hold'
+  Crop $p 'crop-spotlight-reopened-long-hold' 120 0 784 560
   PasteText 'إعدادات' 1800
   $p = Shot '12-spotlight-search-arabic'
   Crop $p 'crop-spotlight-search-arabic' 120 0 784 640
@@ -570,11 +585,14 @@ if($found){
   Click 512 380 800
   Hover 512 380 600
   $p = Shot '13-solid-colour-wallpaper'
+  SamplePixels 'solid-wallpaper' $p
   Crop $p 'crop-solid-menubar-colour' 0 0 $sw 44
   Crop $p 'crop-solid-dock-colour' 200 ($sh-120) 624 120
   SetMaterial 'glass'
   Hover 512 380 600
+  Start-Sleep -Seconds 2
   $p = Shot '14-glass-colour-wallpaper'
+  SamplePixels 'glass-wallpaper' $p
   Crop $p 'crop-glass-menubar-colour' 0 0 $sw 44
   Crop $p 'crop-glass-dock-colour' 200 ($sh-120) 624 120
   Step 'glass-wallpaper-captured' 'CAPTURED' 'material=solid (13) vs glass (14) over colour checker wallpaper; transparency verdict by visual review'
@@ -583,7 +601,7 @@ if($found){
   @'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $f = New-Object System.Windows.Forms.Form
-$f.FormBorderStyle = 'None'; $f.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$f.FormBorderStyle = 'None'; $f.Bounds = New-Object System.Drawing.Rectangle 0,34,1024,656
 $f.TopMost = $false; $f.ShowInTaskbar = $false; $f.Text = 'ONYX glass backdrop'
 $f.Add_Paint({ param($s,$e)
   $cols = @([System.Drawing.Color]::Magenta,[System.Drawing.Color]::Cyan,[System.Drawing.Color]::Yellow,[System.Drawing.Color]::Lime,[System.Drawing.Color]::Orange,[System.Drawing.Color]::DeepSkyBlue)
@@ -597,14 +615,16 @@ $f.Add_Paint({ param($s,$e)
   $backdrop = Start-Process powershell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$backdropPs) -PassThru
   Start-Sleep -Seconds 3
   Hover 512 380 600
+  Start-Sleep -Seconds 2
   $p = Shot '15-glass-backdrop'
+  SamplePixels 'glass-backdrop' $p
   Crop $p 'crop-glass-menubar-backdrop' 0 0 $sw 44
   Crop $p 'crop-glass-dock-backdrop' 200 ($sh-120) 624 120
   Click $gridX 735 1600
   $p = Shot '15b-glass-launcher'
   Crop $p 'crop-glass-launcher' 0 60 $sw 640
   Key '{ESC}' 900
-  Chord 0x11 0x20 350
+  Chord 0x11 0x20 650
   TypeText 'notepad' 2000
   $p = Shot '15c-glass-spotlight'
   Crop $p 'crop-glass-spotlight' 120 0 784 640
@@ -613,14 +633,16 @@ $f.Add_Paint({ param($s,$e)
   # solid comparison over the same backdrop
   SetMaterial 'solid'
   Hover 512 380 600
+  Start-Sleep -Seconds 2
   $p = Shot '16-solid-backdrop'
+  SamplePixels 'solid-backdrop' $p
   Crop $p 'crop-solid-menubar-backdrop' 0 0 $sw 44
   Crop $p 'crop-solid-dock-backdrop' 200 ($sh-120) 624 120
   Click $gridX 735 1600
   $p = Shot '16b-solid-launcher'
   Crop $p 'crop-solid-launcher' 0 60 $sw 640
   Key '{ESC}' 900
-  Chord 0x11 0x20 350
+  Chord 0x11 0x20 650
   TypeText 'notepad' 2000
   $p = Shot '16c-solid-spotlight'
   Crop $p 'crop-solid-spotlight' 120 0 784 640
@@ -654,9 +676,29 @@ $f.Add_Paint({ param($s,$e)
   # ===== side dock in mac mode (R1 side, no text clip) =====
   SetEdge 'right'
   Hover 512 380 600
+  Start-Sleep -Seconds 3
   $p = Shot '17-mac-side-dock-right'
   Crop $p 'crop-mac-side-dock-right' ($sw-140) 0 140 $sh
-  Step 'mac-side-dock-captured' 'CAPTURED' 'mac dock on right edge; grid lead + icons + divider verdict by visual review'
+  Step 'mac-side-dock-captured' 'CAPTURED' 'mac dock on right edge after settle; grid lead + icons + divider verdict by visual review'
+  $sideBase = Shot '17c-side-dock-base'
+  $leadY = 0
+  foreach($y in 180..320 | Where-Object { $_ % 8 -eq 4 }){
+    Hover 985 $y 750
+    $ss = Shot "17c-side-scan-y$y"
+    $b = DiffBox $sideBase $ss 760 ([Math]::Max(0,$y-70)) 945 ([Math]::Min($sh,$y+70))
+    if($b){ Log "side dock scan y=$y tooltip-ish diff $($b.x0),$($b.y0)-$($b.x1),$($b.y1) count=$($b.count)"; $leadY = $y; break }
+    Log "side dock scan y=$y no tooltip diff"
+  }
+  Step 'side-dock-lead-found' $(if($leadY -gt 0){'VERIFIED_SUCCESS'}else{'FAILED'}) "topmost side-dock cell with tooltip at 985,$leadY"
+  if($leadY -gt 0){
+    Hover 512 380 600
+    Click 985 $leadY 1600
+    $p = Shot '17d-side-dock-launcher-open'
+    Crop $p 'crop-side-dock-launcher-open' 0 60 $sw 640
+    Step 'side-dock-launcher-captured' 'CAPTURED' 'clicked side-dock lead cell; Launcher open verdict by visual review'
+    Key '{ESC}' 900
+    Click 512 380 700
+  }
   SetEdge 'bottom'
   Hover 512 380 600
   $p = Shot '17b-mac-dock-bottom-restored'
@@ -679,6 +721,7 @@ $f.Add_Paint({ param($s,$e)
   # windows side bar: vertical text must not clip (R1)
   SetEdge 'right'
   Hover 512 380 600
+  Start-Sleep -Seconds 3
   $p = Shot '19-windows-side-bar-right'
   Crop $p 'crop-windows-side-bar-right' ($sw-180) 0 180 $sh
   Step 'windows-side-bar-captured' 'CAPTURED' 'windows container on right edge; stacked date/time/speed/bell text, no clip verdict by visual review'
