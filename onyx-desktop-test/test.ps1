@@ -113,19 +113,20 @@ Get-Process WindowsTerminal,SystemPropertiesPerformance -ErrorAction SilentlyCon
 
 function Set-Unified($edge,$mac,$float,$flight,$hide,$scale){
   $t = Get-Content $settingsPath -Raw
-  $t = $t -replace '(?m)^edge = ".*"$', "edge = `"$edge`""
+  $t = $t -replace '(?m)^edge = "[^"]*".*$', "edge = `"$edge`""
   $t = $t -replace '(?m)^dock_mac_style = .*$', "dock_mac_style = $($mac.ToString().ToLower())"
   $t = $t -replace '(?m)^dock_floating_style = .*$', "dock_floating_style = $($float.ToString().ToLower())"
   $t = $t -replace '(?m)^dock_minimize_flight = .*$', "dock_minimize_flight = $($flight.ToString().ToLower())"
   $t = $t -replace '(?m)^minimize_flight = .*$', "minimize_flight = $($flight.ToString().ToLower())"
-  if($hide){ $t = $t -replace '(?m)^hide_mode = ".*"$', "hide_mode = `"$hide`"" }
+  if($hide){ $t = $t -replace '(?m)^hide_mode = "[^"]*".*$', "hide_mode = `"$hide`"" }
   if($scale){ $t = $t -replace '(?m)^ui_scale = .*$', "ui_scale = $scale" }
   Set-Content $settingsPath $t -Encoding utf8
-  Log "unified edge=$edge mac=$mac float=$float flight=$flight hide=$hide scale=$scale"
+  Log "unified edge=$edge mac=$mac float=$float flight=$flight hide=$hide scale=$scale fileEdge=" + ((Get-Content $settingsPath | Select-String "^edge =").Line)
 }
 
 $results = [ordered]@{ screen=@($sw,$sh); os=[System.Environment]::OSVersion.VersionString; matrix=@(); steps=@() }
 Log "workarea before: $(WorkArea -join ',')"
+Click 937 47 1200
 Shot '00-desktop-before' | Out-Null
 
 # --- start bar ---
@@ -188,6 +189,26 @@ foreach($i in 1..4){
   Shot "03b-settings-scroll$i" | Out-Null
 }
 
+# --- real clicks inside Dock settings UI ---
+# scroll back up to Dock position cards (2 wheels up from scroll4 -> scroll2 view)
+[W]::SetCursorPos([int]($sw*0.72),[int]($sh*0.5)) | Out-Null
+[W]::mouse_event(0x0800,0,0,1200,[IntPtr]::Zero); Start-Sleep -Seconds 1
+Shot '03c-settings-position-cards' | Out-Null
+Click 650 400 4000
+Shot '03d-settings-click-left-edge' | Out-Null
+Log "workarea after UI left: $(WorkArea -join ',')"
+Click 650 245 4000
+Shot '03e-settings-click-bottom-edge' | Out-Null
+Log "workarea after UI bottom: $(WorkArea -join ',')"
+Click 330 605 2500
+Shot '03f-settings-dock-look' | Out-Null
+foreach($i in 1..3){
+  [W]::SetCursorPos([int]($sw*0.72),[int]($sh*0.5)) | Out-Null
+  [W]::mouse_event(0x0800,0,0,[uint32]4294966696,[IntPtr]::Zero)
+  Start-Sleep -Seconds 1
+  Shot "03g-dock-look-scroll$i" | Out-Null
+}
+
 # --- video: real use + buttons ---
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if(-not $ffmpeg){
@@ -221,7 +242,8 @@ Set-Unified 'left' $false $true $false 'never' 85; Start-Sleep -Seconds 3
 Shot '07-video-floating-left' | Out-Null
 Set-Unified 'bottom' $true $false $false 'never' 110; Start-Sleep -Seconds 3
 Shot '08-video-current-scale110' | Out-Null
-Set-Unified 'bottom' $true $false $false 'always' 85; Start-Sleep -Seconds 4
+Set-Unified 'bottom' $true $false $false 'always' 85
+[W]::SetCursorPos(512,300) | Out-Null; Start-Sleep -Seconds 5
 Shot '09-video-autohide-always' | Out-Null
 [W]::SetCursorPos([int]($sw/2),($sh-2)) | Out-Null; Start-Sleep -Seconds 2
 Shot '10-video-autohide-reveal' | Out-Null
@@ -265,6 +287,7 @@ if(Test-Path $video){ Log "video bytes=$((Get-Item $video).Length)" } else { Log
 $results.workarea_final = WorkArea
 $results | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $out 'results.json')
 Copy-Item $settingsPath (Join-Path $out 'settings-final.toml') -ErrorAction SilentlyContinue
+if(Test-Path (Join-Path $barHome 'config.toml')){ Copy-Item (Join-Path $barHome 'config.toml') (Join-Path $out 'bar-config-final.toml') -Force }
 Get-ChildItem $cfg,$prof -Recurse -File -ErrorAction SilentlyContinue |
   Select-Object FullName,Length | ConvertTo-Json | Set-Content (Join-Path $out 'config-files.json')
 Log 'done'
