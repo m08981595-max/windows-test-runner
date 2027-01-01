@@ -1,0 +1,23 @@
+name: ONYX Launcher Spotlight test (GitHub Windows)
+on:
+  push:
+    paths:
+      - 'onyx-launcher-spotlight-test/**'
+      - '.github/workflows/onyx-launcher-spotlight-test.yml'
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ONYX Launcher Spotlight test (screenshots + video)
+        shell: pwsh
+        run: ./onyx-launcher-spotlight-test/test.ps1
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-launcher-spotlight-evidence
+          path: onyx-launcher-spotlight-test/out
+          if-no-files-found: warn
