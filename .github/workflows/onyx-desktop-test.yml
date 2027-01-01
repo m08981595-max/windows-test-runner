@@ -1,0 +1,23 @@
+name: ONYX Desktop slice-1 test (GitHub Windows)
+on:
+  push:
+    paths:
+      - 'onyx-desktop-test/**'
+      - '.github/workflows/onyx-desktop-test.yml'
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ONYX Desktop test (screenshots + video)
+        shell: pwsh
+        run: ./onyx-desktop-test/test.ps1
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-desktop-evidence
+          path: onyx-desktop-test/out
+          if-no-files-found: warn
