@@ -1,0 +1,23 @@
+name: ONYX Mac surface test (GitHub Windows)
+on:
+  push:
+    paths:
+      - 'onyx-mac-surface-test/**'
+      - '.github/workflows/onyx-mac-surface-test.yml'
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ONYX Mac surface test (screenshots + video)
+        shell: pwsh
+        run: ./onyx-mac-surface-test/test.ps1
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-mac-surface-evidence
+          path: onyx-mac-surface-test/out
+          if-no-files-found: warn
