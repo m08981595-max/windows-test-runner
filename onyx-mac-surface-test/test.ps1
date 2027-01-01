@@ -1,4 +1,5 @@
-# ONYX Desktop slice-3 (Mac surface) test on GitHub Windows runner.
+# ONYX Desktop slice-3 (Mac surface) RUN3 focused re-proof on GitHub Windows runner.
+# Four run2 defects: active-app rename, Right/Left menu walk, dock magnify, autohide reveal.
 # Real Windows Server, Explorer beside the bar, no shell replacement.
 # Windows Mode -> macOS Mode by real mouse in Settings, clean Mac surface
 # (settings/notepad minimized, solid wallpaper, Windows taskbar window hidden
@@ -397,6 +398,9 @@ if($found){
   HideTaskbar
   Click 512 380 1000   # desktop: no active app
   Hover 512 380 800
+  Start-Sleep -Seconds 3   # active-app rename poll
+  Click 512 380 600
+  Start-Sleep -Seconds 2
   $p = Shot '05-mac-clean-surface'
   Crop $p 'crop-mac-menubar-clean' 0 0 $sw 44
   Crop $p 'crop-mac-dock-clean' 180 ($sh-120) 664 120
@@ -426,7 +430,7 @@ if($found){
   $p = Shot '10-mac-notepad-active'
   Crop $p 'crop-mac-menubar-notepad' 0 0 $sw 44
   $box = $null
-  foreach($x in @(150,170,135,190,120,210)){
+  foreach($x in @(135,150,120,165,105,180)){
     $box = MenuClick "11-menu-notepad-window-x$x" $x
     if($box){ Step 'menu-notepad-window-open' 'VERIFIED_SUCCESS' "click $x,15 dropdown $($box.x0),$($box.y0)-$($box.x1),$($box.y1); title set verdict (name+Window only) by visual review of crop-mac-menubar-notepad"; break }
     Key '{ESC}' 500
@@ -445,10 +449,11 @@ if($found){
   Foreground $filesWin.Id 'files-window' | Out-Null
   Start-Sleep -Seconds 1
   Click 600 400 2500
+  Start-Sleep -Seconds 2
   $p = Shot '12-mac-onyx-files-active'
   Crop $p 'crop-mac-menubar-onyx-files' 0 0 $sw 44
   $box = $null; $fileX = 0
-  foreach($x in @(150,170,135,190,120,210,230)){
+  foreach($x in @(165,155,175,145,185,135,195)){
     $box = MenuClick "13-menu-files-first-x$x" $x
     if($box){ $fileX = $x; Step 'menu-onyx-files-first-open' 'VERIFIED_SUCCESS' "click $x,15 dropdown $($box.x0),$($box.y0)-$($box.x1),$($box.y1)"; break }
     Key '{ESC}' 500
@@ -459,43 +464,29 @@ if($found){
       Key '{RIGHT}' 900
       $p = Shot "14-menu-files-right$i"; Crop $p "crop-menu-files-right$i" 0 0 $sw 460
     }
-    Step 'menu-onyx-files-keyboard-walk' 'CAPTURED' 'File then Right x4 shots 13/14-*; File/Edit/View/Window/Help verdict by visual review'
+    Key '{LEFT}' 900
+    $p = Shot '14b-menu-files-left'; Crop $p 'crop-menu-files-left' 0 0 $sw 460
+    Step 'menu-onyx-files-keyboard-walk' 'CAPTURED' 'first title then Right x4 then Left shots 13/14-*/14b; File/Edit/View/Window/Help walk verdict by visual review'
     Key '{ESC}' 800
+    $p = Shot '14c-menu-files-esc-closed'; Crop $p 'crop-menu-files-esc-closed' 0 0 $sw 160
   } else { Step 'menu-onyx-files-first-open' 'FAILED' 'no scanned x opened a dropdown' }
   MinimizePid $filesWin.Id 'files-window'
   Click 512 380 900
 
-  # ===== right cluster: clock/calendar, notifications, control centre =====
-  $p = Shot '15-mac-right-cluster-base'
-  Crop $p 'crop-mac-menubar-right' 560 0 464 44
-  $opened = @()
-  foreach($x in @(985,960,930,905,880,855,830,805,780,755,730,705,680)){
-    $before = Shot "right-x$x-before"
-    Click $x 15 1200
-    $after = Shot "right-x$x"
-    Crop $after "crop-right-x$x" 380 0 644 560
-    $box = DiffBox $before $after 300 32 $sw 620
-    if($box){
-      $opened += $x
-      Log "right x=$x panel box $($box.x0),$($box.y0)-$($box.x1),$($box.y1)"
-      Key '{ESC}' 800
-      Click 512 380 800
-    } else {
-      Log "right x=$x no panel diff"
-      Key '{ESC}' 400
-    }
-  }
-  Step 'right-cluster-scan' $(if($opened.Count -ge 3){'VERIFIED_SUCCESS'}else{'FAILED'}) "panels opened at x=$($opened -join ','); which is clock/calendar vs notifications vs control centre by visual review of crop-right-x*"
-
   # ===== dock magnify hover =====
+  MinimizePid $filesWin.Id 'files-window'
+  Click 512 380 900
+  Start-Sleep -Seconds 2
   Hover 512 380 800
-  $p = Shot '16-dock-before-hover'; Crop $p 'crop-dock-before-hover' 180 ($sh-120) 664 120
-  Hover 475 ($sh-33) 2000
+  $p = Shot '16-dock-before-hover'; Crop $p 'crop-dock-before-hover' 180 ($sh-140) 664 140
+  foreach($pt in @(@(500,600),@(480,660),@(465,700),@(455,725))){ Hover $pt[0] $pt[1] 350 }
+  Hover 455 ($sh-33) 2500
   $p = Shot '17-dock-magnify-hover'; Crop $p 'crop-dock-magnify-hover' 180 ($sh-140) 664 140
-  Hover 530 ($sh-33) 2000
+  foreach($pt in @(@(475,735),@(490,735))){ Hover $pt[0] $pt[1] 500 }
+  Hover 505 ($sh-33) 2500
   $p = Shot '17b-dock-magnify-hover2'; Crop $p 'crop-dock-magnify-hover2' 180 ($sh-140) 664 140
   Hover 512 380 900
-  Step 'dock-magnify-hover' 'CAPTURED' "magnify in unified=$((CfgSnapshot 'magnify').unified_magnify); shots 16/17 verdict by visual review"
+  Step 'dock-magnify-hover' 'CAPTURED' "magnify in unified=$((CfgSnapshot 'magnify').unified_magnify); gradual hover to icon centres 455/505,735; shots 16 before vs 17/17b during, verdict by visual review"
 
   # ===== dock optional autohide (menu bar must stay) =====
   $uniText = Get-Content $settingsPath -Raw
@@ -504,10 +495,10 @@ if($found){
     Start-Sleep -Seconds 3
     Hover 512 380 2500
     $p = Shot '18-dock-autohide-hidden'; Crop $p 'crop-dock-autohide-hidden' 0 ($sh-120) $sw 120; Crop $p 'crop-menubar-during-autohide' 0 0 $sw 44
-    foreach($yy in @(560,640,700,735,755,763)){ Hover 512 $yy 450 }
-    Hover 460 763 900
-    Hover 512 763 2200
-    $p = Shot '19-dock-autohide-revealed'; Crop $p 'crop-dock-autohide-revealed' 180 ($sh-140) 664 140
+    foreach($yy in @(560,640,700,735,755,763,767)){ Hover 512 $yy 450 }
+    Hover 460 767 900
+    Hover 512 767 3000
+    $p = Shot '19-dock-autohide-revealed'; Crop $p 'crop-dock-autohide-revealed' 180 ($sh-140) 664 140; Crop $p 'crop-menubar-during-reveal' 0 0 $sw 44
     $uniText2 = Get-Content $settingsPath -Raw
     Set-Content $settingsPath ($uniText2 -replace '(?m)^hide_mode = "always"','hide_mode = "never"') -Encoding utf8
     Start-Sleep -Seconds 3
@@ -535,35 +526,6 @@ if($found){
   Step 'windows-clean-surface-captured' 'CAPTURED' 'shot 21; menu bar gone + full-width container verdict by visual review'
   Log "workarea windows: $(WorkArea -join ',')"
 
-  # ===== switch failure: corrupted store, visible message =====
-  Foreground $files.Id 'files' | Out-Null
-  Start-Sleep -Seconds 1
-  Copy-Item $storePath (Join-Path $out 'desktop-profiles-good.toml') -Force
-  $goodSha = (Get-FileHash $storePath -Algorithm SHA256).Hash.ToLower()
-  Set-Content $storePath "this is not toml [[[ active = " -Encoding utf8
-  $corruptSha = (Get-FileHash $storePath -Algorithm SHA256).Hash.ToLower()
-  $snapBefore = CfgSnapshot 'before-corrupt-switch'
-  $box = OpenDropdown '22-corrupt-switch-popup'
-  if($box){
-    $optY = [int]($box.y1 - 51 + 34)   # macOS option
-    $optX = [int](($box.x0+$box.x1)/2)
-    Click $optX $optY 1600
-  }
-  Start-Sleep -Seconds 2
-  $p = Shot '23-switch-failure-message'
-  Crop $p 'crop-switch-failure-message' 240 90 784 640
-  $snapAfter = CfgSnapshot 'after-corrupt-switch'
-  SaveCfgCopies 'post-corrupt'
-  $storeNowSha = (Get-FileHash $storePath -Algorithm SHA256).Hash.ToLower()
-  Step 'switch-failure-rollback' $(if($snapAfter.store_sha256 -eq $corruptSha -and $snapAfter.unified_active_profile -eq 'windows'){'VERIFIED_SUCCESS'}else{'FAILED'}) "corrupt store untouched=$($storeNowSha -eq $corruptSha) unified still windows=$($snapAfter.unified_active_profile) menu_bar=$($snapAfter.unified_menu_bar); visible message verdict by visual review of shot 23"
-  # restore good store, switch succeeds again (error clears)
-  Copy-Item (Join-Path $out 'desktop-profiles-good.toml') $storePath -Force
-  Start-Sleep -Seconds 1
-  $snap = SwitchMouse 'macos' '03-recovered-to-macos'
-  $p = Shot '24-after-recovery-macos-settings'
-  Crop $p 'crop-after-recovery-row' 240 90 784 640
-  NotepadCheck 'final' | Out-Null
-  $snap = SwitchMouse 'windows' '04-final-windows'
 } else {
   Step 'profile-switches' 'BLOCKED' 'Desktop mode dropdown not discovered'
 }
