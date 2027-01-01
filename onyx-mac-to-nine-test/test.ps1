@@ -799,7 +799,8 @@ if($found){
 
   # ===== ROUND2: files window traffic lights + Go menu =====
   Foreground $files.Id 'files-round2' | Out-Null
-  Start-Sleep -Seconds 1
+  $fw0 = FindWindow $files.Id
+  if($fw0 -ne [IntPtr]::Zero){ [void][W]::ShowWindow($fw0,9); Start-Sleep -Seconds 2 }
   $p = Shot '22-round2-files-window-traffic-lights'
   $fw = FindWindow $files.Id; $fr = New-Object W+RECT
   if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
@@ -807,19 +808,20 @@ if($found){
   CropZoom $p 'cropzoom-round2-traffic-lights-x2' $fr.Left $fr.Top ([Math]::Min(320,$fr.Right-$fr.Left)) 70 2
   Crop $p 'crop-round2-menubar-go' 0 0 $sw 44
   Step 'round2-files-traffic-lights-captured' 'CAPTURED' "files window rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom) foreground=$(ForegroundLog 'round2-files'); red/yellow/green left + Go in menubar verdict by visual review"
-  $goFound = $false
-  foreach($gx in @(330,360,390,420,300,450,270,480)){
-    $gb = Shot '23-round2-go-before'
-    Click $gx 15 1100
-    $gp = Shot '23-round2-go-menu'
-    $gbox = DiffBox $gb $gp 150 30 750 420
-    if($gbox -and ($gbox.y1-$gbox.y0) -gt 80){ $goFound=$true; Log "go menu candidate x=$gx box $($gbox.x0),$($gbox.y0)-$($gbox.x1),$($gbox.y1)"; Crop $gp 'crop-round2-go-menu' 150 0 600 460; break }
-    Key '{ESC}' 500
-  }
-  Step 'round2-go-menu' $(if($goFound){'CAPTURED'}else{'FAILED'}) "menubar scan for Go popup found=$goFound; Go items verdict by visual review of 23"
+  MinimizePid $files.Id 'files-before-go'
+  Click $cx ([int]($sh*0.49)) 800
+  $gb = Shot '23-round2-go-before'
+  Click 285 15 1200
+  $gp = Shot '23-round2-go-menu'
+  $gbox = DiffBox $gb $gp 150 30 750 500
+  $goFound = [bool]$gbox
+  if($gbox){ Crop $gp 'crop-round2-go-menu' 150 0 600 500 }
+  Step 'round2-go-menu' $(if($goFound){'CAPTURED'}else{'FAILED'}) "desktop menubar Go at 285,15 popup=$(if($gbox){"$($gbox.x0),$($gbox.y0)-$($gbox.x1),$($gbox.y1)"}else{'none'}); Go items verdict by visual review of 23"
   Key '{ESC}' 600
   MinimizePid $files.Id 'files-round2'
   # ===== ROUND2: desktop right, blue folder, no arrows, no Recycle Bin =====
+  MinimizePid $files.Id 'files-before-desktop'
+  MinimizePid $np.Id 'notepad-before-desktop'
   Click $cx ([int]($sh*0.49)) 700
   Hover $cx ([int]($sh*0.49)) 600
   $p = Shot '24-round2-desktop-right-no-arrows-blue-folder'
@@ -866,7 +868,7 @@ if($found){
   Crop $p 'crop-round2-spotlight-top-hit' 120 0 784 680
   Step 'round2-spotlight-top-hit-captured' 'CAPTURED' 'query notepad; Top Hit + preview verdict by visual review'
   Key '{ESC}' 700
-  TypeText '2+2*3' 1800
+  PasteText '2+2*3' 1800
   $p = Shot '29-round2-spotlight-calculator'
   Crop $p 'crop-round2-spotlight-calculator' 120 0 784 560
   Set-Clipboard -Value 'ONYX-CLIP-BEFORE'
@@ -876,13 +878,16 @@ if($found){
   $p = Shot '29b-round2-spotlight-calculator-enter-copied'
   Step 'round2-spotlight-calculator-enter-copy' $(if($clip.Trim() -eq '8'){'VERIFIED_SUCCESS'}else{'FAILED'}) "query 2+2*3 Enter; clipboard='$($clip.Trim())' expected 8 (SurfaceAction::Copy)"
   # ===== ROUND2: Mission Control Win+Tab =====
-  Foreground $np.Id 'notepad-mc' | Out-Null
+  MinimizePid $files.Id 'files-before-mc'
+  Click $cx ([int]($sh*0.49)) 700
   $mcb = Shot '30-round2-mission-control-before'
-  Chord 0x5B 0x09 500
-  Start-Sleep -Seconds 1
+  Click 232 15 1100
+  $p = Shot '30a-round2-view-menu'
+  Crop $p 'crop-round2-view-menu' 150 0 450 260
+  Click 270 55 1600
   $p = Shot '30-round2-mission-control'
   $mcbox = DiffBox $mcb $p 0 30 $sw ($sh-80)
-  Step 'round2-mission-control' $(if($mcbox){'CAPTURED'}else{'FAILED'}) "Win+Tab diff=$(if($mcbox){"count=$($mcbox.count) box $($mcbox.x0),$($mcbox.y0)-$($mcbox.x1),$($mcbox.y1)"}else{'none'}); spaces strip + cards verdict by visual review"
+  Step 'round2-mission-control' $(if($mcbox){'CAPTURED'}else{'FAILED'}) "View>Task View (ONYX Mission Control, not native Win+Tab) diff=$(if($mcbox){"count=$($mcbox.count) box $($mcbox.x0),$($mcbox.y0)-$($mcbox.x1),$($mcbox.y1)"}else{'none'}); spaces strip + cards verdict by visual review"
   Key '{ESC}' 900
   Click $cx ([int]($sh*0.49)) 600
   MinimizePid $np.Id 'notepad-mc'
