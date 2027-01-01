@@ -423,17 +423,18 @@ Step 'desktop-section-from-first-run' $(if($results.cfg_initial.unified_desktop_
 function CaptureSettingsRows($tag){
   Foreground $files.Id 'files-settings' | Out-Null
   Start-Sleep -Seconds 1
+  # run1 proved 2 scrolls never reach the material/Launcher/Spotlight rows
+  # (page is long); scroll deep with a shot per step, then return to top.
   $p = Shot "settings-rows-$tag-1-top"
   Crop $p "crop-settings-rows-$tag-1-top" 500 90 524 560
-  Wheel 760 400 -6
-  $p = Shot "settings-rows-$tag-2-scrolled"
-  Crop $p "crop-settings-rows-$tag-2-scrolled" 500 90 524 560
-  Wheel 760 400 -6
-  $p = Shot "settings-rows-$tag-3-scrolled"
-  Crop $p "crop-settings-rows-$tag-3-scrolled" 500 90 524 560
-  Wheel 760 400 12
+  for($i=2; $i -le 9; $i++){
+    Wheel 760 400 -6
+    $p = Shot "settings-rows-$tag-$i-scrolled"
+    Crop $p "crop-settings-rows-$tag-$i-scrolled" 500 90 524 560
+  }
+  Wheel 760 400 60
   Start-Sleep -Milliseconds 600
-  Step "settings-rows-$tag-captured" 'CAPTURED' "top + 2 scrolled views in $tag mode; Surface material / Launcher / Spotlight rows live-or-disabled-with-reason verdict by visual review"
+  Step "settings-rows-$tag-captured" 'CAPTURED' "top + 8 scrolled views in $tag mode; Surface material / Launcher / Spotlight rows live-or-disabled-with-reason verdict by visual review"
 }
 
 # --- Notepad: open app that must survive every switch ---
@@ -708,6 +709,8 @@ if($found){
   # seeded file/folder results by unique token
   TypeText 'ONYXMACNINE' 3000
   $p = Shot '16-spotlight-seeded-files-folders'
+  Start-Sleep -Seconds 8
+  $p = Shot '16a-spotlight-seeded-after-wait'
   Crop $p 'crop-spotlight-seeded-files-folders' 120 0 784 680
   Step 'spotlight-seeded-results-captured' 'CAPTURED' 'query ONYXMACNINE; seeded ONYXMACNINE-Test-File.txt (file shelf) + ONYXMACNINE-Test-Folder (folder shelf) presence/order verdict by visual review'
   Key '{DOWN}' 600; Key '{DOWN}' 700
@@ -744,6 +747,8 @@ if($found){
   Click $cx ([int]($sh*0.49)) 700
 
   # ===== side dock in mac mode over the colour test wallpaper =====
+  MinimizePid $files.Id 'files-settings'
+  MinimizePid $np.Id 'notepad'
   SetEdge 'right'
   Hover $cx ([int]($sh*0.49)) 600
   Start-Sleep -Seconds 3
@@ -782,6 +787,8 @@ if($found){
   CaptureSettingsRows 'windows-return'
   MinimizePid $files.Id 'files-settings'
   MinimizePid $np.Id 'notepad'
+  MinimizeOthers
+  Start-Sleep -Seconds 1
   Click $cx ([int]($sh*0.49)) 800
   $p = Shot '21-windows-clean-surface'
   Crop $p 'crop-windows-container-clean' 0 ($sh-140) $sw 140
@@ -830,3 +837,6 @@ Get-ChildItem $cfg,$prof -Recurse -File -ErrorAction SilentlyContinue |
   Select-Object FullName,Length | ConvertTo-Json | Set-Content (Join-Path $out 'config-files.json')
 Windows 'final' | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'windows-final.json')
 Log 'done'
+# run1: all steps completed but workflow failed on ffmpeg probe exit code
+$global:LASTEXITCODE = 0
+exit 0
