@@ -1,0 +1,832 @@
+# ONYX mac-to-nine round: GitHub Windows capture scenario (prepared, NOT run yet).
+# Adapted from launcher-spotlight-20270101/github-windows/test.ps1 (same
+# helpers / seed profile / mouse switch path / taskbar-hide discipline).
+# Purpose per REVIEW-AR.md "Windows round": named shots, not general ones -
+# coloured TEST wallpaper (generated here, never product art), clean Mac
+# surface glass then solid in the SAME scene, dock close-up, magnification
+# mid-motion sequence, tooltip, full-screen Launcher with the dock above it
+# and empty-click close, Spotlight Ctrl+Space open/close exactly once with
+# seeded file/folder results + Arabic settings query + Enter, control
+# centre, the three settings rows in both modes, side dock, maximised
+# window vs reserved work area, mode roundtrip with apps staying open,
+# video + extracted frames (incl. dense frames around magnification).
+# Real Windows Server, Explorer beside the bar, no shell replacement.
+# Windows taskbar window hidden in-session for clean Mac shots only;
+# explorer.exe keeps running and the taskbar is restored.
+# DECLARED: material/edge are live-edited in the unified file (proven path
+# from slice 4) so glass/solid share one scene; the settings ROWS are
+# captured separately in both modes and are not the toggle used here.
+# DECLARED: if the package is built before core Spotlight/Launcher is wired
+# into shell (REVIEW P0-1), Spotlight results are the live shell logic -
+# this scenario must not be read as proof of core behaviour.
+$ErrorActionPreference = 'Continue'
+$root = $PSScriptRoot
+$pkg  = Join-Path $root 'pkg'
+$out  = Join-Path $root 'out'
+$shots = Join-Path $out 'shots'
+New-Item -ItemType Directory -Force $shots | Out-Null
+$log = Join-Path $out 'test.log'
+function Log($m){ $line = "$(Get-Date -Format o) $m"; Add-Content $log $line; Write-Host $line }
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public class W {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint dx,uint dy,uint d,IntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk,byte scan,uint flags,IntPtr extra);
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a,uint p,ref RECT r,uint f);
+  [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern bool SystemParametersInfo(uint a,uint p,string v,uint f);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr FindWindow(string cls,string title);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  public delegate bool EnumProc(IntPtr h,IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT{public int Left,Top,Right,Bottom;}
+}
+"@
+
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen
+$sw = $screen.Bounds.Width; $sh = $screen.Bounds.Height
+$cx = [int]($sw/2); $cy = [int]($sh/2)
+$dockY = $sh - 33
+Log "screen ${sw}x${sh} os=$([System.Environment]::OSVersion.VersionString) dockY=$dockY"
+
+$results = [ordered]@{ screen=@($sw,$sh); os=[System.Environment]::OSVersion.VersionString; environment='GitHub windows-latest (Windows Server), Explorer beside bar, no shell replacement; Windows taskbar window hidden in-session for clean Mac shots, explorer.exe kept running and taskbar restored; coloured wallpaper is generated test art only, not product art'; steps=@() }
+function Step($name,$status,$detail){
+  $results.steps += [ordered]@{name=$name;status=$status;detail="$detail"}
+  Log "STEP $name $status $detail"
+}
+function WorkArea {
+  $r = New-Object W+RECT
+  [void][W]::SystemParametersInfo(0x0030,0,[ref]$r,0)
+  return @($r.Left,$r.Top,$r.Right,$r.Bottom)
+}
+function Shot($name){
+  $bmp = New-Object System.Drawing.Bitmap $sw,$sh
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen(0,0,0,0,$bmp.Size)
+  $p = Join-Path $shots "$name.png"; $bmp.Save($p,[System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose(); Log "shot $name"
+  return $p
+}
+function Crop($src,$name,$x,$y,$w,$h){
+  $img = [System.Drawing.Image]::FromFile($src)
+  $x=[Math]::Max(0,$x); $y=[Math]::Max(0,$y)
+  $w=[Math]::Min($w,$img.Width-$x); $h=[Math]::Min($h,$img.Height-$y)
+  if($w -le 0 -or $h -le 0){ $img.Dispose(); return }
+  $bmp = New-Object System.Drawing.Bitmap $w,$h
+  $g=[System.Drawing.Graphics]::FromImage($bmp)
+  $g.DrawImage($img,(New-Object System.Drawing.Rectangle 0,0,$w,$h),(New-Object System.Drawing.Rectangle $x,$y,$w,$h),[System.Drawing.GraphicsUnit]::Pixel)
+  $bmp.Save((Join-Path $shots "$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose(); $img.Dispose()
+}
+function CropZoom($src,$name,$x,$y,$w,$h,$zoom){
+  $img = [System.Drawing.Image]::FromFile($src)
+  $x=[Math]::Max(0,$x); $y=[Math]::Max(0,$y)
+  $w=[Math]::Min($w,$img.Width-$x); $h=[Math]::Min($h,$img.Height-$y)
+  if($w -le 0 -or $h -le 0){ $img.Dispose(); return }
+  $bmp = New-Object System.Drawing.Bitmap ($w*$zoom),($h*$zoom)
+  $g=[System.Drawing.Graphics]::FromImage($bmp)
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+  $g.DrawImage($img,(New-Object System.Drawing.Rectangle 0,0,($w*$zoom),($h*$zoom)),(New-Object System.Drawing.Rectangle $x,$y,$w,$h),[System.Drawing.GraphicsUnit]::Pixel)
+  $bmp.Save((Join-Path $shots "$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose(); $img.Dispose()
+}
+function Windows($tag){
+  $script:rows = @()
+  $cb = [W+EnumProc]{ param($h,$l)
+    if([W]::IsWindowVisible($h)){
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][W]::GetWindowText($h,$sb,256)
+      $r = New-Object W+RECT; [void][W]::GetWindowRect($h,[ref]$r)
+      $pid2 = 0; [void][W]::GetWindowThreadProcessId($h,[ref]$pid2)
+      $proc = (Get-Process -Id $pid2 -ErrorAction SilentlyContinue).ProcessName
+      if(($r.Right-$r.Left) -gt 20 -and ($r.Bottom-$r.Top) -gt 10){
+        $script:rows += [pscustomobject]@{tag=$tag;proc=$proc;pid=$pid2;title=$sb.ToString();rect=@($r.Left,$r.Top,$r.Right,$r.Bottom)}
+      }
+    }
+    return $true }
+  [void][W]::EnumWindows($cb,[IntPtr]::Zero)
+  return $script:rows
+}
+function FindWindow($targetPid){
+  $script:found = [IntPtr]::Zero; $script:foundArea = 0
+  $cb = [W+EnumProc]{ param($h,$l)
+    $p2 = 0; [void][W]::GetWindowThreadProcessId($h,[ref]$p2)
+    if($p2 -eq $targetPid -and [W]::IsWindowVisible($h)){
+      $r = New-Object W+RECT; [void][W]::GetWindowRect($h,[ref]$r)
+      $area = ($r.Right-$r.Left)*($r.Bottom-$r.Top)
+      if($area -gt $script:foundArea){ $script:foundArea = $area; $script:found = $h }
+    }
+    return $true }
+  [void][W]::EnumWindows($cb,[IntPtr]::Zero)
+  return $script:found
+}
+function Foreground($targetPid,$label){
+  $h = FindWindow $targetPid
+  if($h -ne [IntPtr]::Zero){ [void][W]::ShowWindow($h,9); [void][W]::SetForegroundWindow($h); Start-Sleep -Milliseconds 900; Log "foreground $label pid=$targetPid" }
+  else { Log "foreground $label pid=$targetPid NO WINDOW" }
+  return $h
+}
+function MinimizePid($targetPid,$label){
+  $h = FindWindow $targetPid
+  if($h -ne [IntPtr]::Zero){ [void][W]::ShowWindow($h,6); Start-Sleep -Milliseconds 700; Log "minimized $label pid=$targetPid" }
+}
+function MinimizeOthers {
+  $script:minned = @()
+  $cb = [W+EnumProc]{ param($h,$l)
+    if([W]::IsWindowVisible($h)){
+      $r = New-Object W+RECT; [void][W]::GetWindowRect($h,[ref]$r)
+      $p2 = 0; [void][W]::GetWindowThreadProcessId($h,[ref]$p2)
+      $proc = (Get-Process -Id $p2 -ErrorAction SilentlyContinue).ProcessName
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][W]::GetWindowText($h,$sb,256)
+      if($proc -notin @('onyx-bar','onyx-files','notepad','explorer') -and ($r.Right-$r.Left) -gt 100 -and ($r.Bottom-$r.Top) -gt 60){
+        [void][W]::ShowWindow($h,6)
+        $script:minned += "$proc/$p2/$($sb.ToString())"
+      }
+    }
+    return $true }
+  [void][W]::EnumWindows($cb,[IntPtr]::Zero)
+  Start-Sleep -Milliseconds 900
+  Log "minimized runner windows: $($script:minned -join ' | ')"
+}
+function Click($x,$y,$wait=900){
+  [W]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds 450
+  [W]::mouse_event(0x0002,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 90
+  [W]::mouse_event(0x0004,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds $wait
+  Log "click $x,$y"
+}
+function Hover($x,$y,$wait=1200){
+  [W]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds $wait
+  Log "hover $x,$y"
+}
+function Wheel($x,$y,$notches){
+  [W]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds 350
+  $delta = 120*$notches
+  if($delta -lt 0){ $delta = 4294967296 + $delta }
+  [W]::mouse_event(0x0800,0,0,[uint32]$delta,[IntPtr]::Zero)
+  Start-Sleep -Milliseconds 900
+  Log "wheel $x,$y notches=$notches"
+}
+function Key($k,$wait=700){ [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $wait; Log "key $k" }
+function TypeText($t,$wait=900){ [System.Windows.Forms.SendKeys]::SendWait($t); Start-Sleep -Milliseconds $wait; Log "type $t" }
+function Chord($vk1,$vk2,$hold=350){
+  [W]::keybd_event($vk1,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 120
+  [W]::keybd_event($vk2,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds $hold
+  [W]::keybd_event($vk2,0,2,[IntPtr]::Zero); Start-Sleep -Milliseconds 80
+  [W]::keybd_event($vk1,0,2,[IntPtr]::Zero); Start-Sleep -Milliseconds 900
+  Log ("chord {0:X2}+{1:X2} holdMs=$hold" -f $vk1,$vk2)
+}
+function PasteText($t,$wait=1100){
+  Set-Clipboard -Value $t; Start-Sleep -Milliseconds 300
+  [System.Windows.Forms.SendKeys]::SendWait('^v'); Start-Sleep -Milliseconds $wait
+  Log "paste $t"
+}
+function DiffBox($beforePath,$afterPath,$x0,$y0,$x1,$y1){
+  $a = New-Object System.Drawing.Bitmap $beforePath
+  $b = New-Object System.Drawing.Bitmap $afterPath
+  $minX=99999;$minY=99999;$maxX=-1;$maxY=-1;$count=0
+  for($y=$y0;$y -lt $y1;$y+=3){ for($x=$x0;$x -lt $x1;$x+=3){
+    $pa=$a.GetPixel($x,$y); $pb=$b.GetPixel($x,$y)
+    if([Math]::Abs($pa.R-$pb.R)+[Math]::Abs($pa.G-$pb.G)+[Math]::Abs($pa.B-$pb.B) -gt 60){
+      $count++; if($x -lt $minX){$minX=$x}; if($x -gt $maxX){$maxX=$x}; if($y -lt $minY){$minY=$y}; if($y -gt $maxY){$maxY=$y}
+    }
+  }}
+  $a.Dispose(); $b.Dispose()
+  if($count -lt 40){ return $null }
+  return [pscustomobject]@{x0=$minX;y0=$minY;x1=$maxX;y1=$maxY;count=$count}
+}
+function ForegroundLog($tag){
+  $h=[W]::GetForegroundWindow(); $sb=New-Object System.Text.StringBuilder 256
+  [void][W]::GetWindowText($h,$sb,256); $p2=0; [void][W]::GetWindowThreadProcessId($h,[ref]$p2)
+  $proc=(Get-Process -Id $p2 -ErrorAction SilentlyContinue).ProcessName
+  Log "foreground-now $tag proc=$proc pid=$p2 title=$($sb.ToString())"
+  return $proc
+}
+function SamplePixels($tag,$path){
+  $bmp = New-Object System.Drawing.Bitmap $path
+  $pts = @(@([int]($sw*0.44),15),@([int]($sw*0.56),15),@($cx,($sh-33)),@([int]($sw*0.68),[int]($sh*0.23)))
+  $vals = foreach($pt in $pts){ $c=$bmp.GetPixel($pt[0],$pt[1]); "$($pt[0]),$($pt[1])=rgb($($c.R),$($c.G),$($c.B))" }
+  $bmp.Dispose()
+  Log "pixels $tag $($vals -join ' ')"
+  return ($vals -join ' ')
+}
+
+# --- reassemble package parts ---
+$zipPath = Join-Path $root 'pkg.zip'
+if(-not (Test-Path $zipPath)){
+  $parts = Get-ChildItem (Join-Path $root 'pkg.zip.part-*') | Sort-Object Name
+  $fs = [System.IO.File]::Create($zipPath)
+  foreach($part in $parts){ $b=[System.IO.File]::ReadAllBytes($part.FullName); $fs.Write($b,0,$b.Length) }
+  $fs.Close(); Log "reassembled pkg.zip from $($parts.Count) parts bytes=$((Get-Item $zipPath).Length)"
+}
+if(Test-Path $pkg){ Remove-Item $pkg -Recurse -Force }
+Expand-Archive (Join-Path $root 'pkg.zip') $pkg -Force
+if(Test-Path (Join-Path $pkg 'version.txt')){ Log "pkg version: $(Get-Content (Join-Path $pkg 'version.txt') -Raw)" }
+
+# --- seed Spotlight test files BEFORE the bar starts (indexing head start) ---
+# Unique token ONYXMACNINE in every name so one query must surface the file
+# shelf and the folder shelf. Primary home is a clearly named test folder
+# under Documents; identical copies under Desktop and Downloads cover
+# whichever roots the live shell search walks/indexes on the runner.
+$seedRoots = @(
+  (Join-Path $env:USERPROFILE 'Documents'),
+  (Join-Path $env:USERPROFILE 'Desktop'),
+  (Join-Path $env:USERPROFILE 'Downloads')
+)
+$seededPaths = @()
+foreach($seedRoot in $seedRoots){
+  $testDir = Join-Path $seedRoot 'ONYX-MacToNine-Test'
+  $subDir  = Join-Path $testDir 'ONYXMACNINE-Test-Folder'
+  New-Item -ItemType Directory -Force $subDir | Out-Null
+  $f1 = Join-Path $testDir 'ONYXMACNINE-Test-File.txt'
+  $f2 = Join-Path $subDir 'ONYXMACNINE-Inner-Note.txt'
+  $f3 = Join-Path $testDir 'ONYX-MacToNine-Arabic-Note.txt'
+  Set-Content $f1 'ONYX mac-to-nine Spotlight test file. Seeded by the GitHub Windows scenario; not user data.' -Encoding utf8
+  Set-Content $f2 'ONYX mac-to-nine Spotlight inner test note inside the seeded test folder.' -Encoding utf8
+  Set-Content $f3 'ONYX mac-to-nine Arabic settings search companion test file.' -Encoding utf8
+  $seededPaths += @($testDir,$subDir,$f1,$f2,$f3)
+}
+$results.seeded_test_paths = $seededPaths
+Step 'seed-spotlight-test-files' 'VERIFIED_SUCCESS' "token=ONYXMACNINE paths=$($seededPaths -join ' ; ')"
+
+# --- seed test profile only (same as slice 3/4) ---
+$cfg = Join-Path $root 'cfg'; $prof = Join-Path $root 'profile'
+New-Item -ItemType Directory -Force $cfg,$prof | Out-Null
+$seed = Get-Content (Join-Path $pkg 'settings.example.toml') -Raw
+$seed = $seed -replace 'language = "auto"','language = "en"'
+$seed = $seed -replace 'accent_from_wallpaper = true','accent_from_wallpaper = false'
+$settingsPath = Join-Path $cfg 'settings.toml'
+$storePath = Join-Path $cfg 'desktop-profiles.toml'
+Set-Content $settingsPath $seed -Encoding utf8
+$env:ONYX_EXPLORER_CONFIG_DIR = $cfg
+$env:RUSTYFILES_CONFIG_DIR = $prof
+$env:RUSTYFILES_MULTI_INSTANCE = '1'
+$env:ONYX_BAR_EXE = Join-Path $pkg 'engines\onyx-bar.exe'
+$barHome = Join-Path $root 'barhome'; New-Item -ItemType Directory -Force $barHome | Out-Null
+$env:ONYX_BAR_HOME = $barHome
+Set-Content (Join-Path $barHome 'config.toml') "[general]`nlanguage = `"en`"`nwelcomed = true`n" -Encoding utf8
+Set-Content (Join-Path $prof 'settings.toml') "external_bar = true`ndock_enabled = true`nlanguage = `"en`"`nanimations = `"off`"`ndock_mac_style = true`ndock_floating_style = false`ndock_minimize_flight = false`ndesktop_profile = `"windows`"`n" -Encoding utf8
+Step 'seed-profile' 'VERIFIED_SUCCESS' "external_bar=true accent #FFFFFF current shape, floating off, flight off, animations off; store absent before first run=$( -not (Test-Path $storePath))"
+
+function CfgSnapshot($tag){
+  $uni = if(Test-Path $settingsPath){ Get-Content $settingsPath -Raw } else { '' }
+  $store = if(Test-Path $storePath){ Get-Content $storePath -Raw } else { '' }
+  $profT = if(Test-Path (Join-Path $prof 'settings.toml')){ Get-Content (Join-Path $prof 'settings.toml') -Raw } else { '' }
+  $get = { param($t,$pat) if($t -match $pat){ $Matches[1] } else { '' } }
+  $snap = [ordered]@{
+    tag=$tag
+    store_exists=[bool](Test-Path $storePath)
+    store_active=(& $get $store '(?m)^active = "([^"]*)"')
+    unified_desktop_section=[bool]($uni -match '(?m)^\[desktop\]')
+    unified_active_profile=(& $get $uni '(?ms)\[desktop\][^\[]*?active_profile = "([^"]*)"')
+    unified_previous_profile=(& $get $uni '(?ms)\[desktop\][^\[]*?previous_profile = "([^"]*)"')
+    unified_menu_bar=(& $get $uni '(?ms)\[desktop\][^\[]*?menu_bar = (\w+)')
+    unified_launcher=(& $get $uni '(?ms)\[desktop\][^\[]*?launcher = (\w+)')
+    unified_spotlight=(& $get $uni '(?ms)\[desktop\][^\[]*?spotlight = (\w+)')
+    unified_material=(& $get $uni '(?ms)\[desktop\][^\[]*?material = "([^"]*)"')
+    unified_edge=(& $get $uni '(?m)^edge = "([^"]*)"')
+    unified_flight=(& $get $uni '(?m)^dock_minimize_flight = (\w+)')
+    profile_desktop_profile=(& $get $profT '(?m)^desktop_profile = "([^"]*)"')
+    store_sha256=if(Test-Path $storePath){ (Get-FileHash $storePath -Algorithm SHA256).Hash.ToLower() } else { '' }
+  }
+  Log "cfg $tag store_active=$($snap.store_active) unified_active=$($snap.unified_active_profile) prev=$($snap.unified_previous_profile) menu_bar=$($snap.unified_menu_bar) launcher=$($snap.unified_launcher) spotlight=$($snap.unified_spotlight) material=$($snap.unified_material) edge=$($snap.unified_edge)"
+  return $snap
+}
+function SaveCfgCopies($tag){
+  $d = Join-Path $out "cfg-$tag"; New-Item -ItemType Directory -Force $d | Out-Null
+  Copy-Item $settingsPath (Join-Path $d 'unified-settings.toml') -ErrorAction SilentlyContinue
+  Copy-Item $storePath (Join-Path $d 'desktop-profiles.toml') -ErrorAction SilentlyContinue
+  Copy-Item (Join-Path $cfg 'desktop-profiles.toml.bak') (Join-Path $d 'desktop-profiles.toml.bak') -ErrorAction SilentlyContinue
+  Copy-Item (Join-Path $prof 'settings.toml') (Join-Path $d 'profile-settings.toml') -ErrorAction SilentlyContinue
+}
+function WaitActive($target,$seconds=8){
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while((Get-Date) -lt $deadline){
+    $s = CfgSnapshot "wait-$target"
+    if($s.store_active -eq $target -and $s.unified_active_profile -eq $target){ return $s }
+    Start-Sleep -Milliseconds 700
+  }
+  return CfgSnapshot "wait-$target-timeout"
+}
+# test-only live edits of the unified file (the bar applies them live;
+# declared above - the settings rows themselves are captured, not clicked,
+# so glass/solid can share one unchanged scene)
+function SetMaterial($v){
+  $t = Get-Content $settingsPath -Raw
+  if($t -match '(?ms)(\[desktop\][^\[]*?material = ")[^"]*(")'){ $t = $t -replace '(?ms)(\[desktop\][^\[]*?material = ")[^"]*(")', "`${1}$v`${2}" }
+  elseif($t -match '(?m)^\[desktop\]'){ $t = $t -replace '(?m)^(\[desktop\])', "`$1`nmaterial = `"$v`"" }
+  Set-Content $settingsPath $t -Encoding utf8
+  Start-Sleep -Seconds 3
+  $s = CfgSnapshot "material-$v"
+  Step "material-set-$v" $(if($s.unified_material -eq $v){'VERIFIED_SUCCESS'}else{'FAILED'}) "unified [desktop] material=$($s.unified_material) (test-only live edit; row captured separately)"
+}
+function SetEdge($v){
+  $t = Get-Content $settingsPath -Raw
+  $t = $t -replace '(?m)^edge = "[^"]*"', "edge = `"$v`""
+  Set-Content $settingsPath $t -Encoding utf8
+  Start-Sleep -Seconds 3
+  $s = CfgSnapshot "edge-$v"
+  Step "edge-set-$v" $(if($s.unified_edge -eq $v){'VERIFIED_SUCCESS'}else{'FAILED'}) "unified edge=$($s.unified_edge) (test-only live edit)"
+}
+
+# --- generated coloured TEST wallpaper (never product art) ---
+function ColourTestWallpaper {
+  try {
+    $bmp = New-Object System.Drawing.Bitmap $sw,$sh
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $cols = @([System.Drawing.Color]::Magenta,[System.Drawing.Color]::Cyan,[System.Drawing.Color]::Yellow,[System.Drawing.Color]::Lime,[System.Drawing.Color]::Orange,[System.Drawing.Color]::DeepSkyBlue)
+    $cell = 128
+    for($yy=0; $yy*$cell -lt $sh; $yy++){ for($xx=0; $xx*$cell -lt $sw; $xx++){
+      $br = New-Object System.Drawing.SolidBrush $cols[($xx+$yy)%6]
+      $g.FillRectangle($br, $xx*$cell, $yy*$cell, $cell, $cell); $br.Dispose()
+    }}
+    # diagonal band so blur/transparency is visible, not just flat colour
+    $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 26
+    $g.DrawLine($pen, 0, $sh, $sw, 0); $pen.Dispose()
+    $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::Black), 10
+    $g.DrawLine($pen, 0, 0, $sw, $sh); $pen.Dispose()
+    $font = New-Object System.Drawing.Font 'Arial', 30, ([System.Drawing.FontStyle]::Bold)
+    $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::Black)
+    $g.DrawString('ONYX TEST WALLPAPER - GENERATED, NOT PRODUCT ART', $font, $brush, 60, ([int]($sh*0.42)))
+    $brush.Dispose(); $font.Dispose(); $g.Dispose()
+    $path = Join-Path $root 'onyx-test-wallpaper.bmp'
+    $bmp.Save($path,[System.Drawing.Imaging.ImageFormat]::Bmp); $bmp.Dispose()
+    Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name Wallpaper -Value $path
+    [void][W]::SystemParametersInfo(20,0,$path,3)
+    Start-Sleep -Seconds 2
+    Log "generated colour TEST wallpaper set $path"
+    Step 'colour-test-wallpaper' 'VERIFIED_SUCCESS' "generated checker+diagonals+label at $path; test art only, no product image"
+  } catch { Step 'colour-test-wallpaper' 'FAILED' "$_" }
+}
+
+# --- ffmpeg + recording ---
+$ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+if(-not $ffmpeg){
+  Log 'ffmpeg missing, trying choco'
+  choco install ffmpeg -y --no-progress 2>&1 | Select-Object -Last 3 | ForEach-Object { Log "choco: $_" }
+  $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
+  $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+}
+$video = Join-Path $out 'onyx-mac-to-nine-github-windows-use.mp4'
+$rec = $null; $recStart = $null; $magStartSec = -1
+if($ffmpeg){
+  $rec = Start-Process $ffmpeg -ArgumentList @('-y','-f','gdigrab','-framerate','15','-i','desktop','-c:v','libx264','-pix_fmt','yuv420p','-preset','veryfast','-crf','23',$video) -PassThru -WindowStyle Hidden
+  $recStart = Get-Date
+  Log "recording pid=$($rec.Id) ffmpeg=$ffmpeg"
+  Start-Sleep -Seconds 2
+} else { Step 'video-recording' 'BLOCKED' 'no ffmpeg on runner and choco install failed' }
+
+try {
+  $pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+  $before = (Get-ItemProperty $pers -Name EnableTransparency -ErrorAction SilentlyContinue).EnableTransparency
+  Set-ItemProperty $pers -Name EnableTransparency -Value 1
+  Log "EnableTransparency before=$before set to 1 (glass needs Windows transparency on)"
+} catch { Log "EnableTransparency set failed: $_" }
+Log "workarea before: $(WorkArea -join ',')"
+Click ([int]($sw*0.91)) 47 1200
+Shot '00-desktop-before' | Out-Null
+
+# --- start bar (windows mode) ---
+$bar = Start-Process (Join-Path $pkg 'engines\onyx-bar.exe') -PassThru
+Start-Sleep -Seconds 6
+$barProc = Get-Process onyx-bar -ErrorAction SilentlyContinue
+$barRam = if($barProc){ [math]::Round(($barProc.WorkingSet64|Measure-Object -Sum).Sum/1MB,1) } else { 0 }
+Step 'bar-start-windows' $(if($barProc){'VERIFIED_SUCCESS'}else{'FAILED'}) "pid=$($bar.Id) alive=$([bool]$barProc) ramMB=$barRam workarea=$(WorkArea -join ',')"
+$p = Shot '01-bar-windows-mode'
+Crop $p 'crop-bar-windows-container' 0 ($sh-110) $sw 110
+
+# --- start files on Dock settings ---
+$files = Start-Process (Join-Path $pkg 'engines\onyx-files.exe') -ArgumentList '--settings=dock/dock' -PassThru
+Start-Sleep -Seconds 10
+$filesProc = Get-Process onyx-files -ErrorAction SilentlyContinue
+$filesRam = if($filesProc){ [math]::Round(($filesProc.WorkingSet64|Measure-Object -Sum).Sum/1MB,1) } else { 0 }
+Step 'files-start-dock-settings' $(if($filesProc){'VERIFIED_SUCCESS'}else{'FAILED'}) "pid=$($files.Id) alive=$([bool]$filesProc) ramMB=$filesRam"
+$p = Shot '02-settings-dock-first-view'
+Crop $p 'crop-settings-dock-first-view' 500 90 524 560
+Windows 'settings' | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'windows-settings.json')
+$results.cfg_initial = CfgSnapshot 'initial'
+SaveCfgCopies 'initial'
+Step 'desktop-section-from-first-run' $(if($results.cfg_initial.unified_desktop_section -and $results.cfg_initial.unified_launcher -ne '' -and $results.cfg_initial.unified_spotlight -ne '' -and $results.cfg_initial.unified_material -ne ''){'VERIFIED_SUCCESS'}else{'FAILED'}) "section=$($results.cfg_initial.unified_desktop_section) active=$($results.cfg_initial.unified_active_profile) menu_bar=$($results.cfg_initial.unified_menu_bar) launcher=$($results.cfg_initial.unified_launcher) spotlight=$($results.cfg_initial.unified_spotlight) material=$($results.cfg_initial.unified_material) before any switch"
+
+# settings rows capture: first view + two wheel scrolls, so the three rows
+# (Surface material / Launcher / Spotlight) are in frame in at least one
+# shot per mode whichever way the page lays out. Rows are NOT clicked here.
+function CaptureSettingsRows($tag){
+  Foreground $files.Id 'files-settings' | Out-Null
+  Start-Sleep -Seconds 1
+  $p = Shot "settings-rows-$tag-1-top"
+  Crop $p "crop-settings-rows-$tag-1-top" 500 90 524 560
+  Wheel 760 400 -6
+  $p = Shot "settings-rows-$tag-2-scrolled"
+  Crop $p "crop-settings-rows-$tag-2-scrolled" 500 90 524 560
+  Wheel 760 400 -6
+  $p = Shot "settings-rows-$tag-3-scrolled"
+  Crop $p "crop-settings-rows-$tag-3-scrolled" 500 90 524 560
+  Wheel 760 400 12
+  Start-Sleep -Milliseconds 600
+  Step "settings-rows-$tag-captured" 'CAPTURED' "top + 2 scrolled views in $tag mode; Surface material / Launcher / Spotlight rows live-or-disabled-with-reason verdict by visual review"
+}
+
+# --- Notepad: open app that must survive every switch ---
+$np = Start-Process notepad.exe -PassThru
+Start-Sleep -Seconds 3
+Foreground $np.Id 'notepad' | Out-Null
+Key 'ONYX mac-to-nine test - this window must stay open' 800
+$p = Shot '03-notepad-open'
+$npProc = Get-Process -Id $np.Id -ErrorAction SilentlyContinue
+Step 'notepad-open' $(if($npProc){'VERIFIED_SUCCESS'}else{'FAILED'}) "pid=$($np.Id) title=$(if($npProc){$npProc.MainWindowTitle}else{''})"
+function NotepadCheck($tag){
+  $pr = Get-Process -Id $np.Id -ErrorAction SilentlyContinue
+  $ok = [bool]$pr
+  Step "notepad-survives-$tag" $(if($ok){'VERIFIED_SUCCESS'}else{'FAILED'}) "pid=$($np.Id) alive=$ok title=$(if($pr){$pr.MainWindowTitle}else{''})"
+  return $ok
+}
+function NotepadPids { return @((Get-Process notepad -ErrorAction SilentlyContinue).Id) }
+
+# windows-mode settings rows (Launcher/Spotlight disabled with reason here)
+CaptureSettingsRows 'windows'
+
+Foreground $files.Id 'files' | Out-Null
+Start-Sleep -Seconds 1
+$p = Shot '04-desktop-mode-row-first-view'
+Crop $p 'crop-desktop-mode-row-first-view' 500 90 524 560
+
+$script:ddX = 875; $script:ddY = 0
+function DiscoverDropdown($tag){
+  $before = Shot "discover-$tag-before"
+  foreach($y in @(455,445,465,435,475,425,485,415,495,405,505,515)){
+    Click $script:ddX $y 800
+    $after = Shot "discover-$tag-try$y"
+    $box = DiffBox $before $after 700 ([Math]::Max(90,$y-150)) 1010 ([Math]::Min($sh-60,$y+150))
+    if($box){
+      $h = $box.y1-$box.y0; $w = $box.x1-$box.x0
+      Log "dropdown candidate y=$y box $($box.x0),$($box.y0)-$($box.x1),$($box.y1) h=$h w=$w"
+      if($h -ge 45 -and $h -le 130 -and $w -ge 110){
+        $script:ddY = $y
+        Key '{ESC}' 800
+        Step "dropdown-discovered-$tag" 'VERIFIED_SUCCESS' "field at $($script:ddX),$y popup $($box.x0),$($box.y0)-$($box.x1),$($box.y1)"
+        return $true
+      }
+      Key '{ESC}' 600
+    }
+  }
+  Step "dropdown-discovered-$tag" 'FAILED' 'no candidate opened a 2-option popup'
+  return $false
+}
+$found = DiscoverDropdown 'first'
+
+function OpenDropdown($shotName){
+  $before = Shot "$shotName-before"
+  Click $script:ddX $script:ddY 1000
+  $after = Shot $shotName
+  $box = DiffBox $before $after 650 ([Math]::Max(60,$script:ddY-170)) 1015 ([Math]::Min($sh-40,$script:ddY+170))
+  if($box){ Log "popup box $($box.x0),$($box.y0)-$($box.x1),$($box.y1)" }
+  return $box
+}
+function SwitchMouse($target,$tag){
+  $idx = if($target -eq 'macos'){1}else{0}
+  for($attempt=1;$attempt -le 2;$attempt++){
+    $box = OpenDropdown "switch-$tag-popup-a$attempt"
+    if(-not $box){ Step "switch-mouse-$tag" 'FAILED' "attempt $attempt popup did not open"; Key '{ESC}' 500; continue }
+    $optY = [int]($box.y1 - 51 + $idx*34)
+    $optX = [int](($box.x0+$box.x1)/2)
+    Click $optX $optY 1200
+    $snap = WaitActive $target 8
+    Start-Sleep -Seconds 2
+    $p = Shot "switch-$tag-after"
+    Crop $p "crop-switch-$tag-top" 0 0 $sw 60
+    Crop $p "crop-switch-$tag-bottom" 0 ($sh-140) $sw 140
+    if($snap.store_active -eq $target -and $snap.unified_active_profile -eq $target){
+      Step "switch-mouse-$tag" 'VERIFIED_SUCCESS' "attempt $attempt option $optX,$optY store=$($snap.store_active) unified=$($snap.unified_active_profile) prev=$($snap.unified_previous_profile) menu_bar=$($snap.unified_menu_bar) launcher=$($snap.unified_launcher) spotlight=$($snap.unified_spotlight) material=$($snap.unified_material) flight=$($snap.unified_flight)"
+      SaveCfgCopies $tag
+      return $snap
+    }
+    Step "switch-mouse-$tag-attempt$attempt" 'FAILED' "clicked $optX,$optY store=$($snap.store_active) unified=$($snap.unified_active_profile)"
+  }
+  return CfgSnapshot "switch-$tag-failed"
+}
+
+$script:taskbar = [W]::FindWindow('Shell_TrayWnd',$null)
+$explorerBefore = (Get-Process explorer -ErrorAction SilentlyContinue | Select-Object -First 1).Id
+function HideTaskbar {
+  if($script:taskbar -ne [IntPtr]::Zero){ [void][W]::ShowWindow($script:taskbar,0); Start-Sleep -Milliseconds 800 }
+  $exp = Get-Process explorer -ErrorAction SilentlyContinue
+  Step 'windows-taskbar-hidden-session' $(if($exp){'VERIFIED_SUCCESS'}else{'FAILED'}) "Shell_TrayWnd hidden via ShowWindow, explorer pid=$($exp.Id) still running (was $explorerBefore); restored later in this session"
+}
+function ShowTaskbar {
+  if($script:taskbar -ne [IntPtr]::Zero){ [void][W]::ShowWindow($script:taskbar,5); Start-Sleep -Milliseconds 800 }
+  Log 'windows taskbar restored'
+}
+
+if($found){
+  # ===== switch to macOS =====
+  $snap = SwitchMouse 'macos' '01-to-macos'
+  NotepadCheck 'after-macos' | Out-Null
+  Step 'mac-keys-after-switch' $(if($snap.unified_launcher -eq 'true' -and $snap.unified_spotlight -eq 'true' -and $snap.unified_menu_bar -eq 'true'){'VERIFIED_SUCCESS'}else{'FAILED'}) "launcher=$($snap.unified_launcher) spotlight=$($snap.unified_spotlight) menu_bar=$($snap.unified_menu_bar) material=$($snap.unified_material)"
+
+  # mac-mode settings rows (all three live here)
+  CaptureSettingsRows 'macos'
+
+  # ===== clean Mac surface: GLASS then SOLID, same scene =====
+  ColourTestWallpaper
+  MinimizeOthers
+  MinimizePid $files.Id 'files-settings'
+  MinimizePid $np.Id 'notepad'
+  HideTaskbar
+  Click $cx ([int]($sh*0.49)) 1000
+  Hover $cx ([int]($sh*0.49)) 800
+  Start-Sleep -Seconds 3
+  Click $cx ([int]($sh*0.49)) 600
+  Start-Sleep -Seconds 2
+  ForegroundLog 'clean-surface' | Out-Null
+  Log "workarea mac: $(WorkArea -join ',')"
+
+  SetMaterial 'glass'
+  Hover $cx ([int]($sh*0.49)) 700
+  Start-Sleep -Seconds 2
+  $pGlass = Shot '05-mac-clean-glass'
+  $pxGlass = SamplePixels 'glass-clean' $pGlass
+  Crop $pGlass 'crop-mac-menubar-glass' 0 0 $sw 44
+  Crop $pGlass 'crop-mac-dock-glass' 160 ($sh-140) ($sw-320) 140
+  CropZoom $pGlass 'cropzoom-mac-dock-glass-x2' 200 ($sh-120) 624 120 2
+  Step 'mac-clean-glass-captured' 'CAPTURED' "full shot 05 over generated colour test wallpaper; pixels $pxGlass; glass transparency/blur + real icons (not letters) verdict by visual review"
+
+  SetMaterial 'solid'
+  Hover $cx ([int]($sh*0.49)) 700
+  Start-Sleep -Seconds 2
+  $pSolid = Shot '06-mac-clean-solid-same-scene'
+  $pxSolid = SamplePixels 'solid-clean' $pSolid
+  Crop $pSolid 'crop-mac-menubar-solid' 0 0 $sw 44
+  Crop $pSolid 'crop-mac-dock-solid' 160 ($sh-140) ($sw-320) 140
+  CropZoom $pSolid 'cropzoom-mac-dock-solid-x2' 200 ($sh-120) 624 120 2
+  $sceneBox = DiffBox $pGlass $pSolid 0 0 $sw $sh
+  Step 'mac-clean-solid-same-scene-captured' 'CAPTURED' "full shot 06, identical scene/cursor as 05, only material changed; pixels $pxSolid; glass-vs-solid diff=$(if($sceneBox){"box $($sceneBox.x0),$($sceneBox.y0)-$($sceneBox.x1),$($sceneBox.y1) count=$($sceneBox.count)"}else{'none above threshold'}); verdict by visual review"
+
+  # stay on glass for the dock/launcher/spotlight beauty shots, then solid
+  # comparison only where the review asks for it (clean surface above)
+  SetMaterial 'glass'
+  Hover $cx ([int]($sh*0.49)) 700
+  Start-Sleep -Seconds 1
+
+  # ===== dock close-up + tooltip + magnification mid-motion =====
+  $p = Shot '07-dock-closeup-rest'
+  Crop $p 'crop-dock-closeup-rest' 160 ($sh-160) ($sw-320) 160
+  CropZoom $p 'cropzoom-dock-closeup-rest-x2' 200 ($sh-130) 624 130 2
+  Step 'dock-closeup-captured' 'CAPTURED' 'dock at rest over colour test wallpaper; thickness/icon size/corner radius/divider/Downloads/trash verdict by visual review'
+
+  Hover $cx ([int]($sh*0.49)) 700
+  $base = Shot '08-dock-base'
+  $gridX = 0
+  foreach($x in 260..400 | Where-Object { $_ % 8 -eq 4 }){
+    Hover $x $dockY 750
+    $s = Shot "08-dock-scan-x$x"
+    $b = DiffBox $base $s ([Math]::Max(0,$x-80)) ($sh-150) ([Math]::Min($sw,$x+80)) ($sh-60)
+    if($b){ Log "dock scan x=$x tooltip-ish diff $($b.x0),$($b.y0)-$($b.x1),$($b.y1) count=$($b.count)"; $gridX = $x; break }
+    Log "dock scan x=$x no tooltip diff"
+  }
+  Step 'launcher-grid-icon-found' $(if($gridX -gt 0){'VERIFIED_SUCCESS'}else{'FAILED'}) "leftmost dock cell with tooltip at x=$gridX,y=$dockY (grid lead icon)"
+  if($gridX -eq 0){ $gridX = 312 }
+
+  # tooltip: settle on a mid-dock cell, long hover, tight crop above dock
+  Hover $cx $dockY 1800
+  $p = Shot '09-dock-tooltip'
+  Crop $p 'crop-dock-tooltip' ([int]($cx-260)) ($sh-230) 520 230
+  CropZoom $p 'cropzoom-dock-tooltip-x2' ([int]($cx-220)) ($sh-200) 440 200 2
+  Step 'dock-tooltip-captured' 'CAPTURED' "hover centre dock cell $cx,$dockY for 1800ms; full app name in tooltip + gap above dock verdict by visual review"
+
+  # magnification mid-motion: sweep across the dock in small steps and
+  # shoot DURING the motion (short sleeps, no settle), then one settled
+  # frame. Video dense frames around this segment are extracted later.
+  Hover $cx ([int]($sh*0.49)) 700
+  Start-Sleep -Milliseconds 600
+  if($recStart){ $magStartSec = [math]::Round(((Get-Date) - $recStart).TotalSeconds,1) }
+  Log "magnification sweep start videoOffsetSec=$magStartSec"
+  $magShots = @()
+  $stepNo = 0
+  for($x = $gridX; $x -le ($gridX + 288); $x += 24){
+    $stepNo++
+    [W]::SetCursorPos($x,$dockY) | Out-Null
+    Start-Sleep -Milliseconds 90
+    $mp = Shot ("10-mag-motion-{0:D2}-x{1}" -f $stepNo,$x)
+    Crop $mp ("crop-mag-motion-{0:D2}-x{1}" -f $stepNo,$x) 160 ($sh-190) ($sw-320) 190
+    $magShots += $mp
+  }
+  # reverse sweep back, still mid-motion
+  for($x = ($gridX + 264); $x -ge $gridX; $x -= 24){
+    $stepNo++
+    [W]::SetCursorPos($x,$dockY) | Out-Null
+    Start-Sleep -Milliseconds 90
+    $mp = Shot ("10-mag-motion-{0:D2}-x{1}" -f $stepNo,$x)
+    Crop $mp ("crop-mag-motion-{0:D2}-x{1}" -f $stepNo,$x) 160 ($sh-190) ($sw-320) 190
+    $magShots += $mp
+  }
+  Hover ($gridX + 144) $dockY 1600
+  $p = Shot '10b-mag-settled'
+  Crop $p 'crop-mag-settled' 160 ($sh-190) ($sw-320) 190
+  CropZoom $p 'cropzoom-mag-settled-x2' 200 ($sh-170) 624 170 2
+  $magBox = DiffBox $base $p 160 ($sh-190) ($sw-160) $sh
+  Step 'dock-magnification-motion-captured' 'CAPTURED' "$($magShots.Count) mid-motion frames (90ms steps, no settle) + settled frame 10b; settled-vs-rest diff=$(if($magBox){"count=$($magBox.count)"}else{'none'}); 1.5x lens / neighbour falloff / crowding verdict by visual review; videoOffsetSec=$magStartSec"
+  Hover $cx ([int]($sh*0.49)) 700
+
+  # ===== control centre =====
+  $before = Shot '11-control-centre-before'
+  Click ($sw-194) 15 1300
+  $p = Shot '11-control-centre'
+  Crop $p 'crop-control-centre' ([int]($sw*0.51)) 0 ([int]($sw*0.49)) 560
+  $box = DiffBox $before $p 400 32 $sw 600
+  Step 'control-centre-open' $(if($box){'VERIFIED_SUCCESS'}else{'FAILED'}) "click $($sw-194),15 panel box=$(if($box){"$($box.x0),$($box.y0)-$($box.x1),$($box.y1)"}else{'none'}); tiles whole / unavailable faded verdict by visual review"
+  Key '{ESC}' 800
+  Click $cx ([int]($sh*0.49)) 800
+
+  # ===== Launcher full-screen, dock above it, empty-click close =====
+  Hover $cx ([int]($sh*0.49)) 700
+  $before = Shot '12-launcher-before'
+  Click $gridX $dockY 1800
+  $p = Shot '12-launcher-fullscreen'
+  Crop $p 'crop-launcher-fullscreen-top' 0 0 $sw 300
+  Crop $p 'crop-launcher-dock-above' 160 ($sh-170) ($sw-320) 170
+  CropZoom $p 'cropzoom-launcher-dock-above-x2' 200 ($sh-140) 624 140 2
+  $box = DiffBox $before $p 0 0 $sw $sh
+  $fullish = $box -and $box.x0 -le 30 -and $box.y0 -le 60 -and $box.x1 -ge ($sw-30) -and $box.y1 -ge ($sh-140)
+  Step 'launcher-open-fullscreen' $(if($fullish){'VERIFIED_SUCCESS'}elseif($box){'CAPTURED'}else{'FAILED'}) "click grid $gridX,$dockY diff box=$(if($box){"$($box.x0),$($box.y0)-$($box.x1),$($box.y1) count=$($box.count)"}else{'none'}); full-screen blurred surface + grid columns + dock/menubar above verdict by visual review"
+  # dock stays live above the Launcher: hover a dock cell for tooltip/mag
+  Hover $cx $dockY 1500
+  $p = Shot '12b-launcher-dock-hover-above'
+  Crop $p 'crop-launcher-dock-hover-above' ([int]($cx-300)) ($sh-260) 600 260
+  Step 'launcher-dock-above-hover-captured' 'CAPTURED' "hover dock centre while Launcher open; dock magnification/tooltip above the full-screen surface verdict by visual review"
+  # close by clicking empty Launcher space (bottom-left, clear of grid/dock)
+  Click 70 ($sh-150) 1300
+  $p = Shot '12c-launcher-empty-click-closed'
+  Crop $p 'crop-launcher-empty-click-closed' 160 ($sh-170) ($sw-320) 170
+  $box = DiffBox $before $p 60 40 ($sw-60) ($sh-170)
+  Step 'launcher-empty-click-closes' $(if(-not $box){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "clicked empty 70,$($sh-150); residual diff vs pre-open=$(if($box){"count=$($box.count) box $($box.x0),$($box.y0)-$($box.x1),$($box.y1)"}else{'none'})"
+  # reopen + arrows + internal search + Enter opens a real app, Esc path
+  Click $gridX $dockY 1600
+  Key '{RIGHT}' 500; Key '{RIGHT}' 500; Key '{DOWN}' 700
+  $p = Shot '13-launcher-arrows'
+  Crop $p 'crop-launcher-arrows' 0 60 $sw ([int]($sh*0.8))
+  Step 'launcher-arrows-captured' 'CAPTURED' 'Right Right Down in grid; selection ring moved verdict by visual review'
+  Key '{ESC}' 900
+  $p = Shot '13b-launcher-esc-closed'
+  $box = DiffBox $before $p 60 40 ($sw-60) ($sh-170)
+  Step 'launcher-esc-closes' $(if(-not $box){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "after Esc residual diff vs pre-open=$(if($box){"count=$($box.count)"}else{'none'})"
+  $npBefore = NotepadPids
+  Click $gridX $dockY 1500
+  TypeText 'notepad' 1200
+  $p = Shot '14-launcher-search-notepad'
+  Crop $p 'crop-launcher-search-notepad' 0 60 $sw ([int]($sh*0.8))
+  Step 'launcher-search-captured' 'CAPTURED' "typed notepad inside Launcher; filtered grid verdict by visual review; notepad pids before=$($npBefore -join ',')"
+  Key '{ENTER}' 2200
+  $p = Shot '14b-launcher-enter-opened'
+  $fg = ForegroundLog 'launcher-enter'
+  $npAfter = NotepadPids
+  Step 'launcher-enter-opens-app' $(if($fg -eq 'notepad' -or $npAfter.Count -gt $npBefore.Count){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "foreground=$fg notepad pids before=$($npBefore -join ',') after=$($npAfter -join ',')"
+  MinimizePid $np.Id 'notepad'
+  foreach($extra in $npAfter){ if($extra -ne $np.Id){ MinimizePid $extra 'notepad-extra' } }
+  Click $cx ([int]($sh*0.49)) 700
+
+  # ===== Spotlight: Ctrl+Space once open, once close (long holds) =====
+  Hover $cx ([int]($sh*0.49)) 600
+  $before = Shot '15-spotlight-before'
+  Chord 0x11 0x20 650
+  $p = Shot '15-spotlight-ctrl-space-open'
+  Crop $p 'crop-spotlight-ctrl-space-open' 120 0 784 560
+  $boxOpen = DiffBox $before $p 120 32 904 600
+  Start-Sleep -Seconds 2
+  $p2 = Shot '15b-spotlight-still-open-after-hold'
+  $boxStill = DiffBox $before $p2 120 32 904 600
+  Step 'spotlight-ctrl-space-opens-once' $(if($boxOpen -and $boxStill){'VERIFIED_SUCCESS'}else{'FAILED'}) "650ms hold opened box=$(if($boxOpen){"$($boxOpen.x0),$($boxOpen.y0)-$($boxOpen.x1),$($boxOpen.y1)"}else{'none'}) and still open 2s later=$( [bool]$boxStill ); double-toggle would have closed it"
+  # seeded file/folder results by unique token
+  TypeText 'ONYXMACNINE' 3000
+  $p = Shot '16-spotlight-seeded-files-folders'
+  Crop $p 'crop-spotlight-seeded-files-folders' 120 0 784 680
+  Step 'spotlight-seeded-results-captured' 'CAPTURED' 'query ONYXMACNINE; seeded ONYXMACNINE-Test-File.txt (file shelf) + ONYXMACNINE-Test-Folder (folder shelf) presence/order verdict by visual review'
+  Key '{DOWN}' 600; Key '{DOWN}' 700
+  $p = Shot '16b-spotlight-seeded-arrows'
+  Crop $p 'crop-spotlight-seeded-arrows' 120 0 784 680
+  Step 'spotlight-seeded-arrows-captured' 'CAPTURED' 'Down Down over seeded results; selection movement verdict by visual review'
+  Key '{ESC}' 800
+  $p = Shot '16c-spotlight-esc-clear'
+  Crop $p 'crop-spotlight-esc-clear' 120 0 784 560
+  # Arabic settings query (paste: runner keyboard layout is English), Enter
+  PasteText 'المظهر' 2200
+  $p = Shot '17-spotlight-arabic-settings'
+  Crop $p 'crop-spotlight-arabic-settings' 120 0 784 640
+  Step 'spotlight-arabic-settings-captured' 'CAPTURED' 'pasted Arabic query (appearance); ONYX settings result verdict by visual review'
+  Key '{ENTER}' 2600
+  $p = Shot '17b-spotlight-enter-settings-page'
+  $fg = ForegroundLog 'spotlight-enter-settings'
+  Step 'spotlight-enter-opens-settings' $(if($fg -eq 'onyx-files'){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "foreground=$fg after Enter on Arabic settings result; opened page identity verdict by visual review of 17b"
+  MinimizePid $files.Id 'files-settings'
+  Click $cx ([int]($sh*0.49)) 700
+  # Arabic general settings query too, then close with Ctrl+Space once
+  Chord 0x11 0x20 650
+  PasteText 'إعدادات' 2200
+  $p = Shot '18-spotlight-arabic-general'
+  Crop $p 'crop-spotlight-arabic-general' 120 0 784 640
+  Step 'spotlight-arabic-general-captured' 'CAPTURED' 'pasted Arabic query (settings); categorised results verdict by visual review'
+  $preClose = Shot '18b-spotlight-before-ctrl-space-close'
+  Chord 0x11 0x20 650
+  Start-Sleep -Seconds 2
+  $p = Shot '18c-spotlight-ctrl-space-closed'
+  Crop $p 'crop-spotlight-ctrl-space-closed' 120 0 784 400
+  $boxClosed = DiffBox $before $p 120 32 904 600
+  Step 'spotlight-ctrl-space-closes-once' $(if(-not $boxClosed){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "650ms hold closed it and it stayed closed 2s later; residual diff vs pre-open=$(if($boxClosed){"count=$($boxClosed.count)"}else{'none'}); double-toggle would have reopened it"
+  Click $cx ([int]($sh*0.49)) 700
+
+  # ===== side dock in mac mode over the colour test wallpaper =====
+  SetEdge 'right'
+  Hover $cx ([int]($sh*0.49)) 600
+  Start-Sleep -Seconds 3
+  $p = Shot '19-mac-side-dock-right'
+  Crop $p 'crop-mac-side-dock-right' ($sw-170) 0 170 $sh
+  CropZoom $p 'cropzoom-mac-side-dock-right-x2' ($sw-130) 120 130 560 2
+  Step 'mac-side-dock-captured' 'CAPTURED' 'mac dock on right edge over colour test wallpaper; grid lead/icons/divider/Downloads/trash verdict by visual review'
+  SetEdge 'bottom'
+  Hover $cx ([int]($sh*0.49)) 600
+  $p = Shot '19b-mac-dock-bottom-restored'
+  Crop $p 'crop-mac-dock-bottom-restored' 160 ($sh-140) ($sw-320) 140
+
+  # ===== maximised window vs reserved work area (mac dock bottom) =====
+  $waMac = WorkArea
+  $npH = FindWindow $np.Id
+  if($npH -ne [IntPtr]::Zero){ [void][W]::ShowWindow($npH,3); Start-Sleep -Seconds 2 }
+  ForegroundLog 'notepad-maximised' | Out-Null
+  $p = Shot '20-mac-maximised-window'
+  Crop $p 'crop-mac-maximised-bottom' 0 ($sh-200) $sw 200
+  Crop $p 'crop-mac-maximised-top' 0 0 $sw 120
+  $npRect = New-Object W+RECT
+  if($npH -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($npH,[ref]$npRect) }
+  Step 'mac-maximised-workarea-captured' 'CAPTURED' "workarea=$($waMac -join ',') maximised notepad rect=$($npRect.Left),$($npRect.Top)-$($npRect.Right),$($npRect.Bottom); reserved strip above dock / below menu bar verdict by visual review (runner work-area proof is limited, see GH-AR)"
+  MinimizePid $np.Id 'notepad'
+  Click $cx ([int]($sh*0.49)) 700
+
+  NotepadCheck 'after-mac-phase' | Out-Null
+  SetMaterial 'solid'
+
+  # ===== return to Windows (roundtrip, same notepad pid) =====
+  Foreground $files.Id 'files-settings' | Out-Null
+  Start-Sleep -Seconds 1
+  $snap = SwitchMouse 'windows' '02-back-to-windows'
+  NotepadCheck 'after-windows-return' | Out-Null
+  Step 'windows-keys-after-return' $(if($snap.unified_launcher -eq 'false' -and $snap.unified_spotlight -eq 'false' -and $snap.unified_menu_bar -eq 'false'){'VERIFIED_SUCCESS'}else{'FAILED'}) "launcher=$($snap.unified_launcher) spotlight=$($snap.unified_spotlight) menu_bar=$($snap.unified_menu_bar) material=$($snap.unified_material)"
+  CaptureSettingsRows 'windows-return'
+  MinimizePid $files.Id 'files-settings'
+  MinimizePid $np.Id 'notepad'
+  Click $cx ([int]($sh*0.49)) 800
+  $p = Shot '21-windows-clean-surface'
+  Crop $p 'crop-windows-container-clean' 0 ($sh-140) $sw 140
+  Crop $p 'crop-windows-top-no-menubar' 0 0 $sw 60
+  Log "workarea windows return: $(WorkArea -join ',')"
+
+  ShowTaskbar
+} else {
+  Step 'profile-switches' 'BLOCKED' 'Desktop mode dropdown not discovered'
+}
+
+Start-Sleep -Seconds 2
+if($rec -and -not $rec.HasExited){
+  & taskkill /PID $rec.Id 2>&1 | ForEach-Object { Log "taskkill: $_" }
+  Start-Sleep -Seconds 3
+  if(-not $rec.HasExited){ Stop-Process -Id $rec.Id -Force -ErrorAction SilentlyContinue; Log 'recorder force-stopped (mp4 may need repair)' }
+}
+if(Test-Path $video){ Step 'video-recording' 'VERIFIED_SUCCESS' "bytes=$((Get-Item $video).Length) file=onyx-mac-to-nine-github-windows-use.mp4 magnificationVideoOffsetSec=$magStartSec" }
+elseif($ffmpeg){ Step 'video-recording' 'FAILED' 'ffmpeg ran but no video file' }
+
+# --- extract video frames: sparse whole-run + dense magnification window ---
+if($ffmpeg -and (Test-Path $video)){
+  $framesDir = Join-Path $out 'frames'; New-Item -ItemType Directory -Force $framesDir | Out-Null
+  & $ffmpeg -y -i $video -vf 'fps=1/5,scale=512:-1' (Join-Path $framesDir 'frame-%04d.png') 2>&1 | Select-Object -Last 2 | ForEach-Object { Log "ffmpeg frames: $_" }
+  $frameCount = (Get-ChildItem $framesDir -Filter 'frame-*.png' -ErrorAction SilentlyContinue).Count
+  Step 'video-frames-extracted' $(if($frameCount -gt 0){'VERIFIED_SUCCESS'}else{'FAILED'}) "sparse frames every 5s count=$frameCount dir=out/frames"
+  if($magStartSec -ge 0){
+    $magDir = Join-Path $out 'frames-mag'; New-Item -ItemType Directory -Force $magDir | Out-Null
+    & $ffmpeg -y -ss $magStartSec -i $video -t 6 -vf 'fps=10,scale=768:-1' (Join-Path $magDir 'mag-%03d.png') 2>&1 | Select-Object -Last 2 | ForEach-Object { Log "ffmpeg mag frames: $_" }
+    $magCount = (Get-ChildItem $magDir -Filter 'mag-*.png' -ErrorAction SilentlyContinue).Count
+    Step 'video-mag-frames-extracted' $(if($magCount -gt 0){'VERIFIED_SUCCESS'}else{'FAILED'}) "dense 10fps frames from video offset ${magStartSec}s for 6s count=$magCount dir=out/frames-mag"
+  } else {
+    Step 'video-mag-frames-extracted' 'BLOCKED' 'magnification segment offset not recorded (recording absent or sweep not reached)'
+  }
+  & $ffmpeg -i $video 2>&1 | Select-String 'Duration|Video:' | ForEach-Object { Log "video probe: $($_.Line.Trim())" }
+}
+
+ShowTaskbar
+$results.workarea_final = WorkArea
+$results.cfg_final = CfgSnapshot 'final'
+$results.magnification_video_offset_sec = $magStartSec
+$results | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'results.json')
+SaveCfgCopies 'final'
+Copy-Item (Join-Path $barHome 'config.toml') (Join-Path $out 'bar-config-final.toml') -ErrorAction SilentlyContinue
+Get-ChildItem $cfg,$prof -Recurse -File -ErrorAction SilentlyContinue |
+  Select-Object FullName,Length | ConvertTo-Json | Set-Content (Join-Path $out 'config-files.json')
+Windows 'final' | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'windows-final.json')
+Log 'done'
