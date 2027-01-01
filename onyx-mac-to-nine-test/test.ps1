@@ -611,10 +611,10 @@ if($found){
   Hover $cx ([int]($sh*0.49)) 700
   $base = Shot '08-dock-base'
   $gridX = 0
-  foreach($x in 260..400 | Where-Object { $_ % 8 -eq 4 }){
+  foreach($x in 340..520 | Where-Object { $_ % 8 -eq 4 }){
     Hover $x $dockY 750
     $s = Shot "08-dock-scan-x$x"
-    $b = DiffBox $base $s ([Math]::Max(0,$x-80)) ($sh-150) ([Math]::Min($sw,$x+80)) ($sh-60)
+    $b = DiffBox $base $s ([Math]::Max(0,$x-80)) ($sh-280) ([Math]::Min($sw,$x+80)) ($sh-115)
     if($b){ Log "dock scan x=$x tooltip-ish diff $($b.x0),$($b.y0)-$($b.x1),$($b.y1) count=$($b.count)"; $gridX = $x; break }
     Log "dock scan x=$x no tooltip diff"
   }
@@ -841,7 +841,7 @@ if($found){
   CropZoom $p 'cropzoom-round2-trash-x2' ([int]($sw*0.62)) ($sh-130) 380 130 2
   Step 'round2-trash-full-captured' 'CAPTURED' 'seed sent to Recycle Bin, waited 4s (poll <=60s declared); full trash verdict by visual review'
   $trashMenu = $false
-  foreach($tx in @(($sw-210),($sw-180),($sw-240),($sw-150))){
+  foreach($tx in @(660,640,680,620,700)){
     $tb = Shot '26-round2-trash-menu-before'
     RightClick $tx $dockY 1100
     $tp = Shot '26-round2-trash-rightclick-menu'
