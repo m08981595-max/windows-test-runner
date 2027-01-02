@@ -1017,6 +1017,7 @@ if($found){
 
 
   # ===== ROUND4: clean named shots (36-44) =====
+  Click 136 676 600
   MinimizeOthers
   MinimizeAllFiles 'files-before-round4'
   MinimizePid $np.Id 'notepad-before-round4'
@@ -1085,11 +1086,12 @@ if($found){
   Key '{ESC}' 700; Key '{ESC}' 700
   Click $cx ([int]($sh*0.49)) 600
 
-  # Magnification settled on exact centre
-  Hover $magCentreX $dockY 1400
+  # Magnification settled on the apps grid cell (no window-preview card
+  # covering the dock, unlike the terminal cell with two runner windows)
+  Hover $gridX $dockY 1200
   $p = Shot '43-round4-magnification'
   Crop $p 'crop-round4-magnification' 160 ($sh-220) ($sw-320) 220
-  Step 'round4-magnification-captured' 'CAPTURED' "hover exact centre x=$magCentreX settled; graded neighbours, calm dock verdict by visual review"
+  Step 'round4-magnification-captured' 'CAPTURED' "hover apps grid x=$gridX settled; graded neighbours, calm dock verdict by visual review"
   Hover $cx ([int]($sh*0.49)) 700
 
   # Mission Control (ONYX, full screen in mac mode) via View menu
@@ -1149,6 +1151,9 @@ if($found){
   Wheel 760 400 60
   Start-Sleep -Seconds 1
   $p = Shot 'switch-back-settings-top'
+  # mac layout puts the Desktop mode field higher than windows layout
+  # (ddY from first discovery clicked the card below it): rediscover.
+  DiscoverDropdown 'back' | Out-Null
   $snap = SwitchMouse 'windows' '02-back-to-windows'
   NotepadCheck 'after-windows-return' | Out-Null
   Step 'windows-keys-after-return' $(if($snap.unified_launcher -eq 'false' -and $snap.unified_spotlight -eq 'false' -and $snap.unified_menu_bar -eq 'false'){'VERIFIED_SUCCESS'}else{'FAILED'}) "launcher=$($snap.unified_launcher) spotlight=$($snap.unified_spotlight) menu_bar=$($snap.unified_menu_bar) material=$($snap.unified_material)"
