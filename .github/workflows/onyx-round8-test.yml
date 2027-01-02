@@ -1,0 +1,23 @@
+name: ONYX round8 test (GitHub Windows)
+on:
+  push:
+    paths:
+      - 'onyx-round8-test/**'
+      - '.github/workflows/onyx-round8-test.yml'
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ONYX round8 test (screenshots + video + frames)
+        shell: pwsh
+        run: ./onyx-round8-test/test.ps1
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-round8-evidence
+          path: onyx-round8-test/out
+          if-no-files-found: warn
