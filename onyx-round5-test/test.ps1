@@ -1227,25 +1227,39 @@ if($found){
   TypeText 'NORMAL CLIP' 1400
   $p = Shot '61-round5-clips-search-normal-present'
   Step 'round5-clipboard-normal-present' 'CAPTURED' 'searched NORMAL CLIP; the normal clip is present - pair with 60 is the secrets evidence, verdict by visual review'
-  Key '{ESC}' 800
-  Click $cx ([int]($sh*0.49)) 700
+  Key '{ESC}' 700; Key '{ESC}' 700
+  Click 60 ($sh-150) 700
+  Hover 40 60 600
 
   Set-Clipboard -Value 'https://example.com/onyx-round5'; Start-Sleep -Seconds 2
   $qrBefore = Shot '62-round5-qr-before'
-  Chord 0x5B 0x56 450
-  Start-Sleep -Seconds 1
-  $p = Shot '62-round5-clips-link-selected'
-  $qrBox = DiffBox $qrBefore $p 60 32 ($sw-60) ($sh-70)
+  $qrBox = $null
+  foreach($attempt in 1..2){
+    Chord 0x5B 0x56 450
+    Start-Sleep -Seconds 1
+    $p = Shot '62-round5-clips-link-selected'
+    $qrBox = DiffBox $qrBefore $p 60 32 ($sw-60) ($sh-70)
+    if($qrBox){ break }
+    Log "clips QR open attempt $attempt no panel, retrying"
+    Hover 40 60 600
+  }
   if($qrBox){
+    # Hover the first (newest) row so it is the selected clip, not
+    # whatever row the parked pointer happened to cover.
+    Hover ($qrBox.x0 + 150) ($qrBox.y0 + 102) 1000
+    $p = Shot '62b-round5-clips-link-hover-selected'
     # Closer card bottom row icons from right: delete, pin, QR, globe, copy.
-    $qrBtnX = $qrBox.x1 - 18 - 18 - 72; $qrBtnY = $qrBox.y1 - 66
+    # Row centre is 36px above the panel diff-box bottom (calibrated
+    # from the first round5 run shots, where -66 missed above the row).
+    $qrBtnX = $qrBox.x1 - 18 - 18 - 72; $qrBtnY = $qrBox.y1 - 36
     Click $qrBtnX $qrBtnY 1600
     $p = Shot '63-round5-clips-qr-code'
     CropZoom $p 'cropzoom-round5-qr-x2' ([int]($sw*0.52)) 60 ([int]($sw*0.46)) ([int]($sh*0.78)) 2
     Step 'round5-clipboard-qr' 'CAPTURED' "clicked QR icon at $qrBtnX,$qrBtnY (3rd from right in closer bottom row) panel box=$($qrBox.x0),$($qrBox.y0)-$($qrBox.x1),$($qrBox.y1); QR for https://example.com/onyx-round5 decoded from the shot after download, visual verdict if decode unavailable"
   } else { Step 'round5-clipboard-qr' 'FAILED' 'clips panel not located by diff for QR' }
-  Key '{ESC}' 800
-  Click $cx ([int]($sh*0.49)) 700
+  Key '{ESC}' 700; Key '{ESC}' 700
+  Click 60 ($sh-150) 700
+  Hover 40 60 600
 
   # OCR: generated image with clear English text, copied as image.
   try {
@@ -1265,14 +1279,22 @@ if($found){
     Step 'round5-ocr-image-copied' 'VERIFIED_SUCCESS' "generated OCR test image copied to clipboard, saved at $ocrImgPath (test art only)"
   } catch { Step 'round5-ocr-image-copied' 'FAILED' "$_" }
   $ocrBefore = Shot '64-round5-ocr-before'
-  Chord 0x5B 0x56 450
-  Start-Sleep -Seconds 1
-  $p = Shot '64-round5-clips-picture-selected'
-  $ocrBox = DiffBox $ocrBefore $p 60 32 ($sw-60) ($sh-70)
+  $ocrBox = $null
+  foreach($attempt in 1..2){
+    Chord 0x5B 0x56 450
+    Start-Sleep -Seconds 1
+    $p = Shot '64-round5-clips-picture-selected'
+    $ocrBox = DiffBox $ocrBefore $p 60 32 ($sw-60) ($sh-70)
+    if($ocrBox){ break }
+    Log "clips OCR open attempt $attempt no panel, retrying"
+    Hover 40 60 600
+  }
   if($ocrBox){
+    Hover ($ocrBox.x0 + 150) ($ocrBox.y0 + 102) 1000
+    $p = Shot '64b-round5-clips-picture-hover-selected'
     # Image closer icons from right: delete, pin, reveal, edit, OCR, copy
     # (OCR absent if Windows has no OCR language: 5th from right is copy).
-    $ocrBtnX = $ocrBox.x1 - 18 - 18 - 144; $ocrBtnY = $ocrBox.y1 - 66
+    $ocrBtnX = $ocrBox.x1 - 18 - 18 - 144; $ocrBtnY = $ocrBox.y1 - 36
     Click $ocrBtnX $ocrBtnY 3500
     $p = Shot '65-round5-clips-ocr-after'
     $clipAfter = ''
@@ -1280,8 +1302,8 @@ if($found){
     $ocrOk = $clipAfter -match 'ONYX' -and $clipAfter -match '12345'
     Step 'round5-clipboard-ocr' $(if($ocrOk){'VERIFIED_SUCCESS'}else{'BLOCKED'}) "clicked OCR icon at $ocrBtnX,$ocrBtnY panel box=$($ocrBox.x0),$($ocrBox.y0)-$($ocrBox.x1),$($ocrBox.y1); clipboard after='$($clipAfter.Trim())'; no match may mean no OCR language on runner (button absent, copy clicked) - environment BLOCKED, visual verdict from 64/65"
   } else { Step 'round5-clipboard-ocr' 'FAILED' 'clips panel not located by diff for OCR' }
-  Key '{ESC}' 800
-  Click $cx ([int]($sh*0.49)) 700
+  Key '{ESC}' 700; Key '{ESC}' 700
+  Click 60 ($sh-150) 700
 
   # Preview peek: two Notepad windows, hover dock app, dwell on cards.
   $peekDir = Join-Path $env:USERPROFILE 'Documents\ONYX-Peek-Test'
@@ -1300,22 +1322,35 @@ if($found){
   Step 'round5-peek-windows' 'CAPTURED' "two notepad windows pid=$($peek1.Id),$($peek2.Id) placed left/right; titles PeekOne/PeekTwo verdict by visual review"
   # Scan dock cells for the one whose hover opens preview cards
   # (wide diff above the dock, not a small tooltip).
-  $peekCellX = -1; $peekPanel = $null
+  # Scan every dock cell and keep the WIDEST preview panel: Notepad
+  # has three windows (untitled + PeekOne + PeekTwo) so its panel is
+  # widest; the first panel found in run 1 was ONYX Settings (2 cards).
+  $peekCellX = -1; $peekPanel = $null; $peekWidest = 0
   for($sx = $gridX; $sx -lt ($sw - 120); $sx += 54){
     Hover $sx $dockY 1100
     $probe = Shot "66-round5-peek-scan-x$sx"
     $box = DiffBox $peekBase $probe 60 ($sh-340) ($sw-60) ($sh-70)
     if($box -and ($box.x1-$box.x0) -gt 220 -and ($box.y1-$box.y0) -gt 90){
-      $peekCellX = $sx; $peekPanel = $box
-      Log "peek preview panel found at dock x=$sx box=$($box.x0),$($box.y0)-$($box.x1),$($box.y1)"
-      break
+      Log "peek scan dock x=$sx panel box=$($box.x0),$($box.y0)-$($box.x1),$($box.y1) width=$($box.x1-$box.x0)"
+      if(($box.x1-$box.x0) -gt $peekWidest){
+        $peekWidest = $box.x1-$box.x0; $peekCellX = $sx; $peekPanel = $box
+      }
     }
+    Hover $cx ([int]($sh*0.49)) 500
+  }
+  if($peekCellX -gt 0){
+    Hover $peekCellX $dockY 1300
+    $probe = Shot '66b-round5-peek-panel-chosen'
+    $box = DiffBox $peekBase $probe 60 ($sh-340) ($sw-60) ($sh-70)
+    if($box){ $peekPanel = $box }
+    Log "peek chosen dock x=$peekCellX widest panel width=$peekWidest box=$($peekPanel.x0),$($peekPanel.y0)-$($peekPanel.x1),$($peekPanel.y1)"
   }
   if($peekCellX -gt 0){
     if($recStart){ $script:peekStartSec = [int]((Get-Date) - $recStart).TotalSeconds }
     $cardY = [int](($peekPanel.y0 + $peekPanel.y1) / 2)
-    $card1X = $peekPanel.x0 + 90
-    $card2X = $peekPanel.x1 - 90
+    $panelW = $peekPanel.x1 - $peekPanel.x0
+    $card1X = $peekPanel.x0 + [int]($panelW / 6)
+    $card2X = $peekPanel.x1 - [int]($panelW / 6)
     Hover $card1X $cardY 1300
     $p = Shot '67-round5-peek-card-one'
     $peekDiff1 = DiffBox $peekBase $p 0 30 $sw ($sh-70)
@@ -1330,6 +1365,9 @@ if($found){
     $dragRectBefore = New-Object W+RECT
     $dh = FindWindow $peek1.Id
     if($dh -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($dh,[ref]$dragRectBefore) }
+    $dragRect2Before = New-Object W+RECT
+    $dh2 = FindWindow $peek2.Id
+    if($dh2 -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($dh2,[ref]$dragRect2Before) }
     Hover $peekCellX $dockY 1200
     [W]::SetCursorPos($card1X,$cardY) | Out-Null; Start-Sleep -Milliseconds 700
     [W]::mouse_event(0x0002,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 300
@@ -1342,8 +1380,11 @@ if($found){
     $dragRectAfter = New-Object W+RECT
     $dh = FindWindow $peek1.Id
     if($dh -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($dh,[ref]$dragRectAfter) }
-    $moved = ($dragRectAfter.Left -ne $dragRectBefore.Left) -or ($dragRectAfter.Top -ne $dragRectBefore.Top)
-    Step 'round5-preview-drag' $(if($moved){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "dragged first preview card to 300,240; PeekOne rect before=$($dragRectBefore.Left),$($dragRectBefore.Top) after=$($dragRectAfter.Left),$($dragRectAfter.Top); card-to-window mapping verdict by visual review"
+    $dragRect2After = New-Object W+RECT
+    $dh2 = FindWindow $peek2.Id
+    if($dh2 -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($dh2,[ref]$dragRect2After) }
+    $moved = ($dragRectAfter.Left -ne $dragRectBefore.Left) -or ($dragRectAfter.Top -ne $dragRectBefore.Top) -or ($dragRect2After.Left -ne $dragRect2Before.Left) -or ($dragRect2After.Top -ne $dragRect2Before.Top)
+    Step 'round5-preview-drag' $(if($moved){'VERIFIED_SUCCESS'}else{'CAPTURED'}) "dragged first preview card to 300,240; PeekOne rect before=$($dragRectBefore.Left),$($dragRectBefore.Top) after=$($dragRectAfter.Left),$($dragRectAfter.Top); PeekTwo before=$($dragRect2Before.Left),$($dragRect2Before.Top) after=$($dragRect2After.Left),$($dragRect2After.Top); card-to-window mapping verdict by visual review"
   } else {
     Step 'round5-peek' 'BLOCKED' 'no dock cell opened preview cards in scan from gridX step 54; peek not proven this run, scan shots 66-round5-peek-scan-* kept'
   }
