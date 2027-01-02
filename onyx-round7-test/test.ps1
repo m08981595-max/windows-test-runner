@@ -1306,7 +1306,7 @@ if($found){
   Hover 40 120 900
   $p = Shot '89-round7-mission-no-hover'
   Step 'round7-mission-no-hover-captured' 'CAPTURED' 'Mission windows distributed bigger filling the room, no postage stamps, no grey icon-only box verdict by visual review'
-  Hover 512 400 1300
+  Hover 150 190 1300
   $p = Shot '90-round7-mission-hover'
   Step 'round7-mission-hover-captured' 'CAPTURED' 'hover: exactly one whole title, no duplicate above/below, no pin button verdict by visual review'
   Key '{ESC}' 900
