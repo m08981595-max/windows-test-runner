@@ -953,9 +953,9 @@ if($found){
   MinimizeAllFiles 'files-before-round3-launcher'
   Click $cx ([int]($sh*0.49)) 700
   Click $gridX $dockY 1700
-  Hover ([int]($sw*0.2)) ([int]($sh*0.3)) 600
+  Hover $cx ([int]($sh*0.86)) 600
   $p = Shot '34-round3-launcher-fresh-no-wash'
-  Step 'round3-launcher-fresh-captured' 'CAPTURED' 'fresh open, mouse moved over grid; no selection wash, coloured tiles/basic art verdict by visual review'
+  Step 'round3-launcher-fresh-captured' 'CAPTURED' 'fresh open, mouse parked on empty area; no selection/hover wash, coloured tiles/basic art verdict by visual review'
   Key '{RIGHT}' 500; Key '{RIGHT}' 700
   $p = Shot '34b-round3-launcher-arrows-wash'
   Step 'round3-launcher-arrows-captured' 'CAPTURED' 'Right Right; soft wash on chosen tile only, no frame, verdict by visual review'
