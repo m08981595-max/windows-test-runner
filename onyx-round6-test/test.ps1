@@ -673,7 +673,7 @@ if($found){
   Hover $cx ([int]($sh*0.49)) 700
   $base = Shot '08-dock-base'
   $gridX = 0
-  foreach($x in 300..560 | Where-Object { $_ % 8 -eq 4 }){
+  foreach($x in 340..560 | Where-Object { $_ % 8 -eq 4 }){
     Hover $x $dockY 750
     $s = Shot "08-dock-scan-x$x"
     $b = DiffBox $base $s ([Math]::Max(0,$x-80)) ($sh-280) ([Math]::Min($sw,$x+80)) ($sh-115)
@@ -881,12 +881,12 @@ if($found){
   MinimizePid $files.Id 'files-before-go'
   Click $cx ([int]($sh*0.49)) 800
   $gb = Shot '23-round2-go-before'
-  Click 285 15 1200
+  Click 322 15 1200
   $gp = Shot '23-round2-go-menu'
   $gbox = DiffBox $gb $gp 150 30 750 500
   $goFound = [bool]$gbox
   if($gbox){ Crop $gp 'crop-round2-go-menu' 150 0 600 500 }
-  Step 'round2-go-menu' $(if($goFound){'CAPTURED'}else{'FAILED'}) "desktop menubar Go at 285,15 popup=$(if($gbox){"$($gbox.x0),$($gbox.y0)-$($gbox.x1),$($gbox.y1)"}else{'none'}); Go items verdict by visual review of 23"
+  Step 'round2-go-menu' $(if($goFound){'CAPTURED'}else{'FAILED'}) "desktop menubar Go at 322,15 popup=$(if($gbox){"$($gbox.x0),$($gbox.y0)-$($gbox.x1),$($gbox.y1)"}else{'none'}); Go items verdict by visual review of 23"
   Key '{ESC}' 600
   MinimizePid $files.Id 'files-round2'
   # ===== ROUND2: desktop right, blue folder, no arrows, no Recycle Bin =====
@@ -951,10 +951,10 @@ if($found){
   MinimizePid $files.Id 'files-before-mc'
   Click $cx ([int]($sh*0.49)) 700
   $mcb = Shot '30-round2-mission-control-before'
-  Click 232 15 1100
+  Click 276 15 1100
   $p = Shot '30a-round2-view-menu'
   Crop $p 'crop-round2-view-menu' 150 0 450 260
-  Click 270 55 1600
+  Click 320 55 1600
   $p = Shot '30-round2-mission-control'
   $mcbox = DiffBox $mcb $p 0 30 $sw ($sh-80)
   Step 'round2-mission-control' $(if($mcbox){'CAPTURED'}else{'FAILED'}) "View>Task View (ONYX Mission Control, not native Win+Tab) diff=$(if($mcbox){"count=$($mcbox.count) box $($mcbox.x0),$($mcbox.y0)-$($mcbox.x1),$($mcbox.y1)"}else{'none'}); thin spaces strip + bare windows verdict by visual review"
@@ -1096,12 +1096,12 @@ if($found){
   MinimizeOthers; MinimizeAllFiles 'files-before-round4-mc'; MinimizePid $np.Id 'notepad-before-round4-mc'
   Click $cx ([int]($sh*0.49)) 700
   $mcb4 = Shot '44-round4-mission-control-before'
-  Click 232 15 1100
+  Click 276 15 1100
   $p = Shot '44a-round4-view-menu'
-  Click 270 55 1800
+  Click 320 55 1800
   $p = Shot '44-round4-mission-control'
   $mcbox4 = DiffBox $mcb4 $p 0 30 $sw ($sh-80)
-  Step 'round4-mission-control' $(if($mcbox4){'CAPTURED'}else{'FAILED'}) "View menu item at 270,55 diff=$(if($mcbox4){"count=$($mcbox4.count) box $($mcbox4.x0),$($mcbox4.y0)-$($mcbox4.x1),$($mcbox4.y1)"}else{'none'}); full-screen blurred surface, thin spaces strip, bare windows at true aspect, hover-only title/buttons, no orange discs, dock above verdict by visual review"
+  Step 'round4-mission-control' $(if($mcbox4){'CAPTURED'}else{'FAILED'}) "View menu item at 320,55 diff=$(if($mcbox4){"count=$($mcbox4.count) box $($mcbox4.x0),$($mcbox4.y0)-$($mcbox4.x1),$($mcbox4.y1)"}else{'none'}); full-screen blurred surface, thin spaces strip, bare windows at true aspect, hover-only title/buttons, no orange discs, dock above verdict by visual review"
   Key '{ESC}' 900
   Click $cx ([int]($sh*0.49)) 600
   MinimizePid $np.Id 'notepad-after-round4-mc'
@@ -1152,12 +1152,14 @@ if($found){
   Foreground $finder6.Id 'finder-round6-normal' | Out-Null
   $fw = FindWindow $finder6.Id; $fr = New-Object W+RECT
   if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
+  Hover 60 700 700
   $p = Shot '73-round6-finder-normal'
   Step 'round6-finder-normal-captured' 'CAPTURED' "finder pid=$($finder6.Id) rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom); Kind whole (Comma-separated values/Markdown/Document/Spreadsheet/Archive/Code), drawn ONYX type icons, Inter, verdict by visual review"
   if($fw -ne [IntPtr]::Zero){ [void][W]::ShowWindow($fw,3); [void][W]::SetForegroundWindow($fw); Start-Sleep -Seconds 3 }
   $fw = FindWindow $finder6.Id; $fr = New-Object W+RECT
   if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
   $wa6f = WorkArea
+  Hover 60 700 700
   $p = Shot '74-round6-finder-maximised'
   Crop $p 'crop-round6-finder-max-top' 0 0 $sw 120
   Crop $p 'crop-round6-finder-max-bottom' 0 ($sh-190) $sw 190
@@ -1202,9 +1204,9 @@ if($found){
   Foreground $finder6.Id 'finder-before-mission' | Out-Null
   $fw0 = FindWindow $finder6.Id
   if($fw0 -ne [IntPtr]::Zero){ [void][W]::ShowWindow($fw0,9); [void][W]::MoveWindow($fw0,300,120,560,420,$true); Start-Sleep -Seconds 1 }
-  Click 232 15 1100
+  Click 276 15 1100
   $p = Shot '77a-round6-view-menu'
-  Click 270 55 1800
+  Click 320 55 1800
   Hover 40 120 900
   $p = Shot '77-round6-mission-no-hover'
   Step 'round6-mission-no-hover-captured' 'CAPTURED' 'Mission Control, pointer parked away; thin 36px spaces strip, bare windows at true aspect with one scale, no titles/buttons, no orange discs, no white screen rim, verdict by visual review'
