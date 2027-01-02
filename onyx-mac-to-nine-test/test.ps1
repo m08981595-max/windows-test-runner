@@ -640,6 +640,11 @@ if($found){
   }
   Step 'launcher-grid-icon-found' $(if($gridX -gt 0){'VERIFIED_SUCCESS'}else{'FAILED'}) "leftmost dock cell with tooltip at x=$gridX,y=$dockY (grid lead icon)"
   if($gridX -eq 0){ $gridX = 312 }
+  # The scan finds the tooltip's rightward drift under
+  # magnification, not the icon centre: clicking the scanned x
+  # landed on the next icon and opened Settings over Launcher
+  # (round3 attempts 1-3). The grid centre stands 16px left.
+  $gridX = $gridX - 16
 
   # tooltip: settle on a mid-dock cell, long hover, tight crop above dock
   Hover $cx $dockY 1800
