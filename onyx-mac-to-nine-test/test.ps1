@@ -1,4 +1,6 @@
-# ONYX mac-to-nine ROUND2: GitHub Windows capture (round1 scene + round2 shots 22-31).
+# ONYX mac-to-nine ROUND3: GitHub Windows capture (round1/2 scene + round3 shots 32-35:
+# Finder window real content normal+maximised, Launcher fresh no-wash vs arrows,
+# Spotlight folder breadcrumb; glass seed of the fresh macOS profile asserted).
 # Adapted from launcher-spotlight-20270101/github-windows/test.ps1 (same
 # helpers / seed profile / mouse switch path / taskbar-hide discipline).
 # Purpose per REVIEW-AR.md "Windows round": named shots, not general ones -
@@ -239,14 +241,17 @@ Expand-Archive (Join-Path $root 'pkg.zip') $pkg -Force
 if(Test-Path (Join-Path $pkg 'version.txt')){ Log "pkg version: $(Get-Content (Join-Path $pkg 'version.txt') -Raw)" }
 
 
-# --- round2: compose unit tests on real Windows (Wine absent on build box) ---
-$composeExe = Join-Path $pkg 'tests\smooth_compose_test.exe'
-if(Test-Path $composeExe){
-  $cout = & $composeExe 2>&1 | Out-String
-  Set-Content (Join-Path $out 'compose-test-windows.log') $cout -Encoding utf8
-  $cok = $cout -match 'test result: ok'
-  Step 'compose-tests-windows' $(if($cok){'VERIFIED_SUCCESS'}else{'FAILED'}) "exit=$LASTEXITCODE log=compose-test-windows.log tail=$(($cout -split "`n" | Select-Object -Last 3) -join ' | ')"
-} else { Step 'compose-tests-windows' 'BLOCKED' 'compose test exe not in package' }
+# --- unit test exes on real Windows (Wine absent on build box) ---
+$testExes = @(Get-ChildItem (Join-Path $pkg 'tests') -Filter '*.exe' -ErrorAction SilentlyContinue)
+if($testExes.Count -gt 0){
+  foreach($te in $testExes){
+    $tout = & $te.FullName 2>&1 | Out-String
+    $tlog = "$($te.BaseName)-windows.log"
+    Set-Content (Join-Path $out $tlog) $tout -Encoding utf8
+    $tok = $tout -match 'test result: ok'
+    Step "tests-windows-$($te.BaseName)" $(if($tok){'VERIFIED_SUCCESS'}else{'FAILED'}) "exit=$LASTEXITCODE log=$tlog tail=$(($tout -split "`n" | Select-Object -Last 3) -join ' | ')"
+  }
+} else { Step 'tests-windows' 'BLOCKED' 'no test exes in package' }
 
 # --- seed Spotlight test files BEFORE the bar starts (indexing head start) ---
 # Unique token ONYXMACNINE in every name so one query must surface the file
@@ -271,13 +276,20 @@ foreach($seedRoot in $seedRoots){
   Set-Content $f3 'ONYX mac-to-nine Arabic settings search companion test file.' -Encoding utf8
   $seededPaths += @($testDir,$subDir,$f1,$f2,$f3)
 }
+# Finder window content: a real folder with real files/folders to open.
+$finderDir = Join-Path $env:USERPROFILE 'Documents\ONYX-Finder-Test'
+foreach($sub in @('Projects','Photos','Archive')){ New-Item -ItemType Directory -Force (Join-Path $finderDir $sub) | Out-Null }
+Set-Content (Join-Path $finderDir 'Notes.txt') 'Finder round3 content note.' -Encoding utf8
+Set-Content (Join-Path $finderDir 'Budget.csv') "item,cost`ntest,1" -Encoding utf8
+Set-Content (Join-Path $finderDir 'Projects\Plan.md') '# Plan' -Encoding utf8
+Set-Content (Join-Path $finderDir 'Readme.md') '# ONYX Finder test folder' -Encoding utf8
 $deskDir = Join-Path $env:USERPROFILE 'Desktop\ONYX-Blue-Test'
 New-Item -ItemType Directory -Force $deskDir | Out-Null
 Set-Content (Join-Path $deskDir 'inside.txt') 'blue folder test' -Encoding utf8
 $trashSeed = Join-Path $env:USERPROFILE 'Desktop\ONYX-Trash-Seed.txt'
 Set-Content $trashSeed 'seeded then recycled by scenario to make trash full' -Encoding utf8
 try { $ws = New-Object -ComObject WScript.Shell; $lnk = $ws.CreateShortcut((Join-Path $env:USERPROFILE 'Desktop\ONYX-Shortcut-Test.lnk')); $lnk.TargetPath = "$env:WINDIR\System32\notepad.exe"; $lnk.Save() } catch { Log "shortcut seed failed: $_" }
-$seededPaths += @($deskDir,$trashSeed)
+$seededPaths += @($deskDir,$trashSeed,$finderDir)
 $results.seeded_test_paths = $seededPaths
 Step 'seed-spotlight-test-files' 'VERIFIED_SUCCESS' "token=ONYXMACNINE paths=$($seededPaths -join ' ; ')"
 
@@ -293,6 +305,9 @@ Set-Content $settingsPath $seed -Encoding utf8
 $env:ONYX_EXPLORER_CONFIG_DIR = $cfg
 $env:RUSTYFILES_CONFIG_DIR = $prof
 $env:RUSTYFILES_MULTI_INSTANCE = '1'
+# Round3: hide the protected-desktop test banner from captures only;
+# the guard itself (read-only real desktop) is unchanged.
+$env:ONYX_DESKTOP_SNAPSHOT = '1'
 $env:ONYX_BAR_EXE = Join-Path $pkg 'engines\onyx-bar.exe'
 $barHome = Join-Path $root 'barhome'; New-Item -ItemType Directory -Force $barHome | Out-Null
 $env:ONYX_BAR_HOME = $barHome
@@ -557,6 +572,9 @@ if($found){
   $snap = SwitchMouse 'macos' '01-to-macos'
   NotepadCheck 'after-macos' | Out-Null
   Step 'mac-keys-after-switch' $(if($snap.unified_launcher -eq 'true' -and $snap.unified_spotlight -eq 'true' -and $snap.unified_menu_bar -eq 'true'){'VERIFIED_SUCCESS'}else{'FAILED'}) "launcher=$($snap.unified_launcher) spotlight=$($snap.unified_spotlight) menu_bar=$($snap.unified_menu_bar) material=$($snap.unified_material)"
+  # Round3: this profile was created fresh by this scenario, so the
+  # macOS material standing right after the switch IS the seed.
+  Step 'round3-fresh-macos-seeds-glass' $(if($snap.unified_material -eq 'glass'){'VERIFIED_SUCCESS'}else{'FAILED'}) "fresh profile, first macOS entry, unified material=$($snap.unified_material) before any material edit in this scenario"
 
   # mac-mode settings rows (all three live here)
   CaptureSettingsRows 'macos'
@@ -891,6 +909,49 @@ if($found){
   Key '{ESC}' 900
   Click $cx ([int]($sh*0.49)) 600
   MinimizePid $np.Id 'notepad-mc'
+
+  # ===== ROUND3: Finder window, real content, normal + maximised =====
+  $finder = Start-Process (Join-Path $pkg 'engines\onyx-files.exe') -ArgumentList "`"$finderDir`"" -PassThru
+  Start-Sleep -Seconds 8
+  Foreground $finder.Id 'finder-round3' | Out-Null
+  Start-Sleep -Seconds 2
+  $fw = FindWindow $finder.Id; $fr = New-Object W+RECT
+  if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
+  $p = Shot '32-round3-finder-normal'
+  Crop $p 'crop-round3-finder-toolbar' $fr.Left $fr.Top ([Math]::Max(200,$fr.Right-$fr.Left)) 120
+  Step 'round3-finder-normal-captured' 'CAPTURED' "finder pid=$($finder.Id) rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom) folder=$finderDir; one toolbar, traffic lights in sidebar segment, no cut/copy row, Favorites/Locations, real content verdict by visual review"
+  if($fw -ne [IntPtr]::Zero){ [void][W]::ShowWindow($fw,3); [void][W]::SetForegroundWindow($fw); Start-Sleep -Seconds 3 }
+  $fw = FindWindow $finder.Id; $fr = New-Object W+RECT
+  if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
+  $waFinder = WorkArea
+  $p = Shot '33-round3-finder-maximised'
+  Crop $p 'crop-round3-finder-max-top' 0 0 $sw 140
+  Crop $p 'crop-round3-finder-max-bottom' 0 ($sh-180) $sw 180
+  $clears = ($fr.Top -ge 24) -and ($fr.Bottom -le ($sh-50))
+  Step 'round3-finder-maximised-clears-strips' $(if($clears){'VERIFIED_SUCCESS'}else{'FAILED'}) "maximised rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom) screen=${sw}x${sh} workarea=$($waFinder -join ','); top below menu bar and bottom above dock, traffic lights whole verdict by visual review of 33"
+  Stop-Process -Id $finder.Id -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 2
+  Click $cx ([int]($sh*0.49)) 700
+
+  # ===== ROUND3: Launcher fresh (no wash) vs keyboard arrows (wash) =====
+  Click $gridX $dockY 1700
+  Hover ([int]($sw*0.2)) ([int]($sh*0.3)) 600
+  $p = Shot '34-round3-launcher-fresh-no-wash'
+  Step 'round3-launcher-fresh-captured' 'CAPTURED' 'fresh open, mouse moved over grid; no selection wash, coloured tiles/basic art verdict by visual review'
+  Key '{RIGHT}' 500; Key '{RIGHT}' 700
+  $p = Shot '34b-round3-launcher-arrows-wash'
+  Step 'round3-launcher-arrows-captured' 'CAPTURED' 'Right Right; soft wash on chosen tile only, no frame, verdict by visual review'
+  Key '{ESC}' 900
+  Click $cx ([int]($sh*0.49)) 600
+
+  # ===== ROUND3: Spotlight folder blue + breadcrumb path =====
+  Chord 0x11 0x20 650
+  TypeText 'ONYXMACNINE-Test-Folder' 3000
+  $p = Shot '35-round3-spotlight-folder-breadcrumb'
+  Crop $p 'crop-round3-spotlight-folder' 120 0 784 680
+  Step 'round3-spotlight-folder-captured' 'CAPTURED' 'query ONYXMACNINE-Test-Folder on glass material; blue folder (not yellow), breadcrumb path (not raw C:\...), no-box search, blue selection, blur verdict by visual review'
+  Key '{ESC}' 700; Key '{ESC}' 700
+  Click $cx ([int]($sh*0.49)) 600
 
   # ===== side dock in mac mode over the colour test wallpaper =====
   MinimizePid $files.Id 'files-settings'
