@@ -1249,9 +1249,9 @@ if($found){
     Hover ($qrBox.x0 + 150) ($qrBox.y0 + 102) 1000
     $p = Shot '62b-round5-clips-link-hover-selected'
     # Closer card bottom row icons from right: delete, pin, QR, globe, copy.
-    # Row centre is 36px above the panel diff-box bottom (calibrated
-    # from the first round5 run shots, where -66 missed above the row).
-    $qrBtnX = $qrBox.x1 - 18 - 18 - 72; $qrBtnY = $qrBox.y1 - 36
+    # Icon centres measured from run2 shots: QR at box.x1-76,
+    # row centre box.y1-77 (run1 -66 and run2 -36 both missed).
+    $qrBtnX = $qrBox.x1 - 76; $qrBtnY = $qrBox.y1 - 77
     Click $qrBtnX $qrBtnY 1600
     $p = Shot '63-round5-clips-qr-code'
     CropZoom $p 'cropzoom-round5-qr-x2' ([int]($sw*0.52)) 60 ([int]($sw*0.46)) ([int]($sh*0.78)) 2
@@ -1294,7 +1294,7 @@ if($found){
     $p = Shot '64b-round5-clips-picture-hover-selected'
     # Image closer icons from right: delete, pin, reveal, edit, OCR, copy
     # (OCR absent if Windows has no OCR language: 5th from right is copy).
-    $ocrBtnX = $ocrBox.x1 - 18 - 18 - 144; $ocrBtnY = $ocrBox.y1 - 36
+    $ocrBtnX = $ocrBox.x1 - 129; $ocrBtnY = $ocrBox.y1 - 77
     Click $ocrBtnX $ocrBtnY 3500
     $p = Shot '65-round5-clips-ocr-after'
     $clipAfter = ''
@@ -1350,12 +1350,14 @@ if($found){
     $cardY = [int](($peekPanel.y0 + $peekPanel.y1) / 2)
     $panelW = $peekPanel.x1 - $peekPanel.x0
     $card1X = $peekPanel.x0 + [int]($panelW / 6)
-    $card2X = $peekPanel.x1 - [int]($panelW / 6)
-    Hover $card1X $cardY 1300
+    $card2X = $peekPanel.x0 + [int]($panelW * 3 / 8)
+    foreach($wx in @(($card1X-60),($card1X-30),$card1X)){ Hover $wx $cardY 350 }
+    Start-Sleep -Milliseconds 1500
     $p = Shot '67-round5-peek-card-one'
     $peekDiff1 = DiffBox $peekBase $p 0 30 $sw ($sh-70)
     Step 'round5-peek-one' 'CAPTURED' "dwelled 1300ms on first preview card at $card1X,$cardY diff vs windows-open=$(if($peekDiff1){"count=$($peekDiff1.count)"}else{'none'}); one window full, rest glass verdict by visual review; videoOffsetSec=$peekStartSec"
-    Hover $card2X $cardY 1300
+    foreach($wx in @([int](($card1X+$card2X)/2),$card2X)){ Hover $wx $cardY 350 }
+    Start-Sleep -Milliseconds 1500
     $p = Shot '68-round5-peek-card-two'
     Step 'round5-peek-two' 'CAPTURED' "moved to second preview card at $card2X,$cardY; peek switched to the other window verdict by visual review"
     Hover $cx ([int]($sh*0.49)) 1200
