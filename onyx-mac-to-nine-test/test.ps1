@@ -138,6 +138,7 @@ function Foreground($targetPid,$label){
   else { Log "foreground $label pid=$targetPid NO WINDOW" }
   return $h
 }
+function MinimizeAllFiles($label){ foreach($proc in @(Get-Process onyx-files -ErrorAction SilentlyContinue)){ $h=FindWindow $proc.Id; if($h -ne [IntPtr]::Zero){ [void][W]::ShowWindow($h,6); Log "minimize files pid=$($proc.Id) $label" } }; Start-Sleep -Milliseconds 700 }
 function MinimizePid($targetPid,$label){
   $h = FindWindow $targetPid
   if($h -ne [IntPtr]::Zero){ [void][W]::ShowWindow($h,6); Start-Sleep -Milliseconds 700; Log "minimized $label pid=$targetPid" }
@@ -719,7 +720,7 @@ if($found){
   Click $cx ([int]($sh*0.49)) 800
 
   # ===== Launcher full-screen, dock above it, empty-click close =====
-  MinimizePid $files.Id 'files-before-launcher'
+  MinimizeAllFiles 'files-before-launcher'
   MinimizePid $np.Id 'notepad-before-launcher'
   Click $cx ([int]($sh*0.49)) 700
   Hover $cx ([int]($sh*0.49)) 700
@@ -936,14 +937,15 @@ if($found){
   $p = Shot '33-round3-finder-maximised'
   Crop $p 'crop-round3-finder-max-top' 0 0 $sw 140
   Crop $p 'crop-round3-finder-max-bottom' 0 ($sh-180) $sw 180
-  $clears = ($fr.Top -ge 24) -and ($fr.Bottom -le ($sh-50))
+  # Maximised rect carries the 8px invisible border outside the work area.
+  $clears = ($waFinder[1] -ge 26) -and ($waFinder[3] -le ($sh-60)) -and ($fr.Top -ge ($waFinder[1]-8)) -and ($fr.Bottom -le ($waFinder[3]+8))
   Step 'round3-finder-maximised-clears-strips' $(if($clears){'VERIFIED_SUCCESS'}else{'FAILED'}) "maximised rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom) screen=${sw}x${sh} workarea=$($waFinder -join ','); top below menu bar and bottom above dock, traffic lights whole verdict by visual review of 33"
   Stop-Process -Id $finder.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 2
   Click $cx ([int]($sh*0.49)) 700
 
   # ===== ROUND3: Launcher fresh (no wash) vs keyboard arrows (wash) =====
-  MinimizePid $files.Id 'files-before-round3-launcher'
+  MinimizeAllFiles 'files-before-round3-launcher'
   Click $cx ([int]($sh*0.49)) 700
   Click $gridX $dockY 1700
   Hover ([int]($sw*0.2)) ([int]($sh*0.3)) 600
