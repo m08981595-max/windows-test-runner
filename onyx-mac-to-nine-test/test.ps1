@@ -1,6 +1,7 @@
-# ONYX mac-to-nine ROUND3: GitHub Windows capture (round1/2 scene + round3 shots 32-35:
-# Finder window real content normal+maximised, Launcher fresh no-wash vs arrows,
-# Spotlight folder breadcrumb; glass seed of the fresh macOS profile asserted).
+# ONYX mac-to-nine ROUND4: GitHub Windows capture (round1/2/3 scene + round4 shots 36-44:
+# glass desktop + Finder maximised repeated, Finder normal, dock over calm natural
+# wallpaper, dock glass over colour (calm material, no bright green), Spotlight,
+# Launcher, magnification, Mission Control; ONYX identity icons, not Apple).
 # Adapted from launcher-spotlight-20270101/github-windows/test.ps1 (same
 # helpers / seed profile / mouse switch path / taskbar-hide discipline).
 # Purpose per REVIEW-AR.md "Windows round": named shots, not general ones -
@@ -407,6 +408,49 @@ function ColourTestWallpaper {
     Log "generated colour TEST wallpaper set $path"
     Step 'colour-test-wallpaper' 'VERIFIED_SUCCESS' "generated checker+diagonals+label at $path; test art only, no product image"
   } catch { Step 'colour-test-wallpaper' 'FAILED' "$_" }
+}
+
+
+# --- calm natural wallpaper for the round4 beauty shot ---
+# Prefer a Windows built-in photo on the runner; fall back to a soft
+# generated gradient (declared in the step, never claimed as a photo).
+function CalmWallpaper {
+  try {
+    $cands = @(
+      "$env:WINDIR\Web\Wallpaper\Windows\img0.jpg",
+      "$env:WINDIR\Web\Wallpaper\Theme1\img1.jpg",
+      "$env:WINDIR\Web\Wallpaper\Theme2\img10.jpg",
+      "$env:WINDIR\Web\Wallpaper\Windows\img19.jpg"
+    )
+    $found = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if(-not $found){
+      $any = Get-ChildItem "$env:WINDIR\Web\Wallpaper" -Recurse -Filter '*.jpg' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if($any){ $found = $any.FullName }
+    }
+    if($found){
+      Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name Wallpaper -Value $found
+      [void][W]::SystemParametersInfo(20,0,$found,3)
+      Start-Sleep -Seconds 4
+      Step 'round4-calm-wallpaper' 'VERIFIED_SUCCESS' "windows built-in wallpaper $found (runner photo, not product art)"
+      return
+    }
+    $bmp = New-Object System.Drawing.Bitmap $sw,$sh
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $rect = New-Object System.Drawing.Rectangle 0,0,$sw,$sh
+    $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::FromArgb(38,64,92)), ([System.Drawing.Color]::FromArgb(16,28,38)), 90
+    $g.FillRectangle($brush,$rect); $brush.Dispose()
+    $hill = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(70,34,52,44))
+    $g.FillEllipse($hill,-200,($sh-260),900,420); $hill.Dispose()
+    $hill2 = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(60,24,40,34))
+    $g.FillEllipse($hill2,420,($sh-200),900,380); $hill2.Dispose()
+    $g.Dispose()
+    $path = Join-Path $root 'onyx-calm-wallpaper.bmp'
+    $bmp.Save($path,[System.Drawing.Imaging.ImageFormat]::Bmp); $bmp.Dispose()
+    Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name Wallpaper -Value $path
+    [void][W]::SystemParametersInfo(20,0,$path,3)
+    Start-Sleep -Seconds 4
+    Step 'round4-calm-wallpaper' 'CAPTURED' "no built-in photo found; soft generated gradient fallback at $path (declared, not a photo)"
+  } catch { Step 'round4-calm-wallpaper' 'FAILED' "$_" }
 }
 
 # --- ffmpeg + recording ---
@@ -971,6 +1015,102 @@ if($found){
   Key '{ESC}' 700; Key '{ESC}' 700
   Click $cx ([int]($sh*0.49)) 600
 
+
+  # ===== ROUND4: clean named shots (36-44) =====
+  MinimizeOthers
+  MinimizeAllFiles 'files-before-round4'
+  MinimizePid $np.Id 'notepad-before-round4'
+  Click $cx ([int]($sh*0.49)) 800
+  Hover $cx ([int]($sh*0.49)) 800
+  Start-Sleep -Seconds 2
+  $p = Shot '36-round4-glass-desktop'
+  Crop $p 'crop-round4-dock-coloured' 160 ($sh-160) ($sw-320) 160
+  CropZoom $p 'cropzoom-round4-dock-coloured-x2' 200 ($sh-130) 624 130 2
+  $px36 = SamplePixels 'round4-glass-desktop' $p
+  Step 'round4-glass-desktop-captured' 'CAPTURED' "same scene as round3 01 over colour test wallpaper, glass material; pixels $px36; calm dock material (no bright green), ONYX identity icons verdict by visual review"
+  $p = Shot '37-round4-dock-glass-coloured'
+  Crop $p 'crop-round4-dock-glass-coloured' 160 ($sh-170) ($sw-320) 170
+  Step 'round4-dock-glass-coloured-captured' 'CAPTURED' 'dock glass over saturated colour checker; material proof: tint stays neutral/calm, no bright green dock, verdict by visual review + pixel sampling after run'
+
+  CalmWallpaper
+  MinimizeOthers
+  Click $cx ([int]($sh*0.49)) 800
+  Hover $cx ([int]($sh*0.49)) 800
+  Start-Sleep -Seconds 3
+  $p = Shot '38-round4-dock-calm-natural'
+  Crop $p 'crop-round4-dock-calm' 160 ($sh-160) ($sw-320) 160
+  CropZoom $p 'cropzoom-round4-dock-calm-x2' 200 ($sh-130) 624 130 2
+  Step 'round4-dock-calm-natural-captured' 'CAPTURED' 'dock + menu bar over calm natural wallpaper; identity icons and calm glass verdict by visual review'
+
+  # Finder normal + maximised on the calm wallpaper
+  MinimizeOthers
+  $finder4 = Start-Process (Join-Path $pkg 'engines\onyx-files.exe') -ArgumentList "`"$finderDir`"" -PassThru
+  Start-Sleep -Seconds 8
+  Foreground $finder4.Id 'finder-round4' | Out-Null
+  Start-Sleep -Seconds 2
+  $fw0 = FindWindow $finder4.Id
+  if($fw0 -ne [IntPtr]::Zero){ [void][W]::ShowWindow($fw0,9); [void][W]::MoveWindow($fw0,130,80,780,540,$true); Start-Sleep -Seconds 2 }
+  Foreground $finder4.Id 'finder-round4-normal' | Out-Null
+  $fw = FindWindow $finder4.Id; $fr = New-Object W+RECT
+  if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
+  $p = Shot '39-round4-finder-normal'
+  Step 'round4-finder-normal-captured' 'CAPTURED' "finder pid=$($finder4.Id) rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom); blue ONYX folders, Date Modified/Size/Kind, Folder kind, no horizontal scrollbar, preview closed by default, no (C:) in sidebar, Tags whole verdict by visual review"
+  if($fw -ne [IntPtr]::Zero){ [void][W]::ShowWindow($fw,3); [void][W]::SetForegroundWindow($fw); Start-Sleep -Seconds 3 }
+  $fw = FindWindow $finder4.Id; $fr = New-Object W+RECT
+  if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
+  $wa4 = WorkArea
+  $p = Shot '40-round4-finder-maximised'
+  Crop $p 'crop-round4-finder-max-bottom' 0 ($sh-180) $sw 180
+  $clears4 = ($wa4[1] -ge 26) -and ($wa4[3] -le ($sh-60)) -and ($fr.Top -ge ($wa4[1]-8)) -and ($fr.Bottom -le ($wa4[3]+8))
+  Step 'round4-finder-maximised-clears-strips' $(if($clears4){'VERIFIED_SUCCESS'}else{'FAILED'}) "maximised rect=$($fr.Left),$($fr.Top)-$($fr.Right),$($fr.Bottom) workarea=$($wa4 -join ','); reserved strip shows wallpaper (not black), traffic lights whole verdict by visual review of 40"
+  Stop-Process -Id $finder4.Id -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 2
+  MinimizeOthers; MinimizeAllFiles 'files-after-round4-finder'; MinimizePid $np.Id 'notepad-after-round4-finder'
+  Click $cx ([int]($sh*0.49)) 700
+
+  # Launcher fresh on calm wallpaper
+  Click $gridX $dockY 1700
+  Hover $cx ([int]($sh*0.86)) 600
+  $p = Shot '41-round4-launcher'
+  Step 'round4-launcher-captured' 'CAPTURED' 'Launcher full screen over calm wallpaper, dock + menu bar above, ONYX basic art verdict by visual review'
+  Key '{ESC}' 900
+  Click $cx ([int]($sh*0.49)) 600
+
+  # Spotlight: seeded .txt (ONYX document art + Quick Look lines)
+  Chord 0x11 0x20 650
+  TypeText 'ONYXMACNINE-Test-File' 3000
+  $p = Shot '42-round4-spotlight'
+  Crop $p 'crop-round4-spotlight' 120 0 784 680
+  Step 'round4-spotlight-captured' 'CAPTURED' 'query ONYXMACNINE-Test-File; ONYX txt document art (not vendor icon), Quick Look first lines in preview, breadcrumb verdict by visual review'
+  Key '{ESC}' 700; Key '{ESC}' 700
+  Click $cx ([int]($sh*0.49)) 600
+
+  # Magnification settled on exact centre
+  Hover $magCentreX $dockY 1400
+  $p = Shot '43-round4-magnification'
+  Crop $p 'crop-round4-magnification' 160 ($sh-220) ($sw-320) 220
+  Step 'round4-magnification-captured' 'CAPTURED' "hover exact centre x=$magCentreX settled; graded neighbours, calm dock verdict by visual review"
+  Hover $cx ([int]($sh*0.49)) 700
+
+  # Mission Control (ONYX, full screen in mac mode) via View menu
+  MinimizeOthers; MinimizeAllFiles 'files-before-round4-mc'; MinimizePid $np.Id 'notepad-before-round4-mc'
+  Click $cx ([int]($sh*0.49)) 700
+  $mcb4 = Shot '44-round4-mission-control-before'
+  Click 232 15 1100
+  $p = Shot '44a-round4-view-menu'
+  Click 270 55 1800
+  $p = Shot '44-round4-mission-control'
+  $mcbox4 = DiffBox $mcb4 $p 0 30 $sw ($sh-80)
+  Step 'round4-mission-control' $(if($mcbox4){'CAPTURED'}else{'FAILED'}) "View menu item at 270,55 diff=$(if($mcbox4){"count=$($mcbox4.count) box $($mcbox4.x0),$($mcbox4.y0)-$($mcbox4.x1),$($mcbox4.y1)"}else{'none'}); full-screen blurred surface, spaces cards, window cards with app name + orange close, dock above verdict by visual review"
+  Key '{ESC}' 900
+  Click $cx ([int]($sh*0.49)) 600
+  MinimizePid $np.Id 'notepad-after-round4-mc'
+
+  # restore colour test wallpaper for the remaining declared scenes
+  ColourTestWallpaper
+  MinimizeOthers
+  Click $cx ([int]($sh*0.49)) 700
+
   # ===== side dock in mac mode over the colour test wallpaper =====
   MinimizePid $files.Id 'files-settings'
   MinimizePid $np.Id 'notepad'
@@ -1005,7 +1145,10 @@ if($found){
 
   # ===== return to Windows (roundtrip, same notepad pid) =====
   Foreground $files.Id 'files-settings' | Out-Null
+  Start-Sleep -Seconds 2
+  Wheel 760 400 60
   Start-Sleep -Seconds 1
+  $p = Shot 'switch-back-settings-top'
   $snap = SwitchMouse 'windows' '02-back-to-windows'
   NotepadCheck 'after-windows-return' | Out-Null
   Step 'windows-keys-after-return' $(if($snap.unified_launcher -eq 'false' -and $snap.unified_spotlight -eq 'false' -and $snap.unified_menu_bar -eq 'false'){'VERIFIED_SUCCESS'}else{'FAILED'}) "launcher=$($snap.unified_launcher) spotlight=$($snap.unified_spotlight) menu_bar=$($snap.unified_menu_bar) material=$($snap.unified_material)"
