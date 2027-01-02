@@ -45,6 +45,7 @@ public class W {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int hh,bool repaint);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr FindWindow(string cls,string title);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -709,15 +710,18 @@ if($found){
 
   # ===== control centre =====
   $before = Shot '11-control-centre-before'
-  Click ($sw-194) 15 1300
+  Click ($sw-157) 15 1300
   $p = Shot '11-control-centre'
   Crop $p 'crop-control-centre' ([int]($sw*0.51)) 0 ([int]($sw*0.49)) 560
   $box = DiffBox $before $p 400 32 $sw 600
-  Step 'control-centre-open' $(if($box){'VERIFIED_SUCCESS'}else{'FAILED'}) "click $($sw-194),15 panel box=$(if($box){"$($box.x0),$($box.y0)-$($box.x1),$($box.y1)"}else{'none'}); tiles whole / unavailable faded verdict by visual review"
+  Step 'control-centre-open' $(if($box){'VERIFIED_SUCCESS'}else{'FAILED'}) "click $($sw-157),15 panel box=$(if($box){"$($box.x0),$($box.y0)-$($box.x1),$($box.y1)"}else{'none'}); tiles whole / unavailable faded verdict by visual review"
   Key '{ESC}' 800
   Click $cx ([int]($sh*0.49)) 800
 
   # ===== Launcher full-screen, dock above it, empty-click close =====
+  MinimizePid $files.Id 'files-before-launcher'
+  MinimizePid $np.Id 'notepad-before-launcher'
+  Click $cx ([int]($sh*0.49)) 700
   Hover $cx ([int]($sh*0.49)) 700
   $before = Shot '12-launcher-before'
   Click $gridX $dockY 1800
@@ -915,6 +919,11 @@ if($found){
   Start-Sleep -Seconds 8
   Foreground $finder.Id 'finder-round3' | Out-Null
   Start-Sleep -Seconds 2
+  # It may inherit a maximised state: restore and place it at a
+  # plain normal size below the menu bar for the normal shot.
+  $fw0 = FindWindow $finder.Id
+  if($fw0 -ne [IntPtr]::Zero){ [void][W]::ShowWindow($fw0,9); [void][W]::MoveWindow($fw0,130,80,780,540,$true); Start-Sleep -Seconds 2 }
+  Foreground $finder.Id 'finder-round3-normal' | Out-Null
   $fw = FindWindow $finder.Id; $fr = New-Object W+RECT
   if($fw -ne [IntPtr]::Zero){ [void][W]::GetWindowRect($fw,[ref]$fr) }
   $p = Shot '32-round3-finder-normal'
@@ -934,6 +943,8 @@ if($found){
   Click $cx ([int]($sh*0.49)) 700
 
   # ===== ROUND3: Launcher fresh (no wash) vs keyboard arrows (wash) =====
+  MinimizePid $files.Id 'files-before-round3-launcher'
+  Click $cx ([int]($sh*0.49)) 700
   Click $gridX $dockY 1700
   Hover ([int]($sw*0.2)) ([int]($sh*0.3)) 600
   $p = Shot '34-round3-launcher-fresh-no-wash'
